@@ -8,6 +8,7 @@ import java.sql.ResultSet;
 import java.sql.Savepoint;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -136,9 +137,11 @@ final class SchemaSupport {
      * <p>
      * If the table creation fails because another instance created the table in
      * the meantime, the table is re-checked and the failure is treated as a
-     * successful concurrent initialization (the winning instance owns the
-     * indexes). Index failures caused by an already-existing object are ignored;
-     * all other failures are propagated.
+     * successful concurrent initialization. Indexes are ensured in both the
+     * normal and the recovery path, so a table created by an older version
+     * without indexes (or by a losing rival) still gets them. Index failures
+     * caused by an already-existing object are ignored; all other failures are
+     * propagated.
      * <p>
      * Every DDL statement runs against its own savepoint. On PostgreSQL any
      * statement error aborts the current transaction, and every following
@@ -164,37 +167,92 @@ final class SchemaSupport {
                 stmt.execute(createTableSql);
             } catch (SQLException e) {
                 rollbackTo(conn, tableSavepoint, log);
-                if (tableExists(conn, tableName, schemaAsCatalog)) {
-                    log.info("Concurrent schema initialization detected for table '{}': the table "
-                            + "was created by another instance, skipping DDL", tableName);
-                    return;
+                if (!tableExists(conn, tableName, schemaAsCatalog)) {
+                    throw e;
                 }
-                throw e;
+                log.info("Concurrent schema initialization detected for table '{}': the table "
+                        + "was already created, ensuring indexes", tableName);
             }
-            for (IndexStatement index : indexStatements) {
-                Savepoint indexSavepoint = conn.setSavepoint();
-                try {
-                    stmt.execute(index.sql());
-                } catch (SQLException e) {
-                    // Isolate the failed statement before deciding its fate; on
-                    // PostgreSQL the aborted transaction would otherwise poison
-                    // the index-existence re-check below.
-                    rollbackTo(conn, indexSavepoint, log);
-                    // Some databases (for example H2) may still report a
-                    // duplicate object for CREATE INDEX IF NOT EXISTS during a
-                    // concurrent start, so confirm the index existence instead
-                    // of relying on the error code alone. The confirmation
-                    // itself can fail while rival instances churn the schema
-                    // (H2 reports an internal ConcurrentModificationException):
-                    // indexes are performance-only, so an unverifiable failure
-                    // is treated as a duplicate instead of failing the startup.
-                    if (!isDuplicateObject(e)
-                            && !indexExistsTolerant(conn, tableName, index.name(), log)) {
-                        throw e;
-                    }
-                    log.debug("Ignoring already-existing index for table '{}': {}",
-                            tableName, e.getMessage());
+            createIndexes(conn, stmt, tableName, indexStatements, schemaAsCatalog, log);
+        }
+    }
+
+    /**
+     * Ensures the given indexes exist, creating only the missing ones.
+     * <p>
+     * Used when the table already exists: an older version, a partially applied
+     * DDL or a failed rival initialization may have left the table without its
+     * indexes. Missing indexes are created in their own savepoints so a
+     * duplicate-object error is tolerated on databases with transactional DDL.
+     *
+     * @param conn            the connection
+     * @param tableName       the table name
+     * @param indexStatements the index DDL statements with their names
+     * @param schemaAsCatalog whether the schema is exposed as a catalog
+     * @param log             the caller's logger
+     * @throws SQLException if an index cannot be created for a reason other than
+     *                      an already-existing object
+     */
+    static void ensureIndexes(Connection conn, String tableName, List<IndexStatement> indexStatements,
+                              boolean schemaAsCatalog, Logger log) throws SQLException {
+        List<IndexStatement> missing = new ArrayList<>();
+        for (IndexStatement index : indexStatements) {
+            if (!indexExists(conn, tableName, index.name(), schemaAsCatalog)) {
+                missing.add(index);
+            }
+        }
+        if (missing.isEmpty()) {
+            return;
+        }
+        boolean autoCommit = conn.getAutoCommit();
+        if (autoCommit) {
+            conn.setAutoCommit(false);
+        }
+        try {
+            try (Statement stmt = conn.createStatement()) {
+                createIndexes(conn, stmt, tableName, missing, schemaAsCatalog, log);
+            }
+            if (autoCommit) {
+                conn.commit();
+            }
+        } catch (SQLException e) {
+            if (autoCommit) {
+                conn.rollback();
+            }
+            throw e;
+        } finally {
+            if (autoCommit) {
+                conn.setAutoCommit(true);
+            }
+        }
+    }
+
+    private static void createIndexes(Connection conn, Statement stmt, String tableName,
+                                      List<IndexStatement> indexStatements, boolean schemaAsCatalog,
+                                      Logger log) throws SQLException {
+        for (IndexStatement index : indexStatements) {
+            Savepoint indexSavepoint = conn.setSavepoint();
+            try {
+                stmt.execute(index.sql());
+            } catch (SQLException e) {
+                // Isolate the failed statement before deciding its fate; on
+                // PostgreSQL the aborted transaction would otherwise poison
+                // the index-existence re-check below.
+                rollbackTo(conn, indexSavepoint, log);
+                // Some databases (for example H2) may still report a
+                // duplicate object for CREATE INDEX IF NOT EXISTS during a
+                // concurrent start, so confirm the index existence instead
+                // of relying on the error code alone. The confirmation
+                // itself can fail while rival instances churn the schema
+                // (H2 reports an internal ConcurrentModificationException):
+                // indexes are performance-only, so an unverifiable failure
+                // is treated as a duplicate instead of failing the startup.
+                if (!isDuplicateObject(e)
+                        && !indexExistsTolerant(conn, tableName, index.name(), schemaAsCatalog, log)) {
+                    throw e;
                 }
+                log.debug("Ignoring already-existing index for table '{}': {}",
+                        tableName, e.getMessage());
             }
         }
     }
@@ -218,26 +276,50 @@ final class SchemaSupport {
     }
 
     /**
-     * Checks whether an index exists, trying the table name as written and in
-     * upper and lower case.
+     * Checks whether an index exists in the table's own schema.
+     * <p>
+     * The schema is resolved the same way as {@link #tableExists}: an explicit
+     * {@code schema.table} qualifier wins, otherwise the connection's current
+     * schema is used. A driver that cannot report the current schema falls back
+     * to the historical driver-wide lookup. Constraining the lookup prevents an
+     * index with the same name in another schema from being mistaken for the
+     * target one.
      *
-     * @param conn      the connection
-     * @param tableName the table name
-     * @param indexName the index name
-     * @return true when the index exists
+     * @param conn            the connection
+     * @param tableName       the table name (may be schema-qualified)
+     * @param indexName       the index name
+     * @param schemaAsCatalog whether the schema is exposed as a catalog
+     * @return true when the index exists in the table's schema
      * @throws SQLException if metadata cannot be read
      */
-    static boolean indexExists(Connection conn, String tableName, String indexName) throws SQLException {
+    static boolean indexExists(Connection conn, String tableName, String indexName,
+                               boolean schemaAsCatalog) throws SQLException {
         DatabaseMetaData meta = conn.getMetaData();
+        String schema = schemaPart(tableName);
+        if (schema == null) {
+            schema = currentSchema(conn);
+        }
         String baseName = tableBase(tableName);
-        return indexExists(meta, baseName, indexName)
-                || indexExists(meta, baseName.toUpperCase(), indexName)
-                || indexExists(meta, baseName.toLowerCase(), indexName);
+        if (schema == null) {
+            // Last resort for drivers that cannot report the current schema:
+            // keep the historical driver-wide lookup.
+            return indexExistsInScope(meta, conn.getCatalog(), null, baseName, indexName);
+        }
+        for (String schemaCandidate : identifierVariants(schema)) {
+            for (String nameCandidate : identifierVariants(baseName)) {
+                String lookupCatalog = schemaAsCatalog ? schemaCandidate : conn.getCatalog();
+                String schemaPattern = schemaAsCatalog ? null : schemaCandidate;
+                if (indexExistsInScope(meta, lookupCatalog, schemaPattern, nameCandidate, indexName)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
-    private static boolean indexExists(DatabaseMetaData meta, String tableName,
-                                       String indexName) throws SQLException {
-        try (ResultSet rs = meta.getIndexInfo(null, null, tableName, false, false)) {
+    private static boolean indexExistsInScope(DatabaseMetaData meta, String catalog, String schemaPattern,
+                                              String tableName, String indexName) throws SQLException {
+        try (ResultSet rs = meta.getIndexInfo(catalog, schemaPattern, tableName, false, false)) {
             while (rs.next()) {
                 String found = rs.getString("INDEX_NAME");
                 if (found != null && found.equalsIgnoreCase(indexName)) {
@@ -257,17 +339,18 @@ final class SchemaSupport {
      * are performance-only and the CREATE INDEX failed in exactly such a churn
      * window, an unverifiable existence is reported as "exists" with a warning.
      *
-     * @param conn      the connection
-     * @param tableName the table name
-     * @param indexName the index name
-     * @param log       the caller's logger
+     * @param conn            the connection
+     * @param tableName       the table name
+     * @param indexName       the index name
+     * @param schemaAsCatalog whether the schema is exposed as a catalog
+     * @param log             the caller's logger
      * @return true when the index exists or its existence cannot be verified
      * @throws SQLException never: lookup failures are downgraded to a warning
      */
     private static boolean indexExistsTolerant(Connection conn, String tableName,
-                                               String indexName, Logger log) {
+                                               String indexName, boolean schemaAsCatalog, Logger log) {
         try {
-            return indexExists(conn, tableName, indexName);
+            return indexExists(conn, tableName, indexName, schemaAsCatalog);
         } catch (SQLException e) {
             log.warn("Cannot verify index '{}' existence for table '{}' ({}); "
                             + "treating the failed CREATE INDEX as a duplicate object",

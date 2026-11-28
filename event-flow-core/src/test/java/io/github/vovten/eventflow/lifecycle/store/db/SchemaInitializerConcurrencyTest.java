@@ -84,8 +84,9 @@ class SchemaInitializerConcurrencyTest {
 
         verify(jdbc.connection).commit();
         assertThat(capturedSql(jdbc.statement))
-                .as("The winning instance owns the indexes; the recovered instance must not create them")
-                .noneMatch(sql -> sql.contains("CREATE INDEX"));
+                .as("The recovered instance still ensures the indexes, so a rival that created the table "
+                        + "without them cannot leave the schema incomplete")
+                .anyMatch(sql -> sql.contains("CREATE INDEX"));
     }
 
     @Test

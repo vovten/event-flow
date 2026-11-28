@@ -17,6 +17,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.atLeastOnce;
@@ -122,10 +123,29 @@ class SchemaTableLookupTest {
                 .isFalse();
     }
 
+    @Test
+    @DisplayName("P1-1: indexExists checks only the target schema")
+    void shouldCheckIndexInTargetSchemaOnly() throws Exception {
+        IndexJdbc jdbc = new IndexJdbc("probe_a");
+
+        assertThat(SchemaSupport.indexExists(jdbc.connection, "probe_b.event_store", "IDX_PROBE", false))
+                .as("an index in another schema must not satisfy the lookup")
+                .isFalse();
+        assertThat(SchemaSupport.indexExists(jdbc.connection, "probe_a.event_store", "IDX_PROBE", false))
+                .isTrue();
+    }
+
     private static List<String> capturedSql(Statement statement) throws Exception {
         ArgumentCaptor<String> captor = ArgumentCaptor.forClass(String.class);
         verify(statement, atLeastOnce()).execute(captor.capture());
         return captor.getAllValues();
+    }
+
+    private static ResultSet indexResultSet(boolean exists) throws SQLException {
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.next()).thenReturn(exists, false);
+        when(rs.getString("INDEX_NAME")).thenReturn("IDX_PROBE");
+        return rs;
     }
 
     private static ResultSet resultSet(boolean exists) throws SQLException {
@@ -205,6 +225,33 @@ class SchemaTableLookupTest {
                         boolean exists = schemaPattern == null
                                 && catalogWithTable.equalsIgnoreCase(catalog);
                         return resultSet(exists);
+                    });
+        }
+    }
+
+    /**
+     * Index metadata scoped by schema: the index is listed only when the lookup
+     * targets the schema that contains it.
+     */
+    private static final class IndexJdbc {
+
+        private final Connection connection = mock(Connection.class);
+
+        private IndexJdbc(String schemaWithIndex) throws SQLException {
+            DatabaseMetaData metadata = mock(DatabaseMetaData.class);
+            when(connection.getMetaData()).thenReturn(metadata);
+            when(connection.getCatalog()).thenReturn("appdb");
+            when(connection.getSchema()).thenReturn(null);
+            when(metadata.getIndexInfo(nullable(String.class), nullable(String.class),
+                    anyString(), anyBoolean(), anyBoolean()))
+                    .thenAnswer(invocation -> {
+                        String catalog = invocation.getArgument(0);
+                        String schemaPattern = invocation.getArgument(1);
+                        boolean unrestricted = catalog == null && schemaPattern == null;
+                        boolean exists = unrestricted
+                                || schemaWithIndex.equalsIgnoreCase(catalog)
+                                || schemaWithIndex.equalsIgnoreCase(schemaPattern);
+                        return indexResultSet(exists);
                     });
         }
     }

@@ -74,10 +74,6 @@ public final class RetrySchemaInitializer {
      */
     public void ensureSchema() {
         try (Connection conn = dataSource.getConnection()) {
-            if (SchemaSupport.tableExists(conn, tableName, sqlDialect.supportsSchemaAsCatalog())) {
-                log.debug("Retry table '{}' already exists, skipping schema creation", tableName);
-                return;
-            }
             String baseName = SchemaSupport.tableBase(tableName);
             String createTable = buildCreateTableSql().formatted(tableName);
             String indexKeyword = sqlDialect.supportsIfNotExistsForIndex() ? "IF NOT EXISTS " : "";
@@ -87,11 +83,18 @@ public final class RetrySchemaInitializer {
                     + dueIndexName + " ON " + tableName + "(retry_kind, state, next_attempt_at)";
             String serviceIndex = "CREATE INDEX " + indexKeyword
                     + serviceIndexName + " ON " + tableName + "(service, retry_kind, state, next_attempt_at)";
+            List<SchemaSupport.IndexStatement> indexes = List.of(
+                    new SchemaSupport.IndexStatement(dueIndex, dueIndexName),
+                    new SchemaSupport.IndexStatement(serviceIndex, serviceIndexName));
+            if (SchemaSupport.tableExists(conn, tableName, sqlDialect.supportsSchemaAsCatalog())) {
+                log.debug("Retry table '{}' already exists, ensuring indexes", tableName);
+                SchemaSupport.ensureIndexes(conn, tableName, indexes,
+                        sqlDialect.supportsSchemaAsCatalog(), log);
+                return;
+            }
             conn.setAutoCommit(false);
             try {
-                SchemaSupport.executeDdl(conn, tableName, createTable,
-                        List.of(new SchemaSupport.IndexStatement(dueIndex, dueIndexName),
-                                new SchemaSupport.IndexStatement(serviceIndex, serviceIndexName)),
+                SchemaSupport.executeDdl(conn, tableName, createTable, indexes,
                         sqlDialect.supportsSchemaAsCatalog(), log);
                 conn.commit();
             } catch (SQLException e) {

@@ -56,6 +56,28 @@ class RetrySchemaInitializerTest {
     }
 
     @Test
+    @DisplayName("P1-2: Should recreate missing indexes when the table already exists")
+    void shouldRecreateMissingIndexesWhenTableExists() throws SQLException {
+        RetrySchemaInitializer initializer = initializer("event_retry");
+        initializer.ensureSchema();
+        try (Connection conn = dataSource.getConnection();
+                Statement stmt = conn.createStatement()) {
+            stmt.execute("DROP INDEX IDX_EVENT_RETRY_DUE");
+            stmt.execute("DROP INDEX IDX_EVENT_RETRY_SERVICE_DUE");
+        }
+        assertThat(indexExists("EVENT_RETRY", "IDX_EVENT_RETRY_DUE")).isFalse();
+
+        initializer.ensureSchema();
+
+        assertThat(indexExists("EVENT_RETRY", "IDX_EVENT_RETRY_DUE")).isTrue();
+        assertThat(indexExists("EVENT_RETRY", "IDX_EVENT_RETRY_SERVICE_DUE")).isTrue();
+
+        // A subsequent start with the indexes already present stays idempotent.
+        initializer.ensureSchema();
+        assertThat(indexExists("EVENT_RETRY", "IDX_EVENT_RETRY_DUE")).isTrue();
+    }
+
+    @Test
     @DisplayName("Should verify an existing table")
     void shouldVerifyExistingTable() {
         RetrySchemaInitializer initializer = initializer("event_retry");
