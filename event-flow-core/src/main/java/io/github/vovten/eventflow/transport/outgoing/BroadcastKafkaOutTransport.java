@@ -195,8 +195,9 @@ public class BroadcastKafkaOutTransport extends AbstractKafkaOutTransport {
     /**
      * Drops the cached partition metadata so the next send re-reads it.
      * <p>
-     * Package-private: used by tests and by callers that need to react to a
-     * partition change before the cache TTL expires.
+     * Called automatically after a failed broadcast, because a stale partition
+     * set (for example after the topic was recreated) would keep failing until
+     * the TTL expires. Package-private so tests can force a refresh.
      */
     void invalidatePartitionCache() {
         cachedPartitions = null;
@@ -223,6 +224,10 @@ public class BroadcastKafkaOutTransport extends AbstractKafkaOutTransport {
         List<Integer> failedPartitionIds = failedPartitions.stream()
                 .map(PartitionSendResult::partitionId)
                 .toList();
+        // A failed broadcast may be caused by stale metadata (for example the
+        // topic was recreated with a different partition set). Drop the cache so
+        // the next send re-reads the metadata instead of failing for the TTL.
+        invalidatePartitionCache();
         String errorMessage = buildFailureMessage(event, totalPartitions, successfulPartitions, failedPartitions);
         log.warn(errorMessage);
 

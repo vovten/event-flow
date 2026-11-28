@@ -116,6 +116,48 @@ class BroadcastKafkaOutTransportTest {
     }
 
     @Test
+    @DisplayName("P1-3: Should drop the partition cache after an all-failure broadcast")
+    void shouldInvalidatePartitionCacheAfterAllFailure() {
+        when(mockProducer.partitionsFor("test-topic"))
+                .thenReturn(createPartitionInfo(2), createPartitionInfo(3));
+        doAnswer(invocation -> {
+            Callback callback = invocation.getArgument(1);
+            callback.onCompletion(null, new NetworkException("Network error"));
+            return null;
+        }).when(mockProducer).send(any(), any(Callback.class));
+
+        TestEvent event = TestEvent.create("test-id", "test-message");
+        BroadcastKafkaOutTransport transport = new BroadcastKafkaOutTransport("localhost:9092", "test-topic");
+        transport.producer = mockProducer;
+
+        assertThat(transport.send(event).join().success()).isFalse();
+        assertThat(transport.send(event).join().success()).isFalse();
+
+        verify(mockProducer, times(2)).partitionsFor("test-topic");
+        verify(mockProducer, times(5)).send(any(), any(Callback.class));
+    }
+
+    @Test
+    @DisplayName("P1-3: Should keep the partition cache after a successful broadcast")
+    void shouldKeepPartitionCacheAfterSuccessfulBroadcast() {
+        when(mockProducer.partitionsFor("test-topic")).thenReturn(createPartitionInfo(2));
+        doAnswer(invocation -> {
+            Callback callback = invocation.getArgument(1);
+            callback.onCompletion(mockMetadata(), null);
+            return null;
+        }).when(mockProducer).send(any(), any(Callback.class));
+
+        TestEvent event = TestEvent.create("test-id", "test-message");
+        BroadcastKafkaOutTransport transport = new BroadcastKafkaOutTransport("localhost:9092", "test-topic");
+        transport.producer = mockProducer;
+
+        assertThat(transport.send(event).join().success()).isTrue();
+        assertThat(transport.send(event).join().success()).isTrue();
+
+        verify(mockProducer, times(1)).partitionsFor("test-topic");
+    }
+
+    @Test
     @DisplayName("DEFECT-6.2: Should fail when any partition fails (strict broadcast semantics)")
     void shouldFailWhenAnyPartitionFails() {
         List<PartitionInfo> partitions = createPartitionInfo(3);
