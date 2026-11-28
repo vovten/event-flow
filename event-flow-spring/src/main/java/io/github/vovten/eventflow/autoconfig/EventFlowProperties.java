@@ -121,6 +121,11 @@ public class EventFlowProperties {
      */
     private DispatcherConfig dispatcher = new DispatcherConfig();
 
+    /**
+     * Serializer registration configuration.
+     */
+    private SerializationConfig serialization = new SerializationConfig();
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -143,6 +148,35 @@ public class EventFlowProperties {
 
     public void setDispatcher(DispatcherConfig dispatcher) {
         this.dispatcher = dispatcher;
+    }
+
+    public SerializationConfig getSerialization() {
+        return serialization;
+    }
+
+    public void setSerialization(SerializationConfig serialization) {
+        this.serialization = serialization;
+    }
+
+    /**
+     * Serializer registration settings.
+     */
+    public static class SerializationConfig {
+
+        /**
+         * Whether custom serializer beans may replace a built-in serializer
+         * (JSON or MessagePack) whose name or code is already registered.
+         * Disabled by default: a conflict fails the application startup.
+         */
+        private boolean overwriteBuiltins = false;
+
+        public boolean isOverwriteBuiltins() {
+            return overwriteBuiltins;
+        }
+
+        public void setOverwriteBuiltins(boolean overwriteBuiltins) {
+            this.overwriteBuiltins = overwriteBuiltins;
+        }
     }
 
     /**

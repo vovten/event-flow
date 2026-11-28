@@ -97,8 +97,12 @@ public class SerializerConfiguration {
     /**
      * Registers all discovered EventSerializer beans into EventSerializerFactory.
      * <p>
-     * Each serializer is registered by name and code (both indexes populated automatically).
-     * If a serializer with the same name or code already exists, it will be overridden.
+     * Each serializer is registered by name and code (both indexes populated
+     * automatically). A conflict with an already-registered serializer (for
+     * example the built-in JSON or MessagePack one) is rejected so that a custom
+     * bean cannot silently break deserialization. Set
+     * {@code event-flow.serialization.overwrite-builtins=true} to replace a
+     * built-in serializer explicitly.
      *
      * @param factory the serializer factory to register serializers in
      */
@@ -107,12 +111,14 @@ public class SerializerConfiguration {
             log.debug("No custom EventSerializer beans found");
             return;
         }
-        log.info("Registering {} custom EventSerializer bean(s)", serializers.size());
+        boolean overwriteBuiltins = properties.getSerialization().isOverwriteBuiltins();
+        log.info("Registering {} custom EventSerializer bean(s) (overwrite-builtins={})",
+                serializers.size(), overwriteBuiltins);
         for (Map.Entry<String, EventSerializer> entry : serializers.entrySet()) {
             String beanName = entry.getKey();
             EventSerializer serializer = entry.getValue();
 
-            factory.register(serializer);
+            factory.register(serializer, overwriteBuiltins);
             log.info("Registered serializer '{}' [code=0x{}, name={}]",
                     beanName, Integer.toHexString(serializer.getCode() & 0xFF), serializer.getName());
         }
