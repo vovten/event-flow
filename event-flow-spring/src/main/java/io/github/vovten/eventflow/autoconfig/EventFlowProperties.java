@@ -1,5 +1,6 @@
 package io.github.vovten.eventflow.autoconfig;
 
+import io.github.vovten.eventflow.transport.incoming.kafka.KafkaOffsetCommitter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.time.Duration;
@@ -833,6 +834,13 @@ public class EventFlowProperties {
         private String topics;
         private String servers;
         private String consumerGroup = "event-flow-group";
+
+        /**
+         * Incoming Kafka only: upper bound for a single offset commit.
+         * Kept well below {@code max.poll.interval.ms} so a slow broker cannot
+         * block the consume loop long enough to trigger rebalances.
+         */
+        private Duration commitTimeout = KafkaOffsetCommitter.DEFAULT_COMMIT_TIMEOUT;
         /**
          * Serialization format for event transport.
          * Supported values: "json" (default), "msgpack"
@@ -889,6 +897,14 @@ public class EventFlowProperties {
 
         public void setConsumerGroup(String consumerGroup) {
             this.consumerGroup = consumerGroup;
+        }
+
+        public Duration getCommitTimeout() {
+            return commitTimeout;
+        }
+
+        public void setCommitTimeout(Duration commitTimeout) {
+            this.commitTimeout = commitTimeout;
         }
 
         public String getSerialization() {

@@ -6,6 +6,8 @@ import io.github.vovten.eventflow.serialization.EventSerializerFactory;
 import io.github.vovten.eventflow.transport.InTransport;
 import io.github.vovten.eventflow.transport.incoming.KafkaInTransport;
 
+import java.time.Duration;
+
 /**
  * Factory for creating Kafka-based dispatcher event transports.
  *
@@ -32,7 +34,8 @@ public class KafkaInTransportFactory implements InTransportFactory {
             config.getServers(),
             config.getTopics(),
             config.getConsumerGroup(),
-            serializerFactory
+            serializerFactory,
+            config.getCommitTimeout()
         );
     }
 
@@ -50,7 +53,8 @@ public class KafkaInTransportFactory implements InTransportFactory {
             config.getServers(),
             config.getTopics(),
             config.getConsumerGroup(),
-            serializerFactory
+            serializerFactory,
+            config.getCommitTimeout()
         );
     }
 
@@ -64,6 +68,12 @@ public class KafkaInTransportFactory implements InTransportFactory {
         if (config.getTopics() == null) {
             throw new IllegalStateException(
                     "Kafka transport requires topics configuration"
+            );
+        }
+        Duration commitTimeout = config.getCommitTimeout();
+        if (commitTimeout == null || commitTimeout.isNegative() || commitTimeout.isZero()) {
+            throw new IllegalStateException(
+                    "Kafka transport requires a positive 'commit-timeout'"
             );
         }
     }

@@ -154,7 +154,7 @@ public class KafkaInTransport implements InTransport, AutoCloseable {
 
     private final KafkaRecordDelivery recordDelivery;
     private final PartitionStateTracker tracker = new PartitionStateTracker();
-    private final KafkaOffsetCommitter offsetCommitter = new KafkaOffsetCommitter();
+    private final KafkaOffsetCommitter offsetCommitter;
     private final BackpressureController backpressure;
     private final PartitionUnblockQueue unblockQueue = new PartitionUnblockQueue();
 
@@ -182,6 +182,26 @@ public class KafkaInTransport implements InTransport, AutoCloseable {
                             EventSerializerFactory serializerFactory) {
         this(createConsumer(bootstrapServers, groupId), parseTopics(topics),
                 Executors.newSingleThreadExecutor(), serializerFactory);
+    }
+
+    /**
+     * Create Kafka transport with a bounded offset-commit timeout.
+     * <p>
+     * The timeout bounds every {@code commitSync} call so a slow broker cannot
+     * block the consume loop long enough to exceed {@code max.poll.interval.ms}
+     * and trigger a rebalance storm.
+     *
+     * @param bootstrapServers  Kafka bootstrap servers (e.g., "localhost:9092")
+     * @param topics            comma-separated list of topics to subscribe to
+     * @param groupId           consumer group ID
+     * @param serializerFactory serializer factory for event deserialization
+     * @param commitTimeout     upper bound for a single offset commit (must be positive)
+     */
+    public KafkaInTransport(String bootstrapServers, String topics, String groupId,
+                            EventSerializerFactory serializerFactory, Duration commitTimeout) {
+        this(createConsumer(bootstrapServers, groupId), parseTopics(topics),
+                Executors.newSingleThreadExecutor(), serializerFactory,
+                DEFAULT_MAX_IN_FLIGHT_RECORDS_PER_PARTITION, commitTimeout);
     }
 
     /**
@@ -264,6 +284,27 @@ public class KafkaInTransport implements InTransport, AutoCloseable {
                      ExecutorService executorService,
                      EventSerializerFactory serializerFactory,
                      int maxInFlightRecordsPerPartition) {
+        this(kafkaConsumer, topics, executorService, serializerFactory,
+                maxInFlightRecordsPerPartition, KafkaOffsetCommitter.DEFAULT_COMMIT_TIMEOUT);
+    }
+
+    /**
+     * Create Kafka transport with explicit backpressure and commit-timeout settings
+     * (for tests).
+     *
+     * @param kafkaConsumer                  Kafka consumer instance
+     * @param topics                         list of topics to subscribe to
+     * @param executorService                executor service for the consumer loop
+     * @param serializerFactory              serializer factory for event deserialization
+     * @param maxInFlightRecordsPerPartition per-partition in-flight limit
+     * @param commitTimeout                  upper bound for a single offset commit
+     */
+    KafkaInTransport(Consumer<String, byte[]> kafkaConsumer,
+                     List<String> topics,
+                     ExecutorService executorService,
+                     EventSerializerFactory serializerFactory,
+                     int maxInFlightRecordsPerPartition,
+                     Duration commitTimeout) {
         if (topics == null || topics.isEmpty()) {
             throw new IllegalArgumentException("At least one Kafka topic must be configured");
         }
@@ -273,6 +314,7 @@ public class KafkaInTransport implements InTransport, AutoCloseable {
         this.recordDelivery = new KafkaRecordDelivery(
                 Objects.requireNonNull(serializerFactory, "serializerFactory must not be null"), NAME);
         this.backpressure = new BackpressureController(maxInFlightRecordsPerPartition);
+        this.offsetCommitter = new KafkaOffsetCommitter(commitTimeout);
     }
 
     @Override
@@ -356,9 +398,8 @@ public class KafkaInTransport implements InTransport, AutoCloseable {
      * final offset commit and close the consumer. If the loop cannot finish
      * (for example, the broker is unreachable), it is interrupted and woken up;
      * the final commit is then abandoned. Note that an in-flight
-     * {@code Consumer.commitSync} may still block up to the Kafka
-     * {@code default.api.timeout.ms}; the consumer close itself is bounded by
-     * {@link #CLOSE_TIMEOUT}.
+     * {@code Consumer.commitSync} may still block up to the configured commit
+     * timeout; the consumer close itself is bounded by {@link #CLOSE_TIMEOUT}.
      */
     @Override
     public void close() {

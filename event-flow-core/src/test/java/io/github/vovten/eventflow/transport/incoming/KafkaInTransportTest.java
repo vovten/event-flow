@@ -194,7 +194,7 @@ class KafkaInTransportTest {
             }
             committedBatches.add(new java.util.HashMap<>(invocation.getArgument(0)));
             return null;
-        }).when(mockConsumer).commitSync(anyMap());
+        }).when(mockConsumer).commitSync(anyMap(), any(Duration.class));
 
         KafkaInTransport transport = new KafkaInTransport(
                 mockConsumer, List.of("test-topic"), executorService, new EventSerializerFactory()
@@ -913,7 +913,7 @@ class KafkaInTransportTest {
         lenient().doAnswer(invocation -> {
             committedBatches.add(new java.util.HashMap<>(invocation.getArgument(0)));
             return null;
-        }).when(mockConsumer).commitSync(anyMap());
+        }).when(mockConsumer).commitSync(anyMap(), any(Duration.class));
     }
 
     private long committedOffset(TopicPartition partition) {
