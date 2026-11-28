@@ -274,6 +274,18 @@ public final class EventRetryScheduler implements AutoCloseable {
         return event.updatedAt().plus(backoff);
     }
 
+    /**
+     * Re-publishes one stored event and waits for the delivery result.
+     * <p>
+     * The publish is awaited with {@link java.util.concurrent.CompletableFuture#join()},
+     * so a retry cycle can block for the transport delivery timeout (for Kafka,
+     * {@code delivery.timeout.ms}) per event. Keep {@code batchSize} small enough
+     * for the configured cycle interval, or raise the transport timeout
+     * deliberately; the wait is what makes the next cycle observe the applied
+     * state.
+     *
+     * @param stored the stored event to re-publish
+     */
     private void retryEvent(StoredEvent stored) {
         Event event;
         try {

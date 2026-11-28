@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AckHandler` now defaults to the legacy status-only constructor when no `LifecycleRepository` bean is present, preserving backward compatibility.
 - The legacy `EventRetryScheduler` is no longer auto-configured; the two-domain durable schedulers replace it.
 - `EventCleanupScheduler` accepts an optional `EventRetryStore` and honours dead-letter retention; the legacy constructor is retained.
+- SQL Server timestamps use `DATETIME2`, which carries no zone. The JDBC driver converts `Instant` values with the JVM default zone, so a JVM/database session zone mismatch shifts `created_at` and `updated_at` silently. Keep both zones identical (UTC is recommended).
 
 ### Fixed
 

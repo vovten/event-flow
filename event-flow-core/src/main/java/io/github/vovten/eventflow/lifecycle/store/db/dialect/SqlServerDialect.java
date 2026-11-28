@@ -39,6 +39,14 @@ public class SqlServerDialect implements SqlDialect {
         return "NVARCHAR(" + length + ")";
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * {@code DATETIME2} carries no time zone. The JDBC driver converts
+     * {@link java.time.Instant} values with the JVM default zone, so a
+     * JVM/database session zone mismatch shifts the stored timestamps silently.
+     * Keep both zones identical (UTC is recommended).
+     */
     @Override
     public String timestampType() {
         return "DATETIME2";

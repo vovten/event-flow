@@ -228,7 +228,10 @@ public abstract class AbstractKafkaOutTransport implements OutTransport, AutoClo
      * <p>
      * The close is bounded: waiting for pending sends is capped at
      * {@link #CLOSE_TIMEOUT} (5s), so shutdown cannot hang on an unreachable
-     * broker. Safe to call multiple times.
+     * broker. A send that has not completed within that window is abandoned,
+     * although the broker may still accept it later. Raise
+     * {@code delivery.timeout.ms} and {@link #CLOSE_TIMEOUT} together when an
+     * in-flight delivery must not be truncated. Safe to call multiple times.
      */
     @Override
     public void close() {
