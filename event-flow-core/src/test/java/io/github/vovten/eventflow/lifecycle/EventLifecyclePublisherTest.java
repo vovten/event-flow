@@ -1,5 +1,8 @@
 package io.github.vovten.eventflow.lifecycle;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.channel.ExternalEventChannel;
 import io.github.vovten.eventflow.event.AbstractTraceableEvent;
@@ -17,6 +20,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
 import java.util.List;
@@ -27,6 +31,10 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anySet;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
 
 @DisplayName("EventLifecyclePublisher Tests")
 class EventLifecyclePublisherTest {
@@ -63,6 +71,33 @@ class EventLifecyclePublisherTest {
             StoredEvent stored = eventStore.findById(eventId).orElseThrow();
             assertThat(stored.status()).isEqualTo(EventStatus.PUBLISHED);
             assertThat(stored.eventType()).contains("TestEvent");
+        }
+
+        @Test
+        @DisplayName("P2-13: A store failure after delivery keeps the publish future successful")
+        void shouldKeepPublishFutureSuccessfulWhenStoreUpdateFails() {
+            InMemoryEventStore failingStore = spy(new InMemoryEventStore());
+            doThrow(new IllegalStateException("store down"))
+                    .when(failingStore).transitionStatus(any(), anySet(), any(), any());
+            ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger)
+                    LoggerFactory.getLogger(EventLifecyclePublisher.class);
+            ListAppender<ILoggingEvent> appender = new ListAppender<>();
+            appender.start();
+            logger.addAppender(appender);
+            try {
+                EventPublisher origin = e -> CompletableFuture.completedFuture(
+                        SendResults.of(List.of(SendResult.success("dest"))));
+                EventLifecyclePublisher publisher = new EventLifecyclePublisher(
+                        origin, failingStore, "test-service");
+
+                SendResults results = publisher.publish(event).join();
+
+                assertThat(results.isAllSuccess()).isTrue();
+                assertThat(appender.list).anyMatch(logEvent -> logEvent.getLevel() == Level.ERROR
+                        && logEvent.getFormattedMessage().contains(eventId.toString()));
+            } finally {
+                logger.detachAppender(appender);
+            }
         }
 
         @Test

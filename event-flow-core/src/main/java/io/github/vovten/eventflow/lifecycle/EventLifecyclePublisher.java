@@ -210,7 +210,8 @@ public final class EventLifecyclePublisher implements EventPublisher {
             // Persist with UNDEFINED status, no further tracking
             persistNewOnly(eventId, enriched);
             return origin.publish(enriched)
-                    .whenCompleteAsync((result, error) -> completePersistedRetry(eventId), STORE_UPDATER);
+                    .whenCompleteAsync((result, error) ->
+                            runStoreUpdate(eventId, () -> completePersistedRetry(eventId)), STORE_UPDATER);
         }
         // MANAGED — persist with NEW status, full lifecycle tracking
         if (!persistOrReset(eventId, enriched)) {
@@ -219,7 +220,29 @@ public final class EventLifecyclePublisher implements EventPublisher {
         }
         return origin.publish(enriched)
                 .whenCompleteAsync((result, error) ->
-                        updatePublishResult(eventId, attempt, schedulerInitiated, result, error), STORE_UPDATER);
+                                runStoreUpdate(eventId, () ->
+                                        updatePublishResult(eventId, attempt, schedulerInitiated, result, error)),
+                        STORE_UPDATER);
+    }
+
+    /**
+     * Runs a lifecycle-store update without letting its failure escape the
+     * asynchronous completion stage.
+     * <p>
+     * The returned publish future describes transport delivery. A store failure
+     * is logged but must not turn a successful delivery into an exceptional
+     * future; the durable retry machinery or the watchdog handles the lifecycle
+     * side later.
+     *
+     * @param eventId the event identifier used in the diagnostic
+     * @param update  the store update action
+     */
+    private static void runStoreUpdate(UUID eventId, Runnable update) {
+        try {
+            update.run();
+        } catch (RuntimeException e) {
+            log.error("Failed to update lifecycle store for event {}", eventId, e);
+        }
     }
 
     private boolean shouldSkipPersistence(Event event) {
