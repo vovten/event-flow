@@ -53,6 +53,13 @@ import java.util.stream.Collectors;
  * daemon executor ({@code event-flow-store-updater-*}), so transport completion
  * threads (Kafka producer callbacks, Netty event loops) are never blocked by a
  * synchronous JDBC update.
+ * <p>
+ * <b>Publish contract:</b> the future returned by {@link #publish(Event)}
+ * completes with the transport {@link SendResults} as soon as delivery finishes.
+ * The status transition that follows runs on the store updater, so it may be
+ * applied <b>after</b> the future completes. Do not assert on the stored status
+ * immediately after {@code join()}; rely on lifecycle acknowledgments or read
+ * the store again when the persisted state matters.
  *
  * @author Vladimir Aleshkov
  * @since 1.2.0
@@ -175,6 +182,17 @@ public final class EventLifecyclePublisher implements EventPublisher {
         this.options = options;
     }
 
+    /**
+     * Publishes the event and persists its lifecycle state.
+     * <p>
+     * The returned future tracks transport delivery only. The persisted status
+     * may be updated after the future completes, on the dedicated store updater
+     * thread. A publish that is not eligible for retry completes with empty
+     * results and leaves the stored status unchanged.
+     *
+     * @param event the event to publish
+     * @return the delivery result; the lifecycle state is updated asynchronously
+     */
     @Override
     public CompletableFuture<SendResults> publish(Event event) {
         Objects.requireNonNull(event, "event must not be null");

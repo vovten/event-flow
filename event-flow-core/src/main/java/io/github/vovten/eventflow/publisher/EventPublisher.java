@@ -22,6 +22,12 @@ public interface EventPublisher {
 
     /**
      * Publish the event asynchronously.
+     * <p>
+     * The returned future completes with the transport delivery result. A
+     * lifecycle-tracking decorator may persist the event state on a separate
+     * thread, so the stored status is not guaranteed to reflect the outcome when
+     * the future completes. Use lifecycle acknowledgments (or read the store
+     * again) when the persisted state matters.
      *
      * @param event the event to publish
      * @return CompletableFuture that completes with SendResults
