@@ -19,6 +19,10 @@ import java.util.concurrent.CompletionException;
  * including transport management and event sending logic. Concrete channel
  * implementations should extend this class and provide their specific
  * channel name.
+ * <p>
+ * A transport that throws synchronously or returns a {@code null} future does
+ * not break the channel contract: the failure is converted into a failed
+ * {@link SendResult}, exactly like an asynchronous transport failure.
  *
  * @author Vladimir Aleshkov
  * @since 1.0.0
@@ -87,8 +91,35 @@ public abstract class AbstractEventChannel implements EventChannel {
 
     private List<CompletableFuture<SendResult>> initiateSendToAllTransports(Event event) {
         return transports.stream()
-                .map(transport -> transport.send(event))
+                .map(transport -> sendSafely(transport, event))
                 .toList();
+    }
+
+    /**
+     * Invokes the transport without letting a contract violation escape
+     * synchronously.
+     * <p>
+     * Only Kafka transports guarantee a non-throwing {@code send}; a third-party
+     * {@link OutTransport} may throw before it can return a future. The channel
+     * promises a future, so the throw is turned into a failed future and
+     * reported through the regular failure path. A {@code null} future is
+     * treated the same way.
+     *
+     * @param transport the transport to invoke
+     * @param event     the event to send
+     * @return the transport future, or a failed future on a synchronous throw
+     */
+    private CompletableFuture<SendResult> sendSafely(OutTransport transport, Event event) {
+        try {
+            CompletableFuture<SendResult> future = transport.send(event);
+            if (future == null) {
+                return CompletableFuture.failedFuture(new IllegalStateException(
+                        "Transport '" + transport.name() + "' returned a null future"));
+            }
+            return future;
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
     }
 
     private SendResults collectResultsFromAllTransports(List<CompletableFuture<SendResult>> futures,
