@@ -6,6 +6,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Tests for {@link JsonBuilder}.
@@ -81,5 +82,14 @@ class JsonBuilderTest {
         JsonNode parsed = MAPPER.readTree(json);
         assertThat(parsed.get("items").get(0).asText()).isEqualTo(value);
         assertThat(json).doesNotContain(String.valueOf((char) 1)).doesNotContain(String.valueOf(LINE_SEPARATOR));
+    }
+
+    @Test
+    @DisplayName("P2-9: A null field name is a programming error, not an empty string")
+    void shouldRejectNullFieldName() {
+        JsonBuilder builder = new JsonBuilder().beginObject();
+
+        assertThatThrownBy(() -> builder.beginObject(null))
+                .isInstanceOf(NullPointerException.class);
     }
 }

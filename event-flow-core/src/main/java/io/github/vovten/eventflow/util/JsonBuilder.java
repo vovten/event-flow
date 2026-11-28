@@ -2,6 +2,7 @@ package io.github.vovten.eventflow.util;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.Objects;
 
 /**
  * Lightweight JSON string builder that handles comma separation, quoting, and escaping.
@@ -129,24 +130,6 @@ public final class JsonBuilder {
     }
 
     /**
-     * Append a raw (pre-formatted) JSON value as a field.
-     * <p>
-     * The value is inserted as-is without quoting or escaping.
-     *
-     * @param key       the field name
-     * @param jsonValue raw JSON value to insert
-     * @return this builder
-     */
-    public JsonBuilder appendRaw(String key, String jsonValue) {
-        appendComma();
-        appendQuoted(key);
-        sb.append(':');
-        sb.append(jsonValue);
-        hasItems = true;
-        return this;
-    }
-
-    /**
      * Append a string item inside an array.
      * <p>
      * A comma is automatically added before the item if it is not the first in
@@ -194,17 +177,15 @@ public final class JsonBuilder {
     private static void appendUnicodeEscape(StringBuilder target, char value) {
         target.append("\\u");
         String hex = Integer.toHexString(value);
-        for (int i = hex.length(); i < 4; i++) {
-            target.append('0');
-        }
+        target.append("0".repeat(4 - hex.length()));
         target.append(hex);
     }
 
     private void appendQuoted(String value) {
-        if (value == null) {
-            sb.append("\"\"");
-            return;
-        }
+        // Field names and pre-validated string values are never null. A null
+        // value is emitted as JSON null by appendStringValue; passing null here
+        // is a programming error, not an empty string.
+        Objects.requireNonNull(value, "quoted value must not be null");
         sb.append('"');
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
