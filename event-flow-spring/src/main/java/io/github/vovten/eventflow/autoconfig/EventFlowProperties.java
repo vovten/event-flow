@@ -1,5 +1,6 @@
 package io.github.vovten.eventflow.autoconfig;
 
+import io.github.vovten.eventflow.transport.incoming.KafkaInTransport;
 import io.github.vovten.eventflow.transport.incoming.kafka.KafkaOffsetCommitter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
@@ -841,6 +842,20 @@ public class EventFlowProperties {
          * block the consume loop long enough to trigger rebalances.
          */
         private Duration commitTimeout = KafkaOffsetCommitter.DEFAULT_COMMIT_TIMEOUT;
+
+        /**
+         * Incoming Kafka only: per-partition in-flight record limit before the
+         * partition is paused.
+         */
+        private int maxInFlightRecordsPerPartition =
+                KafkaInTransport.DEFAULT_MAX_IN_FLIGHT_RECORDS_PER_PARTITION;
+
+        /**
+         * Incoming Kafka only: hard per-partition buffer cap (in-flight plus
+         * queued records). Must be at least the in-flight limit.
+         */
+        private int maxBufferedRecordsPerPartition =
+                KafkaInTransport.DEFAULT_MAX_BUFFERED_RECORDS_PER_PARTITION;
         /**
          * Serialization format for event transport.
          * Supported values: "json" (default), "msgpack"
@@ -905,6 +920,22 @@ public class EventFlowProperties {
 
         public void setCommitTimeout(Duration commitTimeout) {
             this.commitTimeout = commitTimeout;
+        }
+
+        public int getMaxInFlightRecordsPerPartition() {
+            return maxInFlightRecordsPerPartition;
+        }
+
+        public void setMaxInFlightRecordsPerPartition(int maxInFlightRecordsPerPartition) {
+            this.maxInFlightRecordsPerPartition = maxInFlightRecordsPerPartition;
+        }
+
+        public int getMaxBufferedRecordsPerPartition() {
+            return maxBufferedRecordsPerPartition;
+        }
+
+        public void setMaxBufferedRecordsPerPartition(int maxBufferedRecordsPerPartition) {
+            this.maxBufferedRecordsPerPartition = maxBufferedRecordsPerPartition;
         }
 
         public String getSerialization() {

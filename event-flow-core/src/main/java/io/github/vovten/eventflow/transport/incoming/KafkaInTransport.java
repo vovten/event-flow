@@ -144,7 +144,13 @@ public class KafkaInTransport implements InTransport, AutoCloseable {
     /**
      * Default number of in-flight records per partition before pausing.
      */
-    static final int DEFAULT_MAX_IN_FLIGHT_RECORDS_PER_PARTITION = 5000;
+    public static final int DEFAULT_MAX_IN_FLIGHT_RECORDS_PER_PARTITION = 5000;
+
+    /**
+     * Default hard buffer cap per partition (in-flight plus queued records).
+     */
+    public static final int DEFAULT_MAX_BUFFERED_RECORDS_PER_PARTITION =
+            DEFAULT_MAX_IN_FLIGHT_RECORDS_PER_PARTITION * 2;
 
     private final Consumer<String, byte[]> kafkaConsumer;
     private final List<String> topics;
@@ -202,6 +208,31 @@ public class KafkaInTransport implements InTransport, AutoCloseable {
         this(createConsumer(bootstrapServers, groupId), parseTopics(topics),
                 Executors.newSingleThreadExecutor(), serializerFactory,
                 DEFAULT_MAX_IN_FLIGHT_RECORDS_PER_PARTITION, commitTimeout);
+    }
+
+    /**
+     * Create Kafka transport with explicit backpressure, buffer and commit-timeout settings.
+     * <p>
+     * The buffer cap bounds the number of tracked records (in-flight plus queued)
+     * per partition, so large payloads do not grow memory unbounded.
+     *
+     * @param bootstrapServers                 Kafka bootstrap servers (e.g., "localhost:9092")
+     * @param topics                           comma-separated list of topics to subscribe to
+     * @param groupId                          consumer group ID
+     * @param serializerFactory                serializer factory for event deserialization
+     * @param maxInFlightRecordsPerPartition   per-partition in-flight limit (must be positive)
+     * @param maxBufferedRecordsPerPartition   per-partition buffer cap
+     *                                         (must be at least the in-flight limit)
+     * @param commitTimeout                    upper bound for a single offset commit (must be positive)
+     */
+    public KafkaInTransport(String bootstrapServers, String topics, String groupId,
+                            EventSerializerFactory serializerFactory,
+                            int maxInFlightRecordsPerPartition,
+                            int maxBufferedRecordsPerPartition,
+                            Duration commitTimeout) {
+        this(createConsumer(bootstrapServers, groupId), parseTopics(topics),
+                Executors.newSingleThreadExecutor(), serializerFactory,
+                maxInFlightRecordsPerPartition, maxBufferedRecordsPerPartition, commitTimeout);
     }
 
     /**
@@ -305,6 +336,31 @@ public class KafkaInTransport implements InTransport, AutoCloseable {
                      EventSerializerFactory serializerFactory,
                      int maxInFlightRecordsPerPartition,
                      Duration commitTimeout) {
+        this(kafkaConsumer, topics, executorService, serializerFactory,
+                maxInFlightRecordsPerPartition,
+                BackpressureController.defaultMaxBuffered(maxInFlightRecordsPerPartition),
+                commitTimeout);
+    }
+
+    /**
+     * Create Kafka transport with explicit backpressure, buffer and commit-timeout settings
+     * (for tests).
+     *
+     * @param kafkaConsumer                    Kafka consumer instance
+     * @param topics                           list of topics to subscribe to
+     * @param executorService                  executor service for the consumer loop
+     * @param serializerFactory                serializer factory for event deserialization
+     * @param maxInFlightRecordsPerPartition   per-partition in-flight limit
+     * @param maxBufferedRecordsPerPartition   per-partition buffer cap
+     * @param commitTimeout                    upper bound for a single offset commit
+     */
+    KafkaInTransport(Consumer<String, byte[]> kafkaConsumer,
+                     List<String> topics,
+                     ExecutorService executorService,
+                     EventSerializerFactory serializerFactory,
+                     int maxInFlightRecordsPerPartition,
+                     int maxBufferedRecordsPerPartition,
+                     Duration commitTimeout) {
         if (topics == null || topics.isEmpty()) {
             throw new IllegalArgumentException("At least one Kafka topic must be configured");
         }
@@ -313,7 +369,8 @@ public class KafkaInTransport implements InTransport, AutoCloseable {
         this.executorService = Objects.requireNonNull(executorService, "executorService must not be null");
         this.recordDelivery = new KafkaRecordDelivery(
                 Objects.requireNonNull(serializerFactory, "serializerFactory must not be null"), NAME);
-        this.backpressure = new BackpressureController(maxInFlightRecordsPerPartition);
+        this.backpressure = new BackpressureController(
+                maxInFlightRecordsPerPartition, maxBufferedRecordsPerPartition);
         this.offsetCommitter = new KafkaOffsetCommitter(commitTimeout);
     }
 

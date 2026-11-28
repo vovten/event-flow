@@ -35,6 +35,8 @@ public class KafkaInTransportFactory implements InTransportFactory {
             config.getTopics(),
             config.getConsumerGroup(),
             serializerFactory,
+            config.getMaxInFlightRecordsPerPartition(),
+            config.getMaxBufferedRecordsPerPartition(),
             config.getCommitTimeout()
         );
     }
@@ -54,6 +56,8 @@ public class KafkaInTransportFactory implements InTransportFactory {
             config.getTopics(),
             config.getConsumerGroup(),
             serializerFactory,
+            config.getMaxInFlightRecordsPerPartition(),
+            config.getMaxBufferedRecordsPerPartition(),
             config.getCommitTimeout()
         );
     }
@@ -74,6 +78,17 @@ public class KafkaInTransportFactory implements InTransportFactory {
         if (commitTimeout == null || commitTimeout.isNegative() || commitTimeout.isZero()) {
             throw new IllegalStateException(
                     "Kafka transport requires a positive 'commit-timeout'"
+            );
+        }
+        int maxInFlight = config.getMaxInFlightRecordsPerPartition();
+        if (maxInFlight <= 0) {
+            throw new IllegalStateException(
+                    "Kafka transport requires a positive 'max-in-flight-records-per-partition'"
+            );
+        }
+        if (config.getMaxBufferedRecordsPerPartition() < maxInFlight) {
+            throw new IllegalStateException(
+                    "'max-buffered-records-per-partition' must be >= 'max-in-flight-records-per-partition'"
             );
         }
     }

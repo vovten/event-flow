@@ -36,19 +36,44 @@ public final class BackpressureController {
     private final Set<TopicPartition> paused = new HashSet<>();
 
     /**
-     * Creates the controller.
+     * Creates the controller with a buffer cap of twice the in-flight limit.
      *
      * @param maxInFlightRecordsPerPartition per-partition in-flight limit (must be positive)
      * @throws IllegalArgumentException if the limit is not positive
      */
     public BackpressureController(int maxInFlightRecordsPerPartition) {
+        this(maxInFlightRecordsPerPartition, defaultMaxBuffered(maxInFlightRecordsPerPartition));
+    }
+
+    /**
+     * Creates the controller with explicit limits.
+     *
+     * @param maxInFlightRecordsPerPartition per-partition in-flight limit (must be positive)
+     * @param maxBufferedRecordsPerPartition per-partition buffer cap (must be at least the in-flight limit)
+     * @throws IllegalArgumentException if a limit is not positive or the buffer cap is below the in-flight limit
+     */
+    public BackpressureController(int maxInFlightRecordsPerPartition, int maxBufferedRecordsPerPartition) {
         if (maxInFlightRecordsPerPartition <= 0) {
             throw new IllegalArgumentException("maxInFlightRecordsPerPartition must be positive");
         }
+        if (maxBufferedRecordsPerPartition < maxInFlightRecordsPerPartition) {
+            throw new IllegalArgumentException(
+                    "maxBufferedRecordsPerPartition must be >= maxInFlightRecordsPerPartition");
+        }
         this.maxInFlight = maxInFlightRecordsPerPartition;
-        // Guard against int overflow for very large limits.
+        this.maxBuffered = maxBufferedRecordsPerPartition;
+    }
+
+    /**
+     * Returns the historical buffer cap for the given in-flight limit: twice the
+     * limit, guarded against int overflow.
+     *
+     * @param maxInFlightRecordsPerPartition the in-flight limit
+     * @return the derived buffer cap
+     */
+    public static int defaultMaxBuffered(int maxInFlightRecordsPerPartition) {
         long buffered = (long) maxInFlightRecordsPerPartition * 2;
-        this.maxBuffered = (int) Math.min(buffered, Integer.MAX_VALUE);
+        return (int) Math.min(buffered, Integer.MAX_VALUE);
     }
 
     /**
