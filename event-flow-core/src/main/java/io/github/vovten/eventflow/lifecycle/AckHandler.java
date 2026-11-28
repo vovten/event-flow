@@ -13,7 +13,6 @@ import org.slf4j.LoggerFactory;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -134,11 +133,11 @@ public final class AckHandler implements EventSubscriber {
                 case FailureAck failureAck -> handle(failureAck);
                 default -> log.trace("Ignoring non-ack event: {}", event);
             }
-        } catch (NoSuchElementException e) {
-            // A missing event is a normal race (foreign acks, cleanup, multiple
-            // instances), not an incident: no stack trace, no ERROR alert.
-            log.info("Ignoring ack for unknown event: {}", e.getMessage());
         } catch (Exception e) {
+            // A missing event is handled explicitly (the repository reports it
+            // through a false result and the store through findById().isEmpty()).
+            // Any exception here is a real store or processing failure, so it
+            // must not be downgraded to an INFO "unknown event" message.
             log.error("Failed to process ack event: {}", event, e);
         }
     }

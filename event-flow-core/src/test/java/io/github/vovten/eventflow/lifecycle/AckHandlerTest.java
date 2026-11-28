@@ -16,6 +16,7 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -190,6 +191,34 @@ class AckHandlerTest {
 
             assertThatCode(() -> failingHandler.onEvent(ack)).doesNotThrowAnyException();
 
+            assertThat(appender.list).anyMatch(e -> e.getLevel() == Level.ERROR);
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    @Test
+    @DisplayName("P1-12: A NoSuchElementException from the store is not masked as an unknown event")
+    void shouldLogStoreNoSuchElementAsError() {
+        Logger logger = (Logger) LoggerFactory.getLogger(AckHandler.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            EventStore store = mock(EventStore.class);
+            when(store.findById(any()))
+                    .thenThrow(new NoSuchElementException("event not found: internal"));
+            AckHandler failingHandler = new AckHandler(store, "test-service");
+            SuccessAck ack = new SuccessAck(
+                    UUID.randomUUID(), eventId, "TestEvent", "test-service",
+                    List.of(), null, Instant.now());
+
+            assertThatCode(() -> failingHandler.onEvent(ack)).doesNotThrowAnyException();
+
+            assertThat(appender.list)
+                    .as("A store NoSuchElementException must not look like a normal unknown-event race")
+                    .noneMatch(e -> e.getLevel() == Level.INFO
+                            && e.getFormattedMessage().contains("Ignoring ack for unknown event"));
             assertThat(appender.list).anyMatch(e -> e.getLevel() == Level.ERROR);
         } finally {
             logger.detachAppender(appender);
