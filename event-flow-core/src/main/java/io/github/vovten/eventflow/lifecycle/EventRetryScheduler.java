@@ -3,10 +3,12 @@ package io.github.vovten.eventflow.lifecycle;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
+import io.github.vovten.eventflow.lifecycle.retry.EventRetryStore;
 import io.github.vovten.eventflow.lifecycle.store.EventStatus;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import io.github.vovten.eventflow.lifecycle.store.StoredEvent;
 import io.github.vovten.eventflow.publisher.EventPublisher;
+import io.github.vovten.eventflow.retry.RetryKind;
 import io.github.vovten.eventflow.util.EventUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -54,6 +56,10 @@ import java.util.concurrent.TimeUnit;
  * are handled by {@link DeliveryRetryScheduler} and
  * {@link ProcessingRetryScheduler}; the unreadable-payload semantics introduced
  * here live in those active schedulers.
+ * <p>
+ * When constructed with an {@link EventRetryStore}, events already owned by the
+ * durable retry store are skipped, so the legacy loop and the two-domain
+ * mechanism cannot both retry the same event.
  *
  * @author Vladimir Aleshkov
  * @since 1.2.0
@@ -79,6 +85,7 @@ public final class EventRetryScheduler implements AutoCloseable {
     private final int maxRetries;
     private final int batchSize;
     private final String service;
+    private final EventRetryStore retryStore;
     private final ScheduledExecutorService scheduler;
 
     /**
@@ -107,6 +114,38 @@ public final class EventRetryScheduler implements AutoCloseable {
                                 int maxRetries,
                                 int batchSize,
                                 String service) {
+        this(eventStore, publisher, interval, minAge, maxRetries, batchSize, service, null);
+    }
+
+    /**
+     * Creates a new EventRetryScheduler that skips events owned by the durable
+     * retry store.
+     * <p>
+     * Pass the active {@link EventRetryStore} when the two-domain retry
+     * mechanism is enabled: an event with a pending {@code DELIVERY} or
+     * {@code PROCESSING} row is left to the new schedulers, preventing a double
+     * retry for the same event id.
+     *
+     * @param eventStore the event store to scan for failed events
+     * @param publisher  the publisher for re-publishing failed events
+     * @param interval   delay between retry cycles
+     * @param minAge     base backoff interval for retries (delay = minAge × 2^retryCount)
+     * @param maxRetries maximum number of retry attempts before giving up
+     * @param batchSize  maximum number of events to fetch per retry cycle
+     * @param service    the local service name to filter retry candidates by
+     *                   (must not be null or blank)
+     * @param retryStore the durable retry store whose events must be skipped,
+     *                   or {@code null} to keep the legacy behaviour
+     * @throws IllegalArgumentException if service is null or blank
+     */
+    public EventRetryScheduler(EventStore eventStore,
+                                EventPublisher publisher,
+                                Duration interval,
+                                Duration minAge,
+                                int maxRetries,
+                                int batchSize,
+                                String service,
+                                EventRetryStore retryStore) {
         this.eventStore = Objects.requireNonNull(eventStore, "eventStore must not be null");
         this.publisher = Objects.requireNonNull(publisher, "publisher must not be null");
         this.interval = Objects.requireNonNull(interval, "interval must not be null");
@@ -117,6 +156,7 @@ public final class EventRetryScheduler implements AutoCloseable {
             throw new IllegalArgumentException("service must not be null or blank");
         }
         this.service = service;
+        this.retryStore = retryStore;
         this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "event-retry-scheduler");
             t.setDaemon(true);
@@ -184,6 +224,10 @@ public final class EventRetryScheduler implements AutoCloseable {
                         events.size(), events.stream().filter(StoredEvent::retry).count());
             }
             for (StoredEvent event : events) {
+                if (isOwnedByNewRetryStore(event)) {
+                    log.debug("Skipping event {}: a durable retry row already owns it", event.eventId());
+                    continue;
+                }
                 if (event.retry()) {
                     log.info("Manual retry for event id={}", event.eventId());
                     retryEvent(event);
@@ -194,6 +238,12 @@ public final class EventRetryScheduler implements AutoCloseable {
         } catch (Exception e) {
             log.error("Error during retry cycle", e);
         }
+    }
+
+    private boolean isOwnedByNewRetryStore(StoredEvent event) {
+        return retryStore != null
+                && (retryStore.find(event.eventId(), RetryKind.DELIVERY).isPresent()
+                || retryStore.find(event.eventId(), RetryKind.PROCESSING).isPresent());
     }
 
     private void retryIfEligible(StoredEvent event) {

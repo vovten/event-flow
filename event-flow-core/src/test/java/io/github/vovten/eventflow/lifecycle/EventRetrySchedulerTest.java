@@ -7,10 +7,14 @@ import io.github.vovten.eventflow.channel.InternalEventChannel;
 import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.lifecycle.retry.InMemoryEventRetryStore;
+import io.github.vovten.eventflow.lifecycle.retry.RetryReason;
+import io.github.vovten.eventflow.lifecycle.retry.RetryTask;
 import io.github.vovten.eventflow.lifecycle.store.EventStatus;
 import io.github.vovten.eventflow.lifecycle.store.InMemoryEventStore;
 import io.github.vovten.eventflow.lifecycle.store.StoredEvent;
 import io.github.vovten.eventflow.publisher.EventPublisher;
+import io.github.vovten.eventflow.retry.RetryKind;
 import io.github.vovten.eventflow.transport.SendResult;
 import io.github.vovten.eventflow.transport.SendResults;
 import io.github.vovten.eventflow.util.EventUtils;
@@ -187,6 +191,45 @@ class EventRetrySchedulerTest {
             StoredEvent stored = eventStore.findById(eventId).orElseThrow();
             assertThat(stored.status()).isEqualTo(EventStatus.PUBLISHED);
             assertThat(stored.retryCount()).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("P0-5: skips an event already owned by the durable retry store")
+        void skipsEventsOwnedByNewRetryStore() {
+            UUID eventId = createFailedEvent(0);
+            InMemoryEventRetryStore retryStore = new InMemoryEventRetryStore();
+            retryStore.schedule(RetryTask.pending(
+                    eventId, SERVICE, RetryKind.DELIVERY, 1,
+                    RetryReason.PUBLISH_FAILED, Instant.now().plusSeconds(5), null));
+            AtomicInteger publishCalls = new AtomicInteger();
+            EventPublisher publisher = event -> {
+                publishCalls.incrementAndGet();
+                return CompletableFuture.completedFuture(
+                        SendResults.of(List.of(SendResult.success("dest"))));
+            };
+            EventRetryScheduler scheduler = new EventRetryScheduler(
+                    eventStore, publisher, Duration.ofMinutes(1),
+                    Duration.ZERO, 3, 1000, SERVICE, retryStore);
+
+            scheduler.retryCycle();
+
+            assertThat(publishCalls).hasValue(0);
+            assertThat(eventStore.findById(eventId).orElseThrow().status()).isEqualTo(EventStatus.FAILED);
+            assertThat(retryStore.find(eventId, RetryKind.DELIVERY)).isPresent();
+        }
+
+        @Test
+        @DisplayName("P0-5: retries an event when the durable retry store has no row for it")
+        void retriesEventWhenNewRetryStoreHasNoRow() {
+            UUID eventId = createFailedEvent(0);
+            InMemoryEventRetryStore retryStore = new InMemoryEventRetryStore();
+            EventRetryScheduler scheduler = new EventRetryScheduler(
+                    eventStore, lifecyclePublisher, Duration.ofMinutes(1),
+                    Duration.ZERO, 3, 1000, SERVICE, retryStore);
+
+            scheduler.retryCycle();
+
+            assertThat(eventStore.findById(eventId).orElseThrow().status()).isEqualTo(EventStatus.PUBLISHED);
         }
 
         @Test

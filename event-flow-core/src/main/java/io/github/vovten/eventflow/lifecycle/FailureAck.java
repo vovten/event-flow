@@ -14,8 +14,8 @@ import java.util.UUID;
  * <p>
  * Published by {@code EventLifecycleDispatcher} back to the source channels
  * of the original event. On the publisher side, {@code AckHandler} processes
- * this event and updates the {@code EventStore} status to {@code FAILED},
- * making it eligible for retry by the {@code EventRetryScheduler}.
+ * this event and records the failure through the repository, making it eligible
+ * for a durable processing retry executed by {@code ProcessingRetryScheduler}.
  * <p>
  * The retry metadata describes what the consumer-side classifier decided:
  * the retry domain ({@link RetryKind}), the attempt, whether another attempt

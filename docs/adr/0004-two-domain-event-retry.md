@@ -385,7 +385,7 @@ Delivery-only mode semantics:
 - On `FailureAck`, the event becomes `FAILED` with error details, but no `PROCESSING` retry row is created. The failure is visible to operators and can be recovered by enabling processing or by `markForRetry`.
 - The processing watchdog is disabled. A lost final ack leaves the event in `ACCEPTED` by design; delivery-only mode does not attempt to recover processing.
 - **`ACCEPTED` is never retried by the delivery layer.** It belongs to the processing domain. In delivery-only mode it is not retried at all: `DeliveryRetryScheduler` only selects `DELIVERY` rows, and the processing watchdog does not run.
-- The legacy `EventRetryScheduler` must be disabled when the new mechanism is enabled; otherwise it would retry `FAILED` events outside the two-domain model. Its current `ACCEPTED` scan is a transitional safety net for PR 1 and is disabled together with the legacy scheduler.
+- The legacy `EventRetryScheduler` must be disabled when the new mechanism is enabled; otherwise it would retry `FAILED` events outside the two-domain model. Its current `ACCEPTED` scan is a transitional safety net for PR 1 and is disabled together with the legacy scheduler. As a second line of defence, the legacy scheduler accepts an optional `EventRetryStore`: events that already have a `DELIVERY` or `PROCESSING` row are skipped, so a misconfigured deployment cannot retry the same event twice.
 
 ### D7 — Schedulers, claiming and watchdogs
 

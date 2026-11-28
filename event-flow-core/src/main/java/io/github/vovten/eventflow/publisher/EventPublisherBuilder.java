@@ -180,7 +180,10 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
      *   <li>{@code PERSISTED} — saved with UNDEFINED status, no further tracking</li>
      *   <li>{@code MANAGED} — saved with NEW status, full lifecycle tracking</li>
      * </ul>
-     * Failed events are eligible for retry via {@code EventRetryScheduler}.
+     * Failed events are eligible for a durable retry executed by
+     * {@link io.github.vovten.eventflow.lifecycle.DeliveryRetryScheduler} or
+     * {@link io.github.vovten.eventflow.lifecycle.ProcessingRetryScheduler} when
+     * retry routing is configured.
      *
      * @param eventStore the event store for persistence
      * @return this builder
