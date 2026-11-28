@@ -5,11 +5,10 @@ import io.github.vovten.eventflow.serialization.msgpack.MsgPackEventSerializer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Registry for obtaining event serializers by name or code.
@@ -47,8 +46,13 @@ public class EventSerializerFactory {
      */
     private static final byte JSON_CODE = 0x01;
 
-    private final Map<String, EventSerializer> byName = new ConcurrentHashMap<>();
-    private final Map<Byte, EventSerializer> byCode = new ConcurrentHashMap<>();
+    private final Object registryLock = new Object();
+
+    /**
+     * Immutable name/code view. Replaced as a whole under {@link #registryLock},
+     * so readers never observe a half-applied registration or alias takeover.
+     */
+    private volatile Registry registry = new Registry(Map.of(), Map.of());
 
     /**
      * Creates a new registry with default serializers (JSON and MessagePack).
@@ -130,47 +134,44 @@ public class EventSerializerFactory {
                             + "use a different magic byte");
         }
 
-        EventSerializer existingByName = byName.get(name);
-        EventSerializer existingByCode = byCode.get(code);
-        if (existingByName == serializer && existingByCode == serializer) {
-            // Registering the very same instance again is idempotent.
-            return;
+        synchronized (registryLock) {
+            Registry current = registry;
+            EventSerializer existingByName = current.byName().get(name);
+            EventSerializer existingByCode = current.byCode().get(code);
+            if (existingByName == serializer && existingByCode == serializer) {
+                // Registering the very same instance again is idempotent.
+                return;
+            }
+            if ((existingByName != null || existingByCode != null) && !overwrite) {
+                throw new EventSerializationException(
+                        "Serializer name '" + name + "' or code 0x"
+                                + Integer.toHexString(code & 0xFF)
+                                + " is already registered; use register(serializer, true) to replace it");
+            }
+            Map<String, EventSerializer> newByName = new HashMap<>(current.byName());
+            Map<Byte, EventSerializer> newByCode = new HashMap<>(current.byCode());
+            Set<String> names = new LinkedHashSet<>();
+            Set<Byte> codes = new LinkedHashSet<>();
+            if (overwrite) {
+                collectAliases(existingByName, names, codes);
+                collectAliases(existingByCode, names, codes);
+            }
+            names.add(name);
+            codes.add(code);
+            names.forEach(alias -> newByName.put(alias, serializer));
+            codes.forEach(alias -> newByCode.put(alias, serializer));
+            registry = new Registry(Map.copyOf(newByName), Map.copyOf(newByCode));
+            if (overwrite && (existingByName != null || existingByCode != null)) {
+                log.info("Replaced serializer: name='{}', code=0x{}",
+                        name, Integer.toHexString(code & 0xFF));
+            }
         }
-        if ((existingByName != null || existingByCode != null) && !overwrite) {
-            throw new EventSerializationException(
-                    "Serializer name '" + name + "' or code 0x"
-                            + Integer.toHexString(code & 0xFF)
-                            + " is already registered; use register(serializer, true) to replace it");
-        }
-        if (!overwrite) {
-            byName.put(name, serializer);
-            byCode.put(code, serializer);
-            return;
-        }
-        Set<String> names = new LinkedHashSet<>();
-        Set<Byte> codes = new LinkedHashSet<>();
-        takeOver(existingByName, names, codes);
-        takeOver(existingByCode, names, codes);
-        names.add(name);
-        codes.add(code);
-        names.forEach(alias -> byName.put(alias, serializer));
-        codes.forEach(alias -> byCode.put(alias, serializer));
-        log.info("Replaced serializer: name='{}', code=0x{}",
-                name, Integer.toHexString(code & 0xFF));
     }
 
-    private void takeOver(EventSerializer existing, Set<String> names, Set<Byte> codes) {
+    private static void collectAliases(EventSerializer existing, Set<String> names, Set<Byte> codes) {
         if (existing != null) {
             names.add(existing.getName());
             codes.add(existing.getCode());
-            removeSerializer(existing);
-        }
-    }
-
-    private void removeSerializer(EventSerializer existing) {
-        if (existing != null) {
-            byName.remove(existing.getName(), existing);
-            byCode.remove(existing.getCode(), existing);
         }
     }
 
@@ -184,7 +185,7 @@ public class EventSerializerFactory {
      * @throws EventSerializationException if name is unknown
      */
     public EventSerializer getByName(String name) {
-        EventSerializer serializer = byName.get(name);
+        EventSerializer serializer = registry.byName().get(name);
         if (serializer == null) {
             throw new EventSerializationException("Unknown serializer name: " + name);
         }
@@ -201,7 +202,7 @@ public class EventSerializerFactory {
      * @throws EventSerializationException if code is unknown
      */
     public EventSerializer getByCode(byte code) {
-        EventSerializer serializer = byCode.get(code);
+        EventSerializer serializer = registry.byCode().get(code);
         if (serializer == null) {
             throw new EventSerializationException("Unknown serializer code: " + code);
         }
@@ -239,27 +240,30 @@ public class EventSerializerFactory {
      * Get default JSON serializer.
      *
      * @return JSON serializer
+     * @throws EventSerializationException if no JSON serializer is registered
      */
     public EventSerializer getDefault() {
-        return byName.get("json");
+        return getByName("json");
     }
 
     /**
      * Get JSON serializer.
      *
      * @return JSON serializer
+     * @throws EventSerializationException if no JSON serializer is registered
      */
     public EventSerializer getJson() {
-        return byName.get("json");
+        return getByName("json");
     }
 
     /**
      * Get MessagePack serializer.
      *
      * @return MessagePack serializer
+     * @throws EventSerializationException if no MessagePack serializer is registered
      */
     public EventSerializer getMsgPack() {
-        return byName.get("msgpack");
+        return getByName("msgpack");
     }
 
     /**
@@ -270,7 +274,7 @@ public class EventSerializerFactory {
      * @return unmodifiable set of registered serializer names
      */
     public Set<String> getRegisteredNames() {
-        return Collections.unmodifiableSet(byName.keySet());
+        return registry.byName().keySet();
     }
 
     /**
@@ -281,6 +285,16 @@ public class EventSerializerFactory {
      * @return unmodifiable set of registered serializer codes
      */
     public Set<Byte> getRegisteredCodes() {
-        return Collections.unmodifiableSet(byCode.keySet());
+        return registry.byCode().keySet();
+    }
+
+    /**
+     * Immutable pair of the name and code indexes.
+     *
+     * @param byName serializers by name
+     * @param byCode serializers by magic code
+     */
+    private record Registry(Map<String, EventSerializer> byName,
+                            Map<Byte, EventSerializer> byCode) {
     }
 }

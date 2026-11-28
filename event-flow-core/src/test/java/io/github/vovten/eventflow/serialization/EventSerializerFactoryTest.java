@@ -8,6 +8,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -268,6 +276,52 @@ class EventSerializerFactoryTest {
         assertTrue(factory.getJson() instanceof JsonEventSerializer);
         assertTrue(factory.getMsgPack() instanceof MsgPackEventSerializer);
         assertEquals(2, factory.getRegisteredNames().size());
+    }
+
+    @Test
+    @DisplayName("P1-9: Built-in getters fail fast on an empty factory")
+    void shouldFailFastBuiltInGettersOnEmptyFactory() {
+        EventSerializerFactory empty = new EventSerializerFactory(false);
+
+        assertThrows(EventSerializationException.class, empty::getJson);
+        assertThrows(EventSerializationException.class, empty::getMsgPack);
+        assertThrows(EventSerializationException.class, empty::getDefault);
+    }
+
+    @Test
+    @DisplayName("P1-9: Concurrent registration of one code keeps the name and code indexes consistent")
+    void shouldKeepIndexesConsistentUnderConcurrentRegistration() throws Exception {
+        EventSerializerFactory concurrent = new EventSerializerFactory(false);
+        int contenders = 8;
+        ExecutorService executor = Executors.newFixedThreadPool(contenders);
+        CountDownLatch start = new CountDownLatch(1);
+        List<FixedSerializer> serializers = new ArrayList<>();
+        List<Future<?>> futures = new ArrayList<>();
+        for (int i = 0; i < contenders; i++) {
+            FixedSerializer serializer = new FixedSerializer("custom-" + i, (byte) 0x10);
+            serializers.add(serializer);
+            futures.add(executor.submit(() -> {
+                start.await();
+                try {
+                    concurrent.register(serializer);
+                } catch (EventSerializationException expected) {
+                    // Only one registration may win the shared code.
+                }
+                return null;
+            }));
+        }
+        start.countDown();
+        for (Future<?> future : futures) {
+            future.get(5, TimeUnit.SECONDS);
+        }
+        executor.shutdownNow();
+
+        EventSerializer winner = concurrent.getByCode((byte) 0x10);
+        assertSame(winner, concurrent.getByName(winner.getName()));
+        assertEquals(1, serializers.stream().filter(serializer -> serializer == winner).count());
+        assertEquals(1, concurrent.getRegisteredNames().stream()
+                .filter(name -> name.startsWith("custom-"))
+                .count());
     }
 
     /**
