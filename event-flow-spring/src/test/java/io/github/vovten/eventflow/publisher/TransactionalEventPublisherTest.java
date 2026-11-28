@@ -1,7 +1,6 @@
 package io.github.vovten.eventflow.publisher;
 
 import io.github.vovten.eventflow.TestEvent;
-import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.transport.SendResults;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -11,10 +10,12 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Regression tests for the transactional publisher failure handling.
@@ -76,6 +77,76 @@ class TransactionalEventPublisherTest {
     }
 
     @Test
+    @DisplayName("P0-6: Should return a failed future when the active transaction has no synchronization")
+    void shouldReturnFailedFutureWhenSynchronizationIsNotActive() {
+        AtomicBoolean originCalled = new AtomicBoolean(false);
+        EventPublisher origin = event -> {
+            originCalled.set(true);
+            return CompletableFuture.completedFuture(SendResults.empty());
+        };
+        TransactionalEventPublisher publisher = new TransactionalEventPublisher(origin);
+
+        TransactionSynchronizationManager.clearSynchronization();
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            AtomicReference<CompletableFuture<SendResults>> captured = new AtomicReference<>();
+            assertThatCode(() -> captured.set(publisher.publish(TestEvent.create("no synchronization"))))
+                    .as("publish() must not throw synchronously when synchronization is missing")
+                    .doesNotThrowAnyException();
+
+            assertThat(captured.get()).isNotNull();
+            assertThat(captured.get().isCompletedExceptionally()).isTrue();
+            assertThatThrownBy(captured.get()::join)
+                    .hasCauseInstanceOf(EventPublisherException.class);
+            assertThat(originCalled).as("The event must not be published before an unobservable commit")
+                    .isFalse();
+        } finally {
+            TransactionSynchronizationManager.setActualTransactionActive(false);
+        }
+    }
+
+    @Test
+    @DisplayName("P0-6: Should wrap a transaction rollback in EventPublisherException")
+    void shouldWrapRollbackInEventPublisherException() {
+        EventPublisher origin = event -> CompletableFuture.completedFuture(SendResults.empty());
+        TransactionalEventPublisher publisher = new TransactionalEventPublisher(origin);
+
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            CompletableFuture<SendResults> future = publisher.publish(TestEvent.create("rollback"));
+            TransactionSynchronizationManager.getSynchronizations()
+                    .forEach(sync -> sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+
+            assertThatThrownBy(future::join)
+                    .hasCauseInstanceOf(EventPublisherException.class);
+        } finally {
+            TransactionSynchronizationManager.setActualTransactionActive(false);
+        }
+    }
+
+    @Test
+    @DisplayName("P0-6: Should wrap an asynchronous deferred failure in EventPublisherException")
+    void shouldWrapAsyncFailureInEventPublisherException() {
+        EventPublisher origin = event -> CompletableFuture.failedFuture(new IllegalStateException("boom"));
+        TransactionalEventPublisher publisher = new TransactionalEventPublisher(origin);
+
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            CompletableFuture<SendResults> future = publisher.publish(TestEvent.create("async failure"));
+            TransactionSynchronizationManager.getSynchronizations().getFirst().afterCommit();
+
+            future.exceptionally(error -> null).join();
+
+            assertThat(future.isCompletedExceptionally()).isTrue();
+            assertThatThrownBy(future::join)
+                    .hasCauseInstanceOf(EventPublisherException.class)
+                    .hasRootCauseInstanceOf(IllegalStateException.class);
+        } finally {
+            TransactionSynchronizationManager.setActualTransactionActive(false);
+        }
+    }
+
+    @Test
     @DisplayName("DEFECT-1.2: Should return a failed future when immediate publication throws synchronously")
     void shouldReturnFailedFutureWhenImmediatePublicationThrowsSynchronously() {
         EventPublisher origin = event -> {
@@ -87,7 +158,7 @@ class TransactionalEventPublisherTest {
         assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
 
         AtomicReference<CompletableFuture<SendResults>> captured = new AtomicReference<>();
-        assertThatCode(() -> captured.set(publisher.publish((Event) event)))
+        assertThatCode(() -> captured.set(publisher.publish(event)))
                 .as("A synchronous origin failure must be delivered through the future, not thrown")
                 .doesNotThrowAnyException();
 
