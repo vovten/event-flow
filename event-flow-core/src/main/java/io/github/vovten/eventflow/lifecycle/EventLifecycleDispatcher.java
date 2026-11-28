@@ -49,9 +49,11 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
 
     /**
      * Maximum number of causes included in an error chain message. Bounds the
-     * work and the log size for pathological or cyclic exception graphs.
+     * work and the log size for pathological or cyclic exception graphs. The
+     * value matches {@code ResolvedRetryPolicy}: chains deeper than this are
+     * rare, and a smaller limit truncated the root cause that operators need.
      */
-    static final int MAX_CAUSE_DEPTH = 16;
+    static final int MAX_CAUSE_DEPTH = 64;
 
     private final EventDispatcher origin;
     private final EventPublisher ackPublisher;
@@ -191,19 +193,47 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
                 return sb.toString();
             }
             appendSeparator(sb);
-            String msg = current.getMessage();
-            if (msg != null) {
-                sb.append("[").append(current.getClass().getSimpleName()).append("] ").append(msg);
-            } else {
-                sb.append(current.getClass().getSimpleName());
-            }
+            appendCause(sb, current);
             current = current.getCause();
             depth++;
         }
         if (current != null) {
+            // Do not lose the root cause: a deeply wrapped exception usually
+            // carries the actionable message, so jump to it after the ellipse.
             appendSeparator(sb).append("…");
+            appendSeparator(sb);
+            appendCause(sb, findRoot(current, seen));
         }
         return sb.toString();
+    }
+
+    /**
+     * Walks to the end of the cause chain without revisiting an already rendered
+     * cause, so a cyclic or extremely deep chain cannot loop forever.
+     *
+     * @param start the first cause after the rendered prefix
+     * @param seen  causes already rendered (mutated to include the walked tail)
+     * @return the root cause, or the last reachable cause before a cycle/link
+     */
+    private static Throwable findRoot(Throwable start, Set<Throwable> seen) {
+        Throwable root = start;
+        for (int i = 0; i < MAX_CAUSE_DEPTH && root.getCause() != null && root.getCause() != root; i++) {
+            Throwable next = root.getCause();
+            if (!seen.add(next)) {
+                return root;
+            }
+            root = next;
+        }
+        return root;
+    }
+
+    private static void appendCause(StringBuilder sb, Throwable cause) {
+        String msg = cause.getMessage();
+        if (msg != null) {
+            sb.append("[").append(cause.getClass().getSimpleName()).append("] ").append(msg);
+        } else {
+            sb.append(cause.getClass().getSimpleName());
+        }
     }
 
     private static StringBuilder appendSeparator(StringBuilder sb) {

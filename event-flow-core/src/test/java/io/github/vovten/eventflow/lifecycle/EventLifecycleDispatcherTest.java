@@ -287,19 +287,35 @@ class EventLifecycleDispatcherTest {
     }
 
     @Test
-    @DisplayName("DEFECT-3.4: Limits the cause chain depth and stops on cycles")
-    void shouldLimitCauseChainDepth() {
+    @DisplayName("P2-11: Keeps a deep cause chain and its root cause")
+    void shouldKeepDeepCauseChain() {
         Throwable current = new RuntimeException("root");
-        for (int i = 0; i < 50; i++) {
+        for (int i = 0; i < 30; i++) {
             current = new RuntimeException("level-" + i, current);
         }
 
         String chain = EventLifecycleDispatcher.buildErrorChain(current);
 
-        assertThat(chain).contains("level-49");
+        assertThat(chain).contains("level-29").contains("root");
+    }
+
+    @Test
+    @DisplayName("DEFECT-3.4: Limits the cause chain depth and stops on cycles")
+    void shouldLimitCauseChainDepth() {
+        Throwable current = new RuntimeException("root");
+        for (int i = 0; i < 100; i++) {
+            current = new RuntimeException("level-" + i, current);
+        }
+
+        String chain = EventLifecycleDispatcher.buildErrorChain(current);
+
+        assertThat(chain)
+                .as("The root cause must still be visible when the chain is truncated")
+                .contains("root")
+                .contains("…");
         assertThat(chain.split("→", -1).length)
                 .as("The chain must be bounded")
-                .isLessThanOrEqualTo(20);
+                .isLessThanOrEqualTo(EventLifecycleDispatcher.MAX_CAUSE_DEPTH + 2);
     }
 
     @Test
