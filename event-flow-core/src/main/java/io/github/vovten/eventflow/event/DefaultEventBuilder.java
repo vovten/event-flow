@@ -66,12 +66,16 @@ public final class DefaultEventBuilder<T> implements EventBuilder<T> {
     @Override
     public EventBuilder<T> withMetadata(Map<String, String> metadata) {
         Objects.requireNonNull(metadata, "metadata map must not be null");
-        for (Map.Entry<String, String> entry : metadata.entrySet()) {
+        // Snapshot first: validating the caller's map and then copying it would
+        // race with concurrent mutation, and a null could slip in between the
+        // validation and putAll.
+        Map<String, String> snapshot = new HashMap<>(metadata);
+        for (Map.Entry<String, String> entry : snapshot.entrySet()) {
             Objects.requireNonNull(entry.getKey(), "metadata key must not be null");
             Objects.requireNonNull(entry.getValue(),
                     "metadata value for key '" + entry.getKey() + "' must not be null");
         }
-        this.metadata.putAll(metadata);
+        this.metadata.putAll(snapshot);
         return this;
     }
 
