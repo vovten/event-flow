@@ -3,6 +3,7 @@ package io.github.vovten.eventflow.transport.outgoing;
 import io.github.vovten.eventflow.event.AbstractTraceableEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.test.TestEvent;
+import io.github.vovten.eventflow.serialization.json.JsonEventSerializer;
 import io.github.vovten.eventflow.transport.SendResult;
 import io.github.vovten.eventflow.transport.TransportException;
 import org.apache.kafka.clients.producer.Callback;
@@ -115,8 +116,50 @@ class BroadcastKafkaOutTransportTest {
     }
 
     @Test
-    @DisplayName("Should succeed with partial failures and log warning")
-    void shouldSucceedWithPartialFailures() {
+    @DisplayName("P1-3: Should drop the partition cache after an all-failure broadcast")
+    void shouldInvalidatePartitionCacheAfterAllFailure() {
+        when(mockProducer.partitionsFor("test-topic"))
+                .thenReturn(createPartitionInfo(2), createPartitionInfo(3));
+        doAnswer(invocation -> {
+            Callback callback = invocation.getArgument(1);
+            callback.onCompletion(null, new NetworkException("Network error"));
+            return null;
+        }).when(mockProducer).send(any(), any(Callback.class));
+
+        TestEvent event = TestEvent.create("test-id", "test-message");
+        BroadcastKafkaOutTransport transport = new BroadcastKafkaOutTransport("localhost:9092", "test-topic");
+        transport.producer = mockProducer;
+
+        assertThat(transport.send(event).join().success()).isFalse();
+        assertThat(transport.send(event).join().success()).isFalse();
+
+        verify(mockProducer, times(2)).partitionsFor("test-topic");
+        verify(mockProducer, times(5)).send(any(), any(Callback.class));
+    }
+
+    @Test
+    @DisplayName("P1-3: Should keep the partition cache after a successful broadcast")
+    void shouldKeepPartitionCacheAfterSuccessfulBroadcast() {
+        when(mockProducer.partitionsFor("test-topic")).thenReturn(createPartitionInfo(2));
+        doAnswer(invocation -> {
+            Callback callback = invocation.getArgument(1);
+            callback.onCompletion(mockMetadata(), null);
+            return null;
+        }).when(mockProducer).send(any(), any(Callback.class));
+
+        TestEvent event = TestEvent.create("test-id", "test-message");
+        BroadcastKafkaOutTransport transport = new BroadcastKafkaOutTransport("localhost:9092", "test-topic");
+        transport.producer = mockProducer;
+
+        assertThat(transport.send(event).join().success()).isTrue();
+        assertThat(transport.send(event).join().success()).isTrue();
+
+        verify(mockProducer, times(1)).partitionsFor("test-topic");
+    }
+
+    @Test
+    @DisplayName("DEFECT-6.2: Should fail when any partition fails (strict broadcast semantics)")
+    void shouldFailWhenAnyPartitionFails() {
         List<PartitionInfo> partitions = createPartitionInfo(3);
         when(mockProducer.partitionsFor("test-topic")).thenReturn(partitions);
 
@@ -143,13 +186,62 @@ class BroadcastKafkaOutTransportTest {
         CompletableFuture<SendResult> future = transport.send(event);
         SendResult result = future.join();
 
-        assertThat(result.success()).isTrue();
+        assertThat(result.success())
+                .as("A partially delivered broadcast must not be reported as success")
+                .isFalse();
+        assertThat(result.error()).isInstanceOf(NetworkException.class);
+        assertThat(result.errorDetails()).contains("2/3 successful");
+        assertThat(result.metadata().get("successfulPartitions")).isEqualTo(List.of(0, 1));
+        assertThat(result.metadata().get("failedPartitions")).isEqualTo(List.of(2));
         verify(mockProducer, times(3)).send(any(), any(Callback.class));
     }
 
     @Test
-    @DisplayName("Should throw exception when topic has no partitions")
-    void shouldThrowExceptionWhenTopicHasNoPartitions() {
+    @DisplayName("DEFECT-6.6: Should cache partition metadata across sends")
+    void shouldCachePartitionMetadata() {
+        List<PartitionInfo> partitions = createPartitionInfo(2);
+        when(mockProducer.partitionsFor("test-topic")).thenReturn(partitions);
+        doAnswer(invocation -> {
+            Callback callback = invocation.getArgument(1);
+            callback.onCompletion(mockMetadata(), null);
+            return null;
+        }).when(mockProducer).send(any(), any(Callback.class));
+
+        BroadcastKafkaOutTransport transport = new BroadcastKafkaOutTransport("localhost:9092", "test-topic");
+        transport.producer = mockProducer;
+        TestEvent event = TestEvent.create("test-id", "test-message");
+
+        transport.send(event).join();
+        transport.send(event).join();
+
+        verify(mockProducer, times(1)).partitionsFor("test-topic");
+    }
+
+    @Test
+    @DisplayName("DEFECT-6.6: Should refresh partition metadata after the cache is invalidated")
+    void shouldRefreshPartitionMetadataAfterInvalidation() {
+        List<PartitionInfo> partitions = createPartitionInfo(1);
+        when(mockProducer.partitionsFor("test-topic")).thenReturn(partitions);
+        doAnswer(invocation -> {
+            Callback callback = invocation.getArgument(1);
+            callback.onCompletion(mockMetadata(), null);
+            return null;
+        }).when(mockProducer).send(any(), any(Callback.class));
+
+        BroadcastKafkaOutTransport transport = new BroadcastKafkaOutTransport("localhost:9092", "test-topic");
+        transport.producer = mockProducer;
+        TestEvent event = TestEvent.create("test-id", "test-message");
+
+        transport.send(event).join();
+        transport.invalidatePartitionCache();
+        transport.send(event).join();
+
+        verify(mockProducer, times(2)).partitionsFor("test-topic");
+    }
+
+    @Test
+    @DisplayName("Should fail the future when topic has no partitions")
+    void shouldFailFutureWhenTopicHasNoPartitions() {
         when(mockProducer.partitionsFor("test-topic")).thenReturn(List.of());
 
         TestEvent event = TestEvent.create("test-id", "test-message");
@@ -157,9 +249,41 @@ class BroadcastKafkaOutTransportTest {
         BroadcastKafkaOutTransport transport = new BroadcastKafkaOutTransport("localhost:9092", "test-topic");
         transport.producer = mockProducer;
 
-        assertThatThrownBy(() -> transport.send(event))
-                .isInstanceOf(TransportException.class)
-                .hasMessageContaining("has no partitions");
+        assertThatThrownBy(() -> transport.send(event).join())
+                .hasRootCauseInstanceOf(TransportException.class)
+                .hasStackTraceContaining("has no partitions");
+    }
+
+    @Test
+    @DisplayName("Should fail the future when key resolver throws, like the base send contract")
+    void shouldFailFutureWhenKeyResolverThrows() {
+        TestEvent event = TestEvent.create("test-id", "test-message");
+
+        BroadcastKafkaOutTransport transport = new BroadcastKafkaOutTransport(
+                "localhost:9092", "test-topic", new JsonEventSerializer(),
+                ignored -> {
+                    throw new IllegalStateException("resolver exploded");
+                });
+
+        assertThatThrownBy(() -> transport.send(event).join())
+                .hasRootCauseInstanceOf(IllegalStateException.class)
+                .hasStackTraceContaining("resolver exploded");
+    }
+
+    @Test
+    @DisplayName("DEFECT-6.3: Should return a failed future when sending on a closed transport")
+    void shouldFailFutureWhenSendingOnClosedTransport() {
+        BroadcastKafkaOutTransport transport = new BroadcastKafkaOutTransport("localhost:9092", "test-topic");
+        transport.close();
+
+        var future = transport.send(TestEvent.create("test-id", "test-message"));
+
+        assertThat(future.isCompletedExceptionally())
+                .as("send() must never throw synchronously; the failure belongs to the future")
+                .isTrue();
+        assertThatThrownBy(future::join)
+                .hasCauseInstanceOf(IllegalStateException.class)
+                .hasRootCauseMessage("BroadcastKafkaOutTransport is already closed");
     }
 
     @Test

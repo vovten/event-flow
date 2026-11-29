@@ -1,8 +1,12 @@
 package io.github.vovten.eventflow.lifecycle.store;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static java.util.stream.Collectors.toList;
 
@@ -16,6 +20,8 @@ import static java.util.stream.Collectors.toList;
  * @since 1.2.0
  */
 public class InMemoryEventStore implements EventStore {
+
+    private static final Logger log = LoggerFactory.getLogger(InMemoryEventStore.class);
 
     private final Map<UUID, StoredEvent> store = new ConcurrentHashMap<>();
 
@@ -50,6 +56,49 @@ public class InMemoryEventStore implements EventStore {
     }
 
     @Override
+    public void recordRetryFailure(UUID eventId, String errorDetails) {
+        StoredEvent existing = store.computeIfPresent(eventId, (id, event) -> new StoredEvent(
+                event.eventId(), event.eventType(), event.service(), event.payload(),
+                event.channels(), event.processId(), event.status(),
+                event.retry() ? event.retryCount() : event.retryCount() + 1,
+                false, event.createdAt(), Instant.now(), errorDetails));
+        if (existing == null) {
+            throw new NoSuchElementException("Event not found: " + eventId);
+        }
+    }
+
+    @Override
+    public boolean transitionStatus(UUID eventId, Set<EventStatus> allowedSources,
+                                    EventStatus target, String errorDetails) {
+        Objects.requireNonNull(eventId, "eventId must not be null");
+        Objects.requireNonNull(allowedSources, "allowedSources must not be null");
+        Objects.requireNonNull(target, "target must not be null");
+        if (allowedSources.isEmpty()) {
+            log.debug("Rejected status transition for event {}: allowedSources is empty", eventId);
+            return false;
+        }
+        AtomicBoolean applied = new AtomicBoolean(false);
+        StoredEvent result = store.computeIfPresent(eventId, (id, event) -> {
+            if (!allowedSources.contains(event.status())) {
+                log.debug("Rejected status transition for event {}: current status {} is not in {}",
+                        eventId, event.status(), allowedSources);
+                return event;
+            }
+            applied.set(true);
+            if (target == EventStatus.NEW) {
+                return event.retry()
+                        ? event.withStatus(EventStatus.NEW, errorDetails)
+                        : event.withRetry().withStatus(EventStatus.NEW, errorDetails);
+            }
+            return event.withStatus(target, errorDetails).withRetryFlag(false);
+        });
+        if (result == null) {
+            log.debug("Rejected status transition for event {}: event not found", eventId);
+        }
+        return applied.get();
+    }
+
+    @Override
     public List<StoredEvent> findByStatus(EventStatus status, Instant before) {
         return store.values().stream()
                 .filter(e -> e.status() == status)
@@ -66,6 +115,22 @@ public class InMemoryEventStore implements EventStore {
         return store.values().stream()
                 .filter(e -> statusSet.contains(e.status()))
                 .filter(e -> e.updatedAt().isBefore(before))
+                .limit(batchSize)
+                .collect(toList());
+    }
+
+    @Override
+    public List<StoredEvent> findByStatusesAndService(List<EventStatus> statuses, Instant before,
+                                                       int batchSize, String service) {
+        Objects.requireNonNull(service, "service must not be null");
+        if (statuses.isEmpty() || batchSize <= 0) {
+            return List.of();
+        }
+        Set<EventStatus> statusSet = EnumSet.copyOf(statuses);
+        return store.values().stream()
+                .filter(e -> statusSet.contains(e.status()))
+                .filter(e -> e.updatedAt().isBefore(before))
+                .filter(e -> service.equals(e.service()))
                 .limit(batchSize)
                 .collect(toList());
     }
@@ -111,6 +176,17 @@ public class InMemoryEventStore implements EventStore {
             return false;
         });
         return deletedCount[0];
+    }
+
+    @Override
+    public int deleteByIds(Collection<UUID> eventIds) {
+        if (eventIds == null || eventIds.isEmpty()) {
+            return 0;
+        }
+        Set<UUID> ids = Set.copyOf(eventIds);
+        int before = store.size();
+        store.keySet().removeIf(ids::contains);
+        return before - store.size();
     }
 
     /**

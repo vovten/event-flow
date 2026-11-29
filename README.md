@@ -504,7 +504,7 @@ An enum that controls how an event's journey is tracked. Three levels:
 |-------|-----------|
 | `NONE` | Fire-and-forget — event passes through without any persistence |
 | `PERSISTED` | Event is stored in the `EventStore` (with `UNDEFINED` status) but not actively tracked |
-| `MANAGED` | Full lifecycle tracking — event status transitions through `NEW → PUBLISHED → HANDLED`, with automatic retry on failure |
+| `MANAGED` | Full lifecycle tracking — event status transitions through `NEW → PUBLISHED → ACCEPTED → HANDLED`, with automatic retry on failure and terminal `DEAD` for unrecoverable events |
 
 Set via `@Event(lifecycle = ...)` annotation or the `lifecycle()` default method on `Event`.
 
@@ -521,15 +521,27 @@ Decorator for `EventPublisher` that persists events to the `EventStore` before t
 
 ### EventLifecycleDispatcher
 
-Decorator for `EventDispatcher` that publishes `SuccessAck` or `FailureAck` events back to the source channels after handler execution — enabling end-to-end status tracking. See the [Lifecycle Tracking](#-lifecycle-tracking) section.
+Decorator for `EventDispatcher` that publishes a delivery confirmation (`AcceptedAck`) before handler execution and a processing outcome (`SuccessAck`, `FailureAck`, or `NoHandlerAck`) after it — enabling end-to-end status tracking. See the [Lifecycle Tracking](#-lifecycle-tracking) section.
 
 ### EventRetryScheduler
 
-Periodically scans the `EventStore` for failed (`FAILED`), stuck (`PUBLISHED`), and orphaned (`NEW`) events and re-publishes them with exponential backoff. See the [Lifecycle Tracking](#-lifecycle-tracking) section.
+The legacy store-scanning retry scheduler. It is **no longer auto-configured**; use the two-domain durable schedulers instead. The class remains available for manual use only.
 
 ### AckHandler
 
-An `EventSubscriber` that processes incoming lifecycle acknowledgment events (`SuccessAck`/`FailureAck`) and updates the event status in the `EventStore`. Filters by service name to allow multiple publisher instances to share the same channel. See the [Lifecycle Tracking](#-lifecycle-tracking) section.
+An `EventSubscriber` that processes incoming lifecycle acknowledgment events (`AcceptedAck`, `NoHandlerAck`, `SuccessAck`, `FailureAck`) and applies conditional status transitions in the `EventStore`. Late or out-of-order acks cannot roll back a terminal status. Filters by service name to allow multiple publisher instances to share the same channel. See the [Lifecycle Tracking](#-lifecycle-tracking) section.
+
+### Two-Domain Retry Components
+
+The durable two-domain model adds the following components:
+
+- **`DeliveryRetryScheduler`** — retries events that were not accepted by the consumer (`DELIVERY` rows).
+- **`ProcessingRetryScheduler`** — retries handler processing after the consumer accepted the event (`PROCESSING` rows).
+- **`RetryWatchdog`** — creates retry rows for stale `PUBLISHED` / `ACCEPTED` events whose acks were lost. Existing rows are never modified: a `PENDING` row keeps its scheduled backoff, and `IN_PROGRESS` / `DEAD` rows are left as is. The stale-event scan filters by service in the database, so foreign events cannot consume the batch.
+- **`LifecycleRepository`** — transactional facade coordinating `event_store` and `event_retry` writes (`JdbcLifecycleRepository`, `InMemoryLifecycleRepository`).
+- **`EventRetryStore`** — durable retry-row persistence (`JdbcEventRetryStore`, `InMemoryEventRetryStore`).
+
+See [Two-domain durable retry](#two-domain-durable-retry-delivery-vs-processing).
 
 ### EventTransport
 
@@ -541,7 +553,7 @@ Transports for event delivery.
 
 **Outgoing Transports (`OutTransport`):**
 - `LocalQueueOutTransport` — send to local queue
-- `KafkaOutTransport` — send to Kafka topic
+- `KafkaOutTransport` — send to Kafka topic (supports partition keys via `EventKeyResolver`)
 - `BroadcastKafkaOutTransport` — send to all Kafka topic partitions
 
 ### LocalQueueTransportsBuilder
@@ -596,8 +608,8 @@ EventTypeRegistry.allowClass(MyEvent.class);
 Event Flow provides an end-to-end **lifecycle tracking** system that answers three questions about every event:
 
 - **Was it saved?** — the event persisted before publication (crash recovery)
-- **Was it delivered?** — the event reached all target channels successfully
-- **Was it handled?** — all registered handlers processed the event without errors
+- **Was it delivered?** — the consumer received the event (`AcceptedAck`)
+- **Was it handled?** — all registered handlers processed the event without errors (`SuccessAck`); otherwise `FailureAck` or `NoHandlerAck` reports the outcome
 
 This turns event publishing from a fire-and-forget operation into a **reliable, observable process** — essential for critical business events (orders, payments, notifications) where you need guarantees and visibility.
 
@@ -607,7 +619,9 @@ This turns event publishing from a fire-and-forget operation into a **reliable, 
 |----------|------------------|---------------------------|
 | Service crashes mid-publish | Event lost | Event safe in store, retried on restart |
 | Handler throws an exception | Silent failure | Status updated to `FAILED`, automatic retry |
-| Ack lost in transit | Event stuck in limbo | Detected as `PUBLISHED` → retried |
+| No handler is registered | Silent failure | Status updated to terminal `DEAD` |
+| Delivery ack lost in transit | Event stuck in limbo | Detected as `PUBLISHED` → retried |
+| Final ack lost after receipt | Event stuck in limbo | Detected as `ACCEPTED` → retried |
 | Debugging production issues | Logs only | Queryable event store with full history |
 
 You choose the level per event — `NONE` for high-throughput fire-and-forget, `PERSISTED` for audit without monitoring, `MANAGED` when you need guarantees.
@@ -622,29 +636,32 @@ You choose the level per event — `NONE` for high-throughput fire-and-forget, `
 │                    │  saves & tracks status  │                   │
 │                    │  (NEW→PUBLISHED/FAILED) │                   │
 │                    │                         │                   │
-│  ◄── EventRetryScheduler scans FAILED, PUBLISHED, NEW ──► retry  │
+│  ◄── DeliveryRetryScheduler / ProcessingRetryScheduler            │
 │                                                                  │
 └──────────────────────────────────────────────────────────────────┘
          │                                  ▲
-         │         SuccessAck / FailureAck  │
+         │  AcceptedAck / SuccessAck        │
+         │  FailureAck / NoHandlerAck       │
          ▼                                  │
 ┌────────────────────────── DISPATCHER ────────────────────────────┐
 │                                                                  │
 │  Channel ──► EventLifecycleDispatcher ──► Handlers               │
 │                      │                                           │
-│                      │  publishes ack after handler execution    │
+│                      │  AcceptedAck before handlers              │
+│                      │  outcome ack after handlers               │
 │                                                                  │
-│  ◄── AckHandler processes ack, updates store (HANDLED/FAILED)    │
+│  ◄── AckHandler updates store (ACCEPTED/HANDLED/FAILED/DEAD)     │
 │                                                                  │
 └──────────────────────────────────────────────────────────────────┘
 ```
 
 **The flow:**
 1. `EventLifecyclePublisher` saves the event to `EventStore` with status `NEW`, then publishes it
-2. On successful delivery, status updates to `PUBLISHED`; on failure, to `FAILED`
-3. `EventLifecycleDispatcher` (on the consumer side) publishes `SuccessAck` or `FailureAck` back through the channel
-4. `AckHandler` (on the publisher side) catches the ack and updates status to `HANDLED` or `FAILED`
-5. `EventRetryScheduler` periodically rescans `FAILED`, stuck `PUBLISHED`, and orphaned `NEW` events and retries them with exponential backoff
+2. On successful publish, status updates to `PUBLISHED`; on failure, to `FAILED`
+3. `EventLifecycleDispatcher` (on the consumer side) publishes `AcceptedAck` before handler execution
+4. Handlers may absorb transient failures with local processing retries; afterwards the dispatcher publishes `SuccessAck`, `FailureAck`, or `NoHandlerAck`
+5. `AckHandler` (on the publisher side) applies a conditional transition: `ACCEPTED`, `HANDLED`, `FAILED`, or `DEAD`. A retryable `FailureAck` carries `retryAfterMs` and `policyName`. Late or out-of-order acks never roll back a terminal status
+6. `DeliveryRetryScheduler` and `ProcessingRetryScheduler` retry the corresponding `DELIVERY` / `PROCESSING` rows with exponential backoff; `RetryWatchdog` creates rows for lost acks
 
 ### Three lifecycle levels
 
@@ -652,7 +669,7 @@ You choose the level per event — `NONE` for high-throughput fire-and-forget, `
 |-------|-----------|----------|
 | `NONE` | No persistence, no tracking. Event passes straight through | High-throughput notifications, ephemeral events |
 | `PERSISTED` | Event saved to store but status stays `UNDEFINED`. No retry, no ack | Audit trail without operational guarantees |
-| `MANAGED` | Full tracking: `NEW → PUBLISHED → HANDLED`, automatic retry on failure, ack-based end-to-end confirmation | Orders, payments, critical business events |
+| `MANAGED` | Full tracking: `NEW → PUBLISHED → ACCEPTED → HANDLED`, automatic retry on failure, ack-based end-to-end confirmation, terminal `DEAD` for unrecoverable failures | Orders, payments, critical business events |
 
 Set via `@Event` annotation:
 
@@ -677,29 +694,268 @@ event-flow:
         type: db                 # "db" (PostgreSQL/H2/MySQL) or "in-memory" (testing)
         table-name: event_store
         auto-init-schema: true    # Disable in production, manage DDL via Flyway
-      retry:
-        enabled: true
-        max-retries: 3
-        retry-interval: 30s
-        min-age: 30s              # Backoff: 30s, then 60s, then 120s
+      retry:                       # shared durable infrastructure
+        interval: 30s
+        ack-timeout: 5m
+        batch-size: 100
+        table-name: event_retry
+        delivery:                  # DELIVERY domain
+          enabled: true
+          max-retries: 3
+          retry-delay: 30s         # base delay before the first delivery retry
+          multiplier: 2.0          # exponential backoff multiplier
+          jitter: 0.5              # symmetric jitter fraction in [0, 1]
+          max-retry-delay: 10m     # backoff upper bound
+          require-accepted-ack: true
+        processing:                # durable PROCESSING execution
+          enabled: true
+          max-attempts: 100        # publisher-side safety cap
+          default-delay: 30s
+          multiplier: 2.0
+          jitter: 0.5
+          max-delay: 10m
   dispatcher:
     lifecycle:
-      enabled: true               # Enable ack generation on the dispatcher side
+      enabled: true                # Enable ack generation on the dispatcher side
+      retry:                       # PROCESSING policy
+        enabled: true
+        local-retry-cap: 10
+        total-retries: 15         # total retries after the first attempt
+        local-max-retries: 3      # 3 local, then 12 durable
+        initial-delay: 3s
+        multiplier: 2.0
+        max-delay: 10m
+        jitter: 0.5
 ```
 
 The `service-name` is mandatory — it identifies this service instance so that `AckHandler` only processes acknowledgments meant for it (multiple services can share the same ack channel without interference).
 
 ### Retry mechanism
 
-`EventRetryScheduler` scans for three categories of events that need retry:
+The legacy `EventRetryScheduler` is no longer auto-configured. Retries are handled by
+the two-domain durable model below: `event_retry` rows are the source of truth, and
+`DeliveryRetryScheduler` / `ProcessingRetryScheduler` process due rows with exponential
+backoff and jitter. `RetryWatchdog` creates retry rows for lost `AcceptedAck` / final
+acks; it never reschedules an existing row, so a backoff delay scheduled from an ack is
+preserved.
 
-| Status | Why it happens |
-|--------|---------------|
-| `FAILED` | Publication or handler threw an error |
-| `PUBLISHED` | Event was sent but ack was lost in transit (stuck) |
-| `NEW` | Event was saved but the application crashed before publishing finished (orphaned) |
+The `EventRetryScheduler` class remains available for manual wiring, but it is not part
+of the Spring auto-configuration.
 
-Backoff is exponential: `delay = minAge × 2^retryCount`. First retry at 30s, second at 60s, third at 120s.
+Both durable schedulers are **opt-in** (`event-flow.publisher.lifecycle.retry.delivery.enabled`
+and `...processing.enabled`, default `false`). When disabled, `FAILED`/`ACCEPTED` rows are
+not re-published automatically; they remain in the store for inspection and can be
+resurrected with `markForRetry(eventId)`.
+
+### Two-domain durable retry (delivery vs processing)
+
+The two-domain model answers two separate questions instead of overloading `FAILED`:
+
+| Domain | Question | Success evidence | Failure handling |
+|--------|----------|------------------|------------------|
+| `DELIVERY` | Did the consumer receive the event? | `AcceptedAck` | durable delivery retry |
+| `PROCESSING` | Did the handlers process it? | `SuccessAck` | local retry, then durable processing retry |
+| `NO_HANDLER` | Was a listener resolved? | — | terminal `DEAD`, no automatic retry |
+
+State machine:
+
+```text
+NEW ──publish ok──► PUBLISHED ──AcceptedAck──► ACCEPTED ──SuccessAck──► HANDLED
+ │                     │                          │
+ │                     │ no ack / timeout         │ FailureAck (retryable)
+ │                     ▼                          ▼
+ └──publish failed──► FAILED ◄────────────────────┘
+                       │
+                       ├── FailureAck (permanent) / cap ──► DEAD
+                       └── NoHandlerAck ──────────────────► DEAD
+```
+
+Acks are idempotent and may arrive out of order. A processing ack
+(`SuccessAck`, `FailureAck`, `NoHandlerAck`) also proves delivery and clears the
+`DELIVERY` row. A stale ack whose `attempt` is older than the retry row is
+ignored. `HANDLED` and `DEAD` are terminal for acks; only an explicit
+`markForRetry(eventId)` can resurrect a dead event.
+
+#### Durable retry table
+
+The single `event_retry` table is keyed by `(event_id, retry_kind)`. It is created
+together with the event store when schema initialization is enabled
+(`auto-init-schema=true`); otherwise apply the shipped DDL script
+`io/github/vovten/eventflow/lifecycle/store/db/event-retry-<dialect>.sql`
+manually. PostgreSQL version:
+
+```sql
+CREATE TABLE IF NOT EXISTS event_retry (
+    event_id         UUID         NOT NULL,
+    service          VARCHAR(255) NOT NULL,
+    retry_kind       VARCHAR(16)  NOT NULL,   -- DELIVERY | PROCESSING
+    attempt          INT          NOT NULL,   -- 1-based, per retry domain
+    state            VARCHAR(16)  NOT NULL,   -- PENDING | IN_PROGRESS | DEAD
+    reason           VARCHAR(64)  NOT NULL,
+    next_attempt_at  TIMESTAMP    NOT NULL,
+    last_error_type  VARCHAR(512),
+    last_error       TEXT,
+    policy_name      VARCHAR(255),
+    claimed_by       VARCHAR(255),
+    claimed_until    TIMESTAMP,
+    created_at       TIMESTAMP    NOT NULL,
+    updated_at       TIMESTAMP    NOT NULL,
+    PRIMARY KEY (event_id, retry_kind)
+);
+```
+
+The script also creates `idx_event_retry_due (retry_kind, state, next_attempt_at)`
+and `idx_event_retry_service_due (service, retry_kind, state, next_attempt_at)`
+indexes.
+
+#### Configuration
+
+The new mode is opt-in. Enable delivery retries first, then durable processing
+retries (processing requires the delivery boundary):
+
+```yaml
+event-flow:
+  publisher:
+    lifecycle:
+      retry:                      # shared durable infrastructure
+        interval: 30s
+        ack-timeout: 5m
+        batch-size: 100
+        table-name: event_retry
+        delivery:                 # DELIVERY domain
+          enabled: true
+          max-retries: 3
+          retry-delay: 30s        # base delay before the first delivery retry
+          multiplier: 2.0         # exponential backoff multiplier
+          jitter: 0.5             # symmetric jitter fraction in [0, 1]
+          max-retry-delay: 10m    # backoff upper bound
+          require-accepted-ack: true # set false during a mixed-fleet migration
+        processing:               # durable PROCESSING execution
+          enabled: true
+          max-attempts: 100       # publisher-side safety cap
+          default-delay: 30s
+          multiplier: 2.0
+          jitter: 0.5
+          max-delay: 10m
+  dispatcher:
+    lifecycle:
+      retry:                      # PROCESSING policy
+        enabled: true
+        local-retry-cap: 10
+        total-retries: 15
+        local-max-retries: 3      # 3 local, then 12 durable
+        initial-delay: 3s
+        multiplier: 2.0
+        max-delay: 10m
+        jitter: 0.5
+```
+
+The dispatcher and the publisher are configured independently. The dispatcher
+decides whether another attempt is allowed and carries that decision in
+`FailureAck`; the publisher executes durable processing retries only when
+`event-flow.publisher.lifecycle.retry.processing.enabled=true`.
+
+#### Operational overview
+
+Join the two tables for a complete retry picture:
+
+```sql
+SELECT e.event_id,
+       e.event_type,
+       e.service,
+       e.status,
+       r.retry_kind,
+       r.state       AS retry_state,
+       r.attempt,
+       r.reason,
+       r.next_attempt_at,
+       r.policy_name
+FROM event_store e
+LEFT JOIN event_retry r ON r.event_id = e.event_id
+WHERE e.status IN ('P', 'A', 'F', 'D')
+ORDER BY r.next_attempt_at NULLS LAST;
+```
+
+Retry logs include `eventId`, `retryKind`, `attempt`, `reason`, `policyName` and
+the destination where applicable. Dead-letter transitions are logged at ERROR.
+
+#### Migration from the legacy retry scheduler
+
+The legacy `EventRetryScheduler` is no longer auto-configured.
+
+1. Deploy the new code with both new retry domains disabled.
+2. Enable `event-flow.publisher.lifecycle.retry.delivery.enabled=true`.
+3. During a mixed-version fleet, keep `require-accepted-ack=false` so old
+   consumers without `AcceptedAck` do not trigger delivery retries. Switch to
+   `true` once all consumers are upgraded.
+4. Enable `event-flow.publisher.lifecycle.retry.processing.enabled=true` and `event-flow.dispatcher.lifecycle.retry.enabled=true` with `local-max-retries` below `total-retries`.
+5. Old `FAILED` rows without `event_retry` rows can be backfilled as
+   `PROCESSING` rows or recovered with `markForRetry(eventId)`.
+
+### Processing retry policies
+
+A listener can declare a **named processing-retry policy**. `@RetryPolicy` always
+requires a name. On a listener method it declares and binds the policy; on a type
+it only declares it for reuse:
+
+```java
+@RetryPolicy(
+        name = "payment",
+        totalRetries = 5,
+        localMaxRetries = 2,
+        initialDelay = "100ms",
+        multiplier = 2.0,
+        maxDelay = "30s",
+        jitter = 0.5,
+        retryOn = PaymentUnavailableException.class,
+        noRetryOn = PaymentRejectedException.class
+)
+class RetryPolicies { }
+
+@EventListener(value = PaymentFailed.class, retryPolicy = "payment")
+void on(PaymentFailed event) { ... }
+```
+
+`totalRetries` is the total retry budget after the first attempt. The first
+`localMaxRetries` retries run in-process; the remaining ones are executed by
+durable re-publication:
+
+- `localMaxRetries = 0` — durable-only, no local retry loop;
+- `localMaxRetries = totalRetries` — local-only;
+- a method-level `@RetryPolicy` cannot be combined with `retryPolicy = "..."`.
+
+When the local budget is exhausted, `FailureAck` carries `retryAfterMs` and
+`policyName`, so the publisher can schedule the next re-publish using the
+listener's policy. `AcceptedAck.maxProcessingMs` tells the publisher how long
+the consumer may legitimately spend in local retries.
+
+Listeners without a declaration or reference use the configured default policy:
+
+```yaml
+event-flow:
+  dispatcher:
+    lifecycle:
+      retry:
+        enabled: true
+        local-retry-cap: 10
+        total-retries: 15
+        local-max-retries: 3      # 3 local, then 12 durable
+        initial-delay: 3s
+        multiplier: 2.0
+        max-delay: 10m
+        jitter: 0.5
+        retry-on: []
+        no-retry-on: []
+        policies:
+          payment:
+            total-retries: 7
+            local-max-retries: 1
+```
+
+Processing retries are opt-in (`enabled: false` by default). When enabled, the
+shipped policy performs 3 local retries and then 12 durable retries; with
+`initial-delay: 3s`, `multiplier: 2.0` and `max-delay: 10m` the campaign spans at
+least 40 minutes even at the minimum jitter.
 
 ### Cleanup
 
@@ -711,14 +967,17 @@ event-flow:
     lifecycle:
       cleanup:
         enabled: true
-        max-age: 7d           # Events older than this are deleted
-        batch-size: 500       # Rows per DELETE
-        interval: 60m         # How often the scheduler runs
+        max-age: 7d               # HANDLED / UNDEFINED retention
+        dead-letter-max-age: 30d  # DEAD retention (kept longer for triage)
+        batch-size: 500           # Rows per DELETE
+        interval: 60m             # How often the scheduler runs
         pause-between-batches: 100ms  # Throttle between batches
 ```
 
 **Safety:**
-- Only terminal statuses (`HANDLED`, `UNDEFINED`) are cleaned up — `FAILED` events are preserved for manual inspection
+- Only terminal statuses (`HANDLED`, `UNDEFINED`, `DEAD`) are cleaned up — `FAILED` events are preserved for manual inspection
+- An event is never deleted while a `PENDING` or `IN_PROGRESS` retry row exists for it
+- `DEAD` events use a separate, longer retention and their retry rows are deleted with the event
 - A single cycle deletes at most 100 000 events; leftover events are picked up by the next cycle
 - A random jitter (up to `interval`) is added to the first run to avoid thundering herd when multiple instances start
 
@@ -726,7 +985,7 @@ event-flow:
 
 The `EventStore` interface has two built-in implementations:
 
-- **`JdbcEventStore`** — production grade, backed by a relational database. Table is created automatically by default. Dialect-specific DDL scripts are shipped at `io/github/vovten/eventflow/lifecycle/store/db/event-store-<dialect>.sql` for manual migration tooling.
+- **`JdbcEventStore`** — production grade, backed by a relational database. Schema auto-initialization is disabled by default (`auto-init-schema: false`); enable it for development, or manage DDL via a migration tool — dialect-specific scripts are shipped at `io/github/vovten/eventflow/lifecycle/store/db/event-store-<dialect>.sql` (and `event-retry-<dialect>.sql` for the retry table).
 - **`InMemoryEventStore`** — `ConcurrentHashMap`-backed, for testing and single-JVM scenarios where persistence is not needed.
 
 You can also implement `EventStore` with your own backend (Redis, MongoDB, etc.) and configure it via `store.type`.
@@ -965,6 +1224,30 @@ EventDispatcher dispatcher = EventDispatcherBuilder.create()
 dispatcher.start(dispatcher::dispatch);
 ```
 
+#### Kafka Partition Keys
+
+The Kafka record key determines which partition receives the event: Kafka hashes the key, so
+events with the same key always land in the same partition (as long as the topic partition
+count does not change). A `null` key falls back to Kafka round-robin.
+
+```java
+// No key — round-robin (default, backward compatible)
+OutTransport kafkaOut = new KafkaOutTransport("localhost:9092", "events");
+
+// Key = processId: all events of a process/saga land in the same partition
+OutTransport kafkaProcessKeyed = new KafkaOutTransport(
+    "localhost:9092", "events", new JsonEventSerializer(),
+    EventKeyResolver.processId()
+);
+
+// Key = event type, metadata entry, or custom resolver (see event-flow-core README)
+```
+
+Built-in strategies: `none()` (default), `processId()`, `eventType()`, `metadata(name)`.
+In Spring Boot auto-configuration, select a strategy per transport via `key`
+(e.g. `key: process-id`, `key: metadata:orderId`, `key: bean:myResolver`) —
+see [event-flow-spring/README.md](event-flow-spring/README.md#kafka-partition-keys).
+
 ### Idempotent Dispatcher
 
 ```java
@@ -994,12 +1277,33 @@ For detailed configuration examples, see:
 | `event-flow.publisher.lifecycle.service-name` | `""` | **Required!** Service name for ack filtering |
 | `event-flow.publisher.lifecycle.store.type` | `db` | Store type: `db`, `in-memory`, or custom |
 | `event-flow.publisher.lifecycle.store.table-name` | `event_store` | Custom table name (for `db` type) |
-| `event-flow.publisher.lifecycle.store.auto-init-schema` | `true` | Auto-create table on startup |
-| `event-flow.publisher.lifecycle.retry.enabled` | `true` | Enable automatic retry of failed events |
-| `event-flow.publisher.lifecycle.retry.max-retries` | `3` | Maximum retry attempts |
-| `event-flow.publisher.lifecycle.retry.retry-interval` | `30s` | Interval between retry cycles |
-| `event-flow.publisher.lifecycle.retry.min-age` | `30s` | Base backoff for exponential retry |
+| `event-flow.publisher.lifecycle.store.auto-init-schema` | `false` | Auto-create table on startup (enable for development; manage DDL via Flyway in production) |
+| `event-flow.publisher.lifecycle.retry.interval` | `30s` | Interval between delivery/processing retry cycles |
+| `event-flow.publisher.lifecycle.retry.ack-timeout` | `5m` | Wait time for `AcceptedAck` / final ack |
+| `event-flow.publisher.lifecycle.retry.batch-size` | `100` | Retry rows per delivery/processing cycle |
+| `event-flow.publisher.lifecycle.retry.table-name` | `event_retry` | Shared durable retry table |
+| `event-flow.publisher.lifecycle.retry.delivery.enabled` | `false` | Enable durable delivery retries |
+| `event-flow.publisher.lifecycle.retry.delivery.max-retries` | `3` | Maximum delivery retries after the first publish |
+| `event-flow.publisher.lifecycle.retry.delivery.retry-delay` | `30s` | Base delay for delivery retries (multiplier applies to subsequent attempts) |
+| `event-flow.publisher.lifecycle.retry.delivery.multiplier` | `2.0` | Exponential backoff multiplier for delivery retries |
+| `event-flow.publisher.lifecycle.retry.delivery.jitter` | `0.5` | Symmetric jitter fraction in `[0, 1]` applied to delivery backoff |
+| `event-flow.publisher.lifecycle.retry.delivery.max-retry-delay` | `10m` | Upper bound for delivery backoff delay |
+| `event-flow.publisher.lifecycle.retry.delivery.require-accepted-ack` | `true` | Require explicit `AcceptedAck` |
+| `event-flow.publisher.lifecycle.retry.processing.enabled` | `false` | Enable durable processing retries on the publisher |
+| `event-flow.publisher.lifecycle.retry.processing.max-attempts` | `100` | Global hard cap for processing attempts |
+| `event-flow.publisher.lifecycle.retry.processing.default-delay` | `30s` | Fallback delay when `retryAfterMs` is absent |
+| `event-flow.publisher.lifecycle.retry.processing.multiplier` | `2.0` | Exponential backoff multiplier for durable processing retries |
+| `event-flow.publisher.lifecycle.retry.processing.jitter` | `0.5` | Symmetric jitter fraction in `[0, 1]` applied to processing backoff |
+| `event-flow.publisher.lifecycle.retry.processing.max-delay` | `10m` | Upper clamp for `retryAfterMs` |
 | `event-flow.dispatcher.lifecycle.enabled` | `false` | Enable ack-based lifecycle tracking on dispatcher |
+| `event-flow.dispatcher.lifecycle.retry.enabled` | `false` | Enable processing retries |
+| `event-flow.dispatcher.lifecycle.retry.local-retry-cap` | `10` | Absolute local retry cap |
+| `event-flow.dispatcher.lifecycle.retry.total-retries` | `15` | Total retries after the first attempt |
+| `event-flow.dispatcher.lifecycle.retry.local-max-retries` | `3` | Local retries before durable hand-off |
+| `event-flow.dispatcher.lifecycle.retry.initial-delay` | `3s` | Delay before the first retry |
+| `event-flow.dispatcher.lifecycle.retry.multiplier` | `2.0` | Exponential backoff multiplier |
+| `event-flow.dispatcher.lifecycle.retry.max-delay` | `10m` | Backoff upper bound |
+| `event-flow.dispatcher.lifecycle.retry.jitter` | `0.5` | Jitter fraction |
 
 ### LocalQueue
 
@@ -1038,6 +1342,34 @@ EventDispatcher dispatcher = EventDispatcherBuilder.create()
     .build();
 ```
 
+### Default exclusions
+
+Lifecycle acknowledgment events are excluded from structured logs by default:
+`AcceptedAck`, `NoHandlerAck`, `SuccessAck`, and `FailureAck`. Override
+`excluded-events` if you need to log them.
+
+### Payload privacy (PII)
+
+The structured log includes the event payload (truncated to
+`max-payload-length`, 500 characters by default). Payloads are arbitrary event
+data and may contain personal or sensitive information. **The library does not
+mask fields** — it only truncates. To avoid writing sensitive data to logs:
+
+- add the event type to `excluded-events`, or
+- raise its `log-levels` threshold (e.g. `ERROR`), or
+- disable structured logging for that channel entirely.
+
+```yaml
+event-flow:
+  dispatcher:
+    logging:
+      enabled: true
+      excluded-events:
+        - PaymentCardDataEvent
+      log-levels:
+        CustomerProfileEvent: ERROR
+```
+
 ### Per-Event Log Level Thresholds
 
 By default, log level is determined by the outcome:
@@ -1048,7 +1380,9 @@ By default, log level is determined by the outcome:
 | Partial success (some fail) | `WARN` |
 | All fail or exception | `ERROR` |
 
-With `logLevels` you can set a minimum log level threshold for specific event types. The value acts as a **suppression threshold** — only outcomes at or above it are logged:
+With `logLevels` you can set a minimum log level threshold for specific event types. The value acts as a **suppression threshold** — only outcomes at or above it are logged.
+`TRACE` and `DEBUG` thresholds mean "no suppression": the entry is still emitted at
+its natural status-based level (the configured value does not raise it).
 
 | Threshold | ERROR outcome | WARN outcome | INFO outcome |
 |----------|:------------:|:------------:|:------------:|

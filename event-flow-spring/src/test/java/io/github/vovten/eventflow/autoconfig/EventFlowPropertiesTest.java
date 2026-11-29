@@ -38,6 +38,7 @@ class EventFlowPropertiesTest {
         assertThat(eventFlowProperties.getPublisher().getRetry().getMaxAttempts()).isEqualTo(3);
         assertThat(eventFlowProperties.getPublisher().getRetry().getInitialDelay()).isEqualTo(Duration.ofMillis(100));
         assertThat(eventFlowProperties.getPublisher().getRetry().getMultiplier()).isEqualTo(2.0);
+        assertThat(eventFlowProperties.getPublisher().getRetry().getJitter()).isEqualTo(0.15);
         assertThat(eventFlowProperties.getPublisher().getChannels()).isEmpty();
         assertThat(eventFlowProperties.getDispatcher().isEnabled()).isFalse();
         assertThat(eventFlowProperties.getDispatcher().getThreadPool().getCoreSize()).isEqualTo(4);
@@ -45,6 +46,110 @@ class EventFlowPropertiesTest {
         assertThat(eventFlowProperties.getDispatcher().getThreadPool().getQueueCapacity()).isEqualTo(100);
         assertThat(eventFlowProperties.getDispatcher().getThreadPool().getKeepAliveSeconds()).isEqualTo(60);
         assertThat(eventFlowProperties.getDispatcher().getTransports()).isEmpty();
+        assertThat(eventFlowProperties.getDispatcher().getIdempotent().isWarnOnDuplicate())
+                .as("DEFECT-5.5: the Spring default must match the core builder default")
+                .isTrue();
+    }
+
+    @Test
+    @DisplayName("Should bind processing retry properties")
+    void shouldBindProcessingRetryProperties() {
+        Map<String, String> properties = Map.ofEntries(
+                Map.entry("event-flow.dispatcher.lifecycle.retry.enabled", "false"),
+                Map.entry("event-flow.dispatcher.lifecycle.retry.local-retry-cap", "7"),
+                Map.entry("event-flow.dispatcher.lifecycle.retry.total-retries", "5"),
+                Map.entry("event-flow.dispatcher.lifecycle.retry.local-max-retries", "2"),
+                Map.entry("event-flow.dispatcher.lifecycle.retry.initial-delay", "1s"),
+                Map.entry("event-flow.dispatcher.lifecycle.retry.multiplier", "3.0"),
+                Map.entry("event-flow.dispatcher.lifecycle.retry.max-delay", "10s"),
+                Map.entry("event-flow.dispatcher.lifecycle.retry.jitter", "0.25"),
+                Map.entry("event-flow.dispatcher.lifecycle.retry.retry-on[0]",
+                        "java.util.concurrent.TimeoutException"),
+                Map.entry("event-flow.dispatcher.lifecycle.retry.policies.payment.total-retries", "7"),
+                Map.entry("event-flow.dispatcher.lifecycle.retry.policies.payment.local-max-retries", "1")
+        );
+        ConfigurationPropertySource source = new MapConfigurationPropertySource(properties);
+        Binder binder = new Binder(source);
+
+        EventFlowProperties eventFlowProperties = binder.bind("event-flow", EventFlowProperties.class)
+                .orElseGet(EventFlowProperties::new);
+
+        var processing = eventFlowProperties.getDispatcher().getLifecycle().getRetry();
+        assertThat(processing.isEnabled()).isFalse();
+        assertThat(processing.getLocalRetryCap()).isEqualTo(7);
+        assertThat(processing.getTotalRetries()).isEqualTo(5);
+        assertThat(processing.getLocalMaxRetries()).isEqualTo(2);
+        assertThat(processing.getInitialDelay()).isEqualTo(Duration.ofSeconds(1));
+        assertThat(processing.getMultiplier()).isEqualTo(3.0);
+        assertThat(processing.getMaxDelay()).isEqualTo(Duration.ofSeconds(10));
+        assertThat(processing.getJitter()).isEqualTo(0.25);
+        assertThat(processing.getRetryOn())
+                .containsExactly("java.util.concurrent.TimeoutException");
+        assertThat(processing.getPolicies().get("payment").getTotalRetries()).isEqualTo(7);
+        assertThat(processing.getPolicies().get("payment").getLocalMaxRetries()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Should bind delivery retry properties under publisher lifecycle")
+    void shouldBindDeliveryRetryProperties() {
+        Map<String, String> properties = Map.ofEntries(
+                Map.entry("event-flow.publisher.lifecycle.retry.interval", "10s"),
+                Map.entry("event-flow.publisher.lifecycle.retry.ack-timeout", "2m"),
+                Map.entry("event-flow.publisher.lifecycle.retry.batch-size", "25"),
+                Map.entry("event-flow.publisher.lifecycle.retry.table-name", "custom_retry"),
+                Map.entry("event-flow.publisher.lifecycle.retry.delivery.enabled", "true"),
+                Map.entry("event-flow.publisher.lifecycle.retry.delivery.max-retries", "8"),
+                Map.entry("event-flow.publisher.lifecycle.retry.delivery.retry-delay", "5s"),
+                Map.entry("event-flow.publisher.lifecycle.retry.delivery.multiplier", "3.0"),
+                Map.entry("event-flow.publisher.lifecycle.retry.delivery.jitter", "0.25"),
+                Map.entry("event-flow.publisher.lifecycle.retry.delivery.max-retry-delay", "2m"),
+                Map.entry("event-flow.publisher.lifecycle.retry.delivery.require-accepted-ack", "false"),
+                Map.entry("event-flow.publisher.lifecycle.retry.processing.enabled", "true"),
+                Map.entry("event-flow.publisher.lifecycle.retry.processing.max-attempts", "42"),
+                Map.entry("event-flow.publisher.lifecycle.retry.processing.default-delay", "3s"),
+                Map.entry("event-flow.publisher.lifecycle.retry.processing.max-delay", "1m"),
+                Map.entry("event-flow.publisher.lifecycle.retry.processing.multiplier", "4.0"),
+                Map.entry("event-flow.publisher.lifecycle.retry.processing.jitter", "0.1")
+        );
+        ConfigurationPropertySource source = new MapConfigurationPropertySource(properties);
+        Binder binder = new Binder(source);
+
+        EventFlowProperties eventFlowProperties = binder.bind("event-flow", EventFlowProperties.class)
+                .orElseGet(EventFlowProperties::new);
+
+        var retry = eventFlowProperties.getPublisher().getLifecycle().getRetry();
+        assertThat(retry.getInterval()).isEqualTo(Duration.ofSeconds(10));
+        assertThat(retry.getAckTimeout()).isEqualTo(Duration.ofMinutes(2));
+        assertThat(retry.getBatchSize()).isEqualTo(25);
+        assertThat(retry.getTableName()).isEqualTo("custom_retry");
+
+        var delivery = retry.getDelivery();
+        assertThat(delivery.isEnabled()).isTrue();
+        assertThat(delivery.getMaxRetries()).isEqualTo(8);
+        assertThat(delivery.getRetryDelay()).isEqualTo(Duration.ofSeconds(5));
+        assertThat(delivery.getMultiplier()).isEqualTo(3.0);
+        assertThat(delivery.getJitter()).isEqualTo(0.25);
+        assertThat(delivery.getMaxRetryDelay()).isEqualTo(Duration.ofMinutes(2));
+        assertThat(delivery.isRequireAcceptedAck()).isFalse();
+
+        var processing = retry.getProcessing();
+        assertThat(processing.isEnabled()).isTrue();
+        assertThat(processing.getMaxAttempts()).isEqualTo(42);
+        assertThat(processing.getDefaultDelay()).isEqualTo(Duration.ofSeconds(3));
+        assertThat(processing.getMaxDelay()).isEqualTo(Duration.ofMinutes(1));
+        assertThat(processing.getMultiplier()).isEqualTo(4.0);
+        assertThat(processing.getJitter()).isEqualTo(0.1);
+    }
+
+    @Test
+    @DisplayName("Should exclude all lifecycle acks from logging by default")
+    void shouldExcludeLifecycleAcksFromLoggingByDefault() {
+        EventFlowProperties properties = new EventFlowProperties();
+
+        assertThat(properties.getPublisher().getLogging().getExcludedEvents())
+                .containsExactlyInAnyOrder("AcceptedAck", "NoHandlerAck", "SuccessAck", "FailureAck");
+        assertThat(properties.getDispatcher().getLogging().getExcludedEvents())
+                .containsExactlyInAnyOrder("AcceptedAck", "NoHandlerAck", "SuccessAck", "FailureAck");
     }
 
     @Test
@@ -57,7 +162,8 @@ class EventFlowPropertiesTest {
                 "event-flow.publisher.retry.enabled", "true",
                 "event-flow.publisher.retry.max-attempts", "5",
                 "event-flow.publisher.retry.initial-delay", "200ms",
-                "event-flow.publisher.retry.multiplier", "3.0"
+                "event-flow.publisher.retry.multiplier", "3.0",
+                "event-flow.publisher.retry.jitter", "0.25"
         );
         ConfigurationPropertySource source = new MapConfigurationPropertySource(properties);
         Binder binder = new Binder(source);
@@ -73,6 +179,7 @@ class EventFlowPropertiesTest {
         assertThat(eventFlowProperties.getPublisher().getRetry().getMaxAttempts()).isEqualTo(5);
         assertThat(eventFlowProperties.getPublisher().getRetry().getInitialDelay()).isEqualTo(Duration.ofMillis(200));
         assertThat(eventFlowProperties.getPublisher().getRetry().getMultiplier()).isEqualTo(3.0);
+        assertThat(eventFlowProperties.getPublisher().getRetry().getJitter()).isEqualTo(0.25);
     }
 
     @Test
@@ -137,6 +244,30 @@ class EventFlowPropertiesTest {
         assertThat(kafkaTransport.getName()).isEqualTo("kafka");
         assertThat(kafkaTransport.getTopics()).isEqualTo("events-topic");
         assertThat(kafkaTransport.getServers()).isEqualTo("localhost:9092");
+        assertThat(kafkaTransport.getKey()).isEqualTo("none");
+    }
+
+    @Test
+    @DisplayName("Should bind key strategy on kafka transport")
+    void shouldBindKafkaTransportKeyStrategy() {
+        // given
+        Map<String, String> properties = Map.of(
+                "event-flow.publisher.channels[0].name", "external",
+                "event-flow.publisher.channels[0].transports[0].name", "kafka",
+                "event-flow.publisher.channels[0].transports[0].topics", "events-topic",
+                "event-flow.publisher.channels[0].transports[0].servers", "localhost:9092",
+                "event-flow.publisher.channels[0].transports[0].key", "process-id"
+        );
+        ConfigurationPropertySource source = new MapConfigurationPropertySource(properties);
+        Binder binder = new Binder(source);
+
+        // when
+        EventFlowProperties eventFlowProperties = binder.bind("event-flow", EventFlowProperties.class)
+                .orElseGet(EventFlowProperties::new);
+
+        // then
+        var kafkaTransport = eventFlowProperties.getPublisher().getChannels().get(0).getTransports().get(0);
+        assertThat(kafkaTransport.getKey()).isEqualTo("process-id");
     }
 
     @Test

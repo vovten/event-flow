@@ -6,6 +6,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import io.github.vovten.eventflow.EventHandler;
 import io.github.vovten.eventflow.EventListener;
+import io.github.vovten.eventflow.retry.ListenerRetryPolicyResolver;
+import io.github.vovten.eventflow.retry.ResolvedRetryPolicy;
+import io.github.vovten.eventflow.retry.RetryPolicyRegistry;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -13,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -105,12 +109,49 @@ public class EventListenerRegistry implements EventHandlerRegistry {
     private final Map<Class<?>, List<EventHandler>> combinedHandlersCache;
 
     /**
-     * Creates a new annotation-based event listener registry.
+     * Resolves and registers named processing-retry policies.
+     */
+    private final ListenerRetryPolicyResolver retryPolicies;
+
+    /**
+     * Creates a new annotation-based event listener registry with an isolated
+     * policy registry and the shipped default policy.
      * Thread-safe for concurrent register/unregister/dispatch operations.
      */
     public EventListenerRegistry() {
+        this(new ListenerRetryPolicyResolver(new RetryPolicyRegistry(), ResolvedRetryPolicy.defaults()));
+    }
+
+    /**
+     * Creates a new registry using the given named policy registry and the
+     * shipped default policy.
+     *
+     * @param retryPolicyRegistry the shared named policy registry (must not be null)
+     */
+    public EventListenerRegistry(RetryPolicyRegistry retryPolicyRegistry) {
+        this(retryPolicyRegistry, ResolvedRetryPolicy.defaults());
+    }
+
+    /**
+     * Creates a new registry using a shared retry-policy resolver.
+     *
+     * @param retryPolicies the shared resolver (must not be null)
+     */
+    public EventListenerRegistry(ListenerRetryPolicyResolver retryPolicies) {
         this.eventListeners = new ConcurrentHashMap<>();
         this.combinedHandlersCache = new ConcurrentHashMap<>();
+        this.retryPolicies = Objects.requireNonNull(retryPolicies, "retryPolicies must not be null");
+    }
+
+    /**
+     * Creates a new registry using the given named policy registry and default policy.
+     *
+     * @param retryPolicyRegistry the shared named policy registry (must not be null)
+     * @param defaultRetryPolicy  the default policy (must not be null)
+     */
+    public EventListenerRegistry(RetryPolicyRegistry retryPolicyRegistry,
+                                 ResolvedRetryPolicy defaultRetryPolicy) {
+        this(new ListenerRetryPolicyResolver(retryPolicyRegistry, defaultRetryPolicy));
     }
 
     /**
@@ -165,8 +206,46 @@ public class EventListenerRegistry implements EventHandlerRegistry {
      * @throws InvalidEventListenerMethodSignatureException if method signature is invalid
      */
     protected void registerIfAnnotationPresent(Object bean) {
-        Method[] methods = bean.getClass().getMethods();
-        for (Method method : methods) {
+        Class<?> beanClass = bean.getClass();
+        retryPolicies.prepare(beanClass);
+        registerAnnotatedMethods(bean, beanClass);
+    }
+
+    /**
+     * Scans the given class for policy declarations and registers them by name.
+     * <p>
+     * A type-level {@code @RetryPolicy} is declaration-only and is not bound to
+     * any listener. Method-level declarations are registered here as well; they
+     * are bound when the annotated listener is registered.
+     * <p>
+     * Use this method to register a dedicated named-policy holder class that is
+     * not itself an event listener.
+     *
+     * @param policyType the class to scan
+     */
+    public void registerPolicyType(Class<?> policyType) {
+        retryPolicies.registerPolicyType(Objects.requireNonNull(policyType, "policyType must not be null"));
+    }
+
+    /**
+     * Scans and registers the retry-policy declarations of the given class.
+     * <p>
+     * Exposed for subclasses that scan user classes behind proxies.
+     *
+     * @param beanClass the user class to scan
+     */
+    protected void preparePolicies(Class<?> beanClass) {
+        retryPolicies.prepare(beanClass);
+    }
+
+    /**
+     * Registers all annotated listener methods of the given class.
+     *
+     * @param bean      the listener bean
+     * @param beanClass the user class to scan (may differ from {@code bean.getClass()} for proxies)
+     */
+    protected void registerAnnotatedMethods(Object bean, Class<?> beanClass) {
+        for (Method method : beanClass.getMethods()) {
             if (method.isAnnotationPresent(EventListener.class)) {
                 checkMethodSignature(method);
                 EventListener annotation = method.getAnnotation(EventListener.class);
@@ -216,18 +295,20 @@ public class EventListenerRegistry implements EventHandlerRegistry {
      * @param eventType the event type to register for
      */
     protected void registerListener(Object bean, Method method, Class<?> eventType) {
-        var handlers = eventListeners.computeIfAbsent(eventType, k -> new CopyOnWriteArrayList<>());
-        var newHandler = new MethodInvokingEventHandler(bean, method);
-        boolean exists = handlers.stream()
-                .filter(h -> h instanceof MethodInvokingEventHandler mih)
+        List<EventHandler> existingHandlers = eventListeners.get(eventType);
+        boolean exists = existingHandlers != null && existingHandlers.stream()
+                .filter(h -> h instanceof MethodInvokingEventHandler)
                 .anyMatch(h -> {
                     MethodInvokingEventHandler mih = (MethodInvokingEventHandler) h;
                     return mih.object().equals(bean) && mih.method().equals(method);
                 });
-        if (!exists) {
-            handlers.add(newHandler);
-            combinedHandlersCache.clear();
+        if (exists) {
+            return;
         }
+        ResolvedRetryPolicy retryPolicy = retryPolicies.resolve(method);
+        var handlers = eventListeners.computeIfAbsent(eventType, k -> new CopyOnWriteArrayList<>());
+        handlers.add(new MethodInvokingEventHandler(bean, method, retryPolicy));
+        combinedHandlersCache.clear();
     }
 
     private List<EventHandler> buildCombinedList(List<EventHandler> genericHandlers,
@@ -392,7 +473,21 @@ public class EventListenerRegistry implements EventHandlerRegistry {
      * @param object the listener object
      * @param method the method to invoke
      */
-    public record MethodInvokingEventHandler(Object object, Method method) implements EventHandler {
+    public record MethodInvokingEventHandler(
+            Object object,
+            Method method,
+            ResolvedRetryPolicy resolvedRetryPolicy
+    ) implements EventHandler {
+
+        /**
+         * Legacy constructor retained for backward compatibility.
+         *
+         * @param object the listener object
+         * @param method the listener method
+         */
+        public MethodInvokingEventHandler(Object object, Method method) {
+            this(object, method, null);
+        }
 
         @Override
         public void onEvent(Event event) {

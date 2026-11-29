@@ -5,6 +5,63 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] (target 1.4.0)
+
+### Added
+
+- Kafka partition keys via `EventKeyResolver`: the record key can now be resolved from the event's `processId`, event type, `Envelope` metadata, or a custom resolver. This lets all events of the same process/saga or type land in the same Kafka partition (ordering guarantee). The default `none` strategy preserves the previous round-robin behavior. Spring auto-configuration exposes the `key` transport option (`none`, `process-id`, `event-type`, `metadata:<name>`, `bean:<beanName>`).
+- `AcceptedAck`: a consumer-side delivery confirmation published before handler execution. Together with `SuccessAck` / `FailureAck` it separates "was the event delivered?" from "was the event processed?".
+- `NoHandlerAck`: published when a managed event is received but no listener is resolved. The event moves to the terminal `DEAD` status instead of being treated as successfully handled.
+- `EventStatus.ACCEPTED` and `EventStatus.DEAD`: explicit delivery-confirmed and terminal dead-letter states. No schema migration is required; only status comments change.
+- `EventStore.transitionStatus(...)`: conditional status updates that reject stale or out-of-order acknowledgments instead of overwriting a newer state.
+- Named `@RetryPolicy` processing policies. The `name` attribute is required; a method-level declaration declares and binds the policy, a type-level declaration makes it reusable through `@EventListener(retryPolicy = "...")`. `EventSubscriber.retryPolicy()` supports programmatic subscribers.
+- Local processing retry loop in `UnifiedEventDispatcher`: `totalRetries` is the total budget, `localMaxRetries` controls how many retries run in-process, `localMaxRetries = 0` means durable-only, and `localMaxRetries = totalRetries` means local-only. Processing retries are opt-in; the shipped policy uses 3 local retries followed by 12 durable retries, spanning at least 40 minutes. Retries are asynchronous, jittered and bounded by a global local-attempt cap.
+- Renamed the processing-policy retry budget attribute from `maxRetries` to `totalRetries` for consistency with `total-retries`.
+- Configurable processing policy via `event-flow.dispatcher.lifecycle.retry.*`: the top-level settings are the default policy, named overrides are supported, and `total-retries` / `local-max-retries` split the budget between the local and durable layers. The publisher-side durable execution is configured independently via `event-flow.publisher.lifecycle.retry.processing.*`.
+- `FailureAck.retryAfterMs` and `FailureAck.policyName`, plus `AcceptedAck.maxProcessingMs`, carry the listener's retry decision to the publisher.
+- `HandlerResult` / `HandlerResults` now expose `failureKind`, `retryable`, `attempts`, `policyName` and `retryAfterMs`.
+- Durable retry storage: the `event_retry` table (keyed by `event_id`, `retry_kind`) and the `EventRetryStore` SPI with JDBC and in-memory implementations. The table is created automatically when schema initialization is enabled.
+- Transactional `LifecycleRepository`: coordinated `event_store` + `event_retry` writes with rollback on either side (`JdbcLifecycleRepository`, `InMemoryLifecycleRepository`).
+- `DeliveryRetryScheduler` and `ProcessingRetryScheduler`: durable retries with lease-based claims, attempt counters, exponential backoff, jitter and hard caps. A shared `RetrySchedulerSupport` groups both retry kinds by `eventId` so an event is re-published once per cycle.
+- Configurable durable backoff for both retry domains: `event-flow.publisher.lifecycle.retry.delivery.multiplier` / `.jitter` / `.max-retry-delay` and `event-flow.publisher.lifecycle.retry.processing.multiplier` / `.jitter` (all default to `2.0` / `0.5` / `10m`). Delivery retries now reschedule with exponential backoff (`retry-delay × multiplier^(attempt-1)`, capped by `max-retry-delay`) and jitter instead of re-publishing on every scheduler cycle; durable processing retries honour the configured multiplier and jitter instead of a fixed delay.
+- `RetryWatchdog`: creates `DELIVERY` rows for stale `PUBLISHED` events and `PROCESSING` rows for stale `ACCEPTED` events. Created rows are seeded at attempt `1` and the stale-event scan filters by service in the database (`EventStore.findByStatusesAndService`), so events of other services cannot consume the batch. The watchdog never reschedules an existing row: a `PENDING` row keeps its scheduled backoff delay, `IN_PROGRESS` / `DEAD` rows are left as is.
+- Retry-aware `AckHandler`: routes all four acks through `LifecycleRepository`, applies stale-ack guards by `retryKind` and `attempt`, persists `retryAfterMs`/`policyName`, and supports delivery-only mode.
+- Retry-aware `EventLifecyclePublisher`: creates a `DELIVERY` retry row on publish failure, supports `require-accepted-ack = false` (publish success equals `ACCEPTED`), and never rolls back terminal statuses.
+- Spring properties split by ownership: publisher-side `event-flow.publisher.lifecycle.retry.delivery.*` / `.processing.*` (shared interval, ack-timeout, batch-size, table) and dispatcher-side `event-flow.dispatcher.lifecycle.retry.*` (processing policy). The publisher no longer reads the dispatcher policy; it enforces its own `processing.max-attempts` safety cap.
+- Manual resurrection of `DEAD` events via `markForRetry(eventId)`, which resets the retry row to `PENDING` and the event to `NEW` atomically.
+- Retry-aware cleanup: events with `PENDING`/`IN_PROGRESS` retry rows are never deleted, and dead-lettered events use a separate `dead-letter-max-age` retention.
+
+### Changed
+
+- `EventLifecycleDispatcher` now publishes `AcceptedAck` before handler execution and `SuccessAck` / `FailureAck` / `NoHandlerAck` afterwards.
+- `AckHandler` handles all four lifecycle acks through conditional transitions. Late acks cannot roll back `HANDLED` or `DEAD`, and a late `AcceptedAck` after a processing failure keeps `FAILED`.
+- Lifecycle ack events (`AcceptedAck`, `NoHandlerAck`, `SuccessAck`, `FailureAck`) are excluded from structured logs by default.
+- `SuccessAck` and `FailureAck` carry `retryKind` and `attempt`, identifying the retry context of the dispatch that produced the ack.
+- `UnifiedEventDispatcher` retries only the failing handler locally; other handlers of the same event are not re-run.
+- `ListenerRetryPolicyResolver` centralizes policy declaration, named-reference resolution, default-policy fallback and fail-fast validation. `SpringEventListenerRegistry` performs a two-phase policy scan so cross-bean references work.
+- `EventDispatcherBuilder` exposes `retryDelayScheduler(...)` and `localRetryCap(...)`.
+- `AckHandler` now defaults to the legacy status-only constructor when no `LifecycleRepository` bean is present, preserving backward compatibility.
+- The legacy `EventRetryScheduler` is no longer auto-configured; the two-domain durable schedulers replace it.
+- `EventCleanupScheduler` accepts an optional `EventRetryStore` and honours dead-letter retention; the legacy constructor is retained.
+- SQL Server timestamps use `DATETIME2`, which carries no zone. The JDBC driver converts `Instant` values with the JVM default zone, so a JVM/database session zone mismatch shifts `created_at` and `updated_at` silently. Keep both zones identical (UTC is recommended).
+
+### Fixed
+
+- Retry-row claims now use compare-and-set (`EventRetryStore.claimNextAttempt`) instead of a blind upsert, eliminating the race where a completed retry row was resurrected and an already accepted event was re-published.
+- The two retry domains no longer re-publish the same event concurrently: `DeliveryRetryScheduler` defers while a `PROCESSING` row is active, and `ProcessingRetryScheduler` now mirrors this by deferring while a `DELIVERY` row is in flight (previously only the delivery side deferred, so two due rows could produce two concurrent dispatches).
+- A retry row whose dead-letter transition cannot be applied (event status outside the transition sources) is forced to `DEAD` in the retry store instead of looping forever on every `ack-timeout` cycle.
+- Watchdog-created retry rows are seeded at attempt `1` (the first attempt of their own domain) instead of inheriting the cross-domain legacy `retry_count`, which could dead-letter an event without a single delivery attempt.
+- `IdempotentEventDispatcher` now shares the in-flight outcome with duplicate deliveries: a duplicate completes with the original future instead of an immediate synthetic success, so the transport no longer commits the offset while the original processing is still running.
+- `EventLifecycleDispatcher` no longer publishes `SuccessAck` for a skipped duplicate; the in-flight original owns the final ack.
+- The watchdog no longer pulls a pending retry row's scheduled time forward to `now`, preserving the backoff delay computed from a consumer's `FailureAck.retryAfterMs`.
+- `IdempotentEventDispatcher` now invalidates its cache on any handler failure, not only when all handlers fail. A partial failure is therefore eligible for a processing retry instead of being dropped as a duplicate.
+- `EventStatus` status comments in all SQL dialects and `SchemaInitializer` now document the new `A` and `D` codes.
+- Retry rows now persist the publish error type and message instead of dropping them.
+- Delivery attempt numbers now count from the first publish, so stale acks from the original attempt cannot clear a newer delivery retry.
+- `DeliveryRetryOptions` rejects a `maxRetryDelay` shorter than `retryDelay`; `EventCleanupScheduler` rejects unsafe retention settings (`max-age` / `dead-letter-max-age` must be positive, `dead-letter-max-age` must exceed `max-age`).
+- Acks for unknown or terminal events are ignored (logged at info/debug) instead of failing; a duplicate manual `markForRetry` reset is rejected and reported.
+- Cleanup now also deletes terminal events whose retry rows are already `DEAD`, so dead-lettered events no longer block retention.
+
 ## [1.3.1] - 2026-10-19
 
 ### Changed

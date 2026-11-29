@@ -1,8 +1,11 @@
 package io.github.vovten.eventflow.lifecycle.store;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -58,6 +61,55 @@ public interface EventStore {
     void updateStatus(UUID eventId, EventStatus status, String errorDetails);
 
     /**
+     * Conditionally updates the status of an existing event.
+     * <p>
+     * The update is applied only when the event's current status is one of
+     * {@code allowedSources}. A rejected transition (current status not allowed,
+     * or event not found) is logged and returned as {@code false}; it is not
+     * thrown, so late or out-of-order acknowledgments cannot break the
+     * dispatcher.
+     * <p>
+     * Built-in stores override this method with an atomic conditional update.
+     * The default implementation delegates to {@link #updateStatus(UUID, EventStatus, String)}
+     * and ignores {@code allowedSources}; it exists only for backward
+     * compatibility with custom stores.
+     *
+     * @param eventId        the event to update
+     * @param allowedSources current statuses from which the transition is allowed
+     * @param target         the new status
+     * @param errorDetails   optional error details (null if none)
+     * @return {@code true} if the transition was applied, {@code false} if it was rejected
+     * @since 1.4.0
+     */
+    default boolean transitionStatus(UUID eventId, Set<EventStatus> allowedSources,
+                                     EventStatus target, String errorDetails) {
+        updateStatus(eventId, target, errorDetails);
+        return true;
+    }
+
+    /**
+     * Records a failed retry attempt without changing the lifecycle status.
+     * <p>
+     * The retry counter is incremented so the exponential backoff grows and the
+     * configured {@code maxRetries} budget is eventually exhausted. A manual
+     * retry ({@code retry = TRUE}) does not consume the budget, but its flag is
+     * cleared so a permanently failing event is not retried in an endless loop.
+     * <p>
+     * Built-in stores implement this precisely. The default implementation
+     * delegates to {@link #updateStatus(UUID, EventStatus, String)} with
+     * {@link EventStatus#NEW} for backward compatibility with custom stores;
+     * such stores therefore reset the status instead of preserving it.
+     *
+     * @param eventId      the event whose retry failed
+     * @param errorDetails optional error details (null if none)
+     * @throws java.util.NoSuchElementException if the event is not found
+     * @since 1.4.0
+     */
+    default void recordRetryFailure(UUID eventId, String errorDetails) {
+        updateStatus(eventId, EventStatus.NEW, errorDetails);
+    }
+
+    /**
      * Finds all events with the given status that were last updated before
      * the given timestamp.
      * <p>
@@ -83,6 +135,37 @@ public interface EventStore {
      * @since 1.2.0
      */
     List<StoredEvent> findByStatuses(List<EventStatus> statuses, Instant before, int batchSize);
+
+    /**
+     * Finds events with given statuses, updated before {@code before}, that
+     * belong to {@code service}, limited to {@code batchSize} results.
+     * <p>
+     * The service filter is applied <b>before</b> the limit. Implementations
+     * that can express the filter in the underlying store should do so;
+     * filtering a full batch in memory lets events from other services consume
+     * the batch and starve the caller's own events.
+     * <p>
+     * The default implementation filters the result of
+     * {@link #findByStatuses(List, Instant, int)} in memory. It is correct for
+     * an exclusive store, but cannot guarantee that {@code batchSize} matching
+     * events are returned when the store is shared: override it to push the
+     * filter down.
+     *
+     * @param statuses  statuses to search for (must not be null or empty)
+     * @param before    return events updated before this time
+     * @param batchSize maximum number of events to return
+     * @param service   the originating service to filter by (must not be null)
+     * @return matching events, at most {@code batchSize} (never null)
+     * @throws NullPointerException if service is null
+     * @since 1.4.0
+     */
+    default List<StoredEvent> findByStatusesAndService(List<EventStatus> statuses, Instant before,
+                                                       int batchSize, String service) {
+        Objects.requireNonNull(service, "service must not be null");
+        return findByStatuses(statuses, before, batchSize).stream()
+                .filter(event -> service.equals(event.service()))
+                .toList();
+    }
 
     /**
      * Marks an event for manual retry.
@@ -125,6 +208,23 @@ public interface EventStore {
      * @since 1.2.0
      */
     List<StoredEvent> findRetryableEvents(List<EventStatus> statuses, Instant before, int batchSize, String service);
+
+    /**
+     * Deletes events by their identifiers.
+     * <p>
+     * Used by the cleanup scheduler to skip events that still have pending
+     * retry rows. The default implementation rejects the call so that custom
+     * stores keep their previous cleanup behaviour.
+     *
+     * @param eventIds event identifiers
+     * @return number of deleted events
+     * @throws UnsupportedOperationException if the store does not support deletion by ID
+     * @since 1.4.0
+     */
+    default int deleteByIds(Collection<UUID> eventIds) {
+        throw new UnsupportedOperationException(
+                "deleteByIds is not supported by " + getClass().getName());
+    }
 
     /**
      * Finds an event by its unique identifier.

@@ -34,7 +34,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * The {@code event_id} and {@code process_id} column types adapt to the database:
  * <ul>
  *   <li><b>PostgreSQL / H2</b> — native {@code UUID} type</li>
- *   <li><b>Other databases</b> (MySQL, Oracle, SQL Server, SQLite, etc.) — {@code BINARY(16)}</li>
+ *   <li><b>MySQL / SQL Server</b> — {@code BINARY(16)}</li>
+ *   <li><b>Oracle</b> — {@code RAW(16)}</li>
  * </ul>
  * Detection is automatic via {@link DatabaseMetaData#getDatabaseProductName()}.
  * <p>
@@ -42,7 +43,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * Each database family has its own {@link SqlDialect} implementation
  * that provides dialect-specific SQL statements and type mappings.
  * <p>
- * The {@code status} column uses {@code CHAR(1)} with single-character codes (U, N, P, H, F)
+ * The {@code status} column uses {@code CHAR(1)} with single-character codes (U, N, P, A, H, F, D)
  * defined in {@link EventStatus}.
  * The {@code payload} column uses {@code TEXT} (or {@code CLOB} / {@code NVARCHAR(MAX)} depending on dialect)
  * for JSON-serialized event data.
@@ -65,10 +66,14 @@ public class JdbcEventStore implements EventStore {
     private final String selectByIdSql;
     private final String updateStatusOnlySql;
     private final String updateStatusWithRetrySql;
+    private final String recordRetryFailureSql;
     private final String markForRetrySql;
     private final Map<Set<EventStatus>, String> selectByStatusesCache = new ConcurrentHashMap<>();
+    private final Map<Set<EventStatus>, String> selectByStatusesAndServiceCache = new ConcurrentHashMap<>();
     private final Map<Set<EventStatus>, String> selectRetryableEventsCache = new ConcurrentHashMap<>();
     private final Map<Set<EventStatus>, String> deleteByStatusesCache = new ConcurrentHashMap<>();
+    private final Map<Set<EventStatus>, String> transitionStatusSqlCache = new ConcurrentHashMap<>();
+    private final Map<Set<EventStatus>, String> transitionToNewSqlCache = new ConcurrentHashMap<>();
 
     /**
      * Creates a new JdbcEventStore with the default table name {@value #DEFAULT_TABLE_NAME}
@@ -91,8 +96,22 @@ public class JdbcEventStore implements EventStore {
      * and schema initialization. UUID strategy is derived from the detected dialect.
      */
     public JdbcEventStore(DataSource dataSource, String tableName, boolean autoInitSchema) {
-        this(dataSource, tableName, SqlDialect.forDialect(detectDialect(dataSource)),
-                SqlDialect.forDialect(detectDialect(dataSource)).uuidType(), autoInitSchema);
+        this(dataSource, tableName, detectDialect(dataSource), autoInitSchema);
+    }
+
+    /**
+     * Creates a JdbcEventStore with an explicit dialect and schema initialization flag.
+     * The UUID strategy is derived from the dialect.
+     *
+     * @param dataSource     the JDBC DataSource
+     * @param tableName      the name of the event store table
+     * @param dialect        the database dialect
+     * @param autoInitSchema whether to create the schema automatically
+     */
+    public JdbcEventStore(DataSource dataSource, String tableName, DatabaseDialect dialect,
+                          boolean autoInitSchema) {
+        this(dataSource, tableName, SqlDialect.forDialect(dialect),
+                SqlDialect.forDialect(dialect).uuidType(), autoInitSchema);
     }
 
     /**
@@ -138,6 +157,7 @@ public class JdbcEventStore implements EventStore {
         this.selectByIdSql = sqlDialect.selectByIdStatement().formatted(tableName);
         this.updateStatusOnlySql = sqlDialect.updateStatusOnlyStatement().formatted(tableName);
         this.updateStatusWithRetrySql = sqlDialect.updateStatusWithRetryStatement().formatted(tableName);
+        this.recordRetryFailureSql = sqlDialect.recordRetryFailureStatement().formatted(tableName);
         this.markForRetrySql = sqlDialect.markForRetryStatement().formatted(tableName);
         var schemaInitializer = new SchemaInitializer(dataSource, tableName, sqlDialect, uuidType);
         if (autoInitSchema) {
@@ -156,8 +176,8 @@ public class JdbcEventStore implements EventStore {
         try (Connection conn = dataSource.getConnection()) {
             return DatabaseDialect.detect(conn);
         } catch (SQLException e) {
-            log.warn("Failed to detect database dialect, defaulting to PostgreSQL", e);
-            return DatabaseDialect.POSTGRESQL;
+            throw new IllegalStateException(
+                    "Failed to detect database dialect from the DataSource", e);
         }
     }
 
@@ -205,6 +225,94 @@ public class JdbcEventStore implements EventStore {
     }
 
     @Override
+    public void recordRetryFailure(UUID eventId, String errorDetails) {
+        try (Connection conn = dataSource.getConnection();
+                PreparedStatement ps = conn.prepareStatement(recordRetryFailureSql)) {
+            mapper.setRetryFailureParameters(ps, eventId, errorDetails);
+            int affected = ps.executeUpdate();
+            if (affected == 0) {
+                throw new NoSuchElementException("Event not found: " + eventId);
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to record retry failure for event: " + eventId, e);
+        }
+    }
+
+    @Override
+    public boolean transitionStatus(UUID eventId, Set<EventStatus> allowedSources,
+                                    EventStatus target, String errorDetails) {
+        try (Connection conn = dataSource.getConnection()) {
+            return transitionStatus(conn, eventId, allowedSources, target, errorDetails);
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to transition status for event: " + eventId, e);
+        }
+    }
+
+    /**
+     * Conditional status transition using an existing connection.
+     * <p>
+     * Package-private helper for the transactional lifecycle repository.
+     *
+     * @param conn           existing JDBC connection
+     * @param eventId        the event to update
+     * @param allowedSources current statuses from which the transition is allowed
+     * @param target         the new status
+     * @param errorDetails   optional error details
+     * @return true if the row was updated
+     * @throws SQLException on JDBC error
+     */
+    boolean transitionStatus(Connection conn, UUID eventId, Set<EventStatus> allowedSources,
+                             EventStatus target, String errorDetails) throws SQLException {
+        Objects.requireNonNull(eventId, "eventId must not be null");
+        Objects.requireNonNull(allowedSources, "allowedSources must not be null");
+        Objects.requireNonNull(target, "target must not be null");
+        if (allowedSources.isEmpty()) {
+            log.debug("Rejected status transition for event {}: allowedSources is empty", eventId);
+            return false;
+        }
+        Set<EventStatus> sources = EnumSet.copyOf(allowedSources);
+        String sql = transitionSql(target, sources);
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            mapper.setUpdateParameters(ps, eventId, target, errorDetails);
+            int index = 5;
+            for (EventStatus source : sources) {
+                ps.setString(index++, String.valueOf(source.getCode()));
+            }
+            int affected = ps.executeUpdate();
+            if (affected == 0) {
+                log.debug("Rejected status transition for event {}: current status is not in {}",
+                        eventId, sources);
+                return false;
+            }
+            return true;
+        }
+    }
+
+    private String transitionSql(EventStatus target, Set<EventStatus> sources) {
+        if (target == EventStatus.NEW) {
+            return transitionToNewSqlCache.computeIfAbsent(sources, s -> buildTransitionSql(target, s));
+        }
+        return transitionStatusSqlCache.computeIfAbsent(sources, s -> buildTransitionSql(target, s));
+    }
+
+    private String buildTransitionSql(EventStatus target, Set<EventStatus> sources) {
+        StringBuilder sql = new StringBuilder("UPDATE ")
+                .append(tableName)
+                .append(" SET status = ?, error_details = ?, updated_at = ?");
+        if (target == EventStatus.NEW) {
+            sql.append(", retry_count = CASE WHEN ")
+                    .append(sqlDialect.booleanPredicate("retry"))
+                    .append(" THEN retry_count ELSE retry_count + 1 END");
+        } else {
+            sql.append(", retry = ").append(sqlDialect.booleanLiteral(false));
+        }
+        sql.append(" WHERE event_id = ? AND status IN (")
+                .append(String.join(", ", Collections.nCopies(sources.size(), "?")))
+                .append(")");
+        return sql.toString();
+    }
+
+    @Override
     public List<StoredEvent> findByStatus(EventStatus status, Instant before) {
         try (Connection conn = dataSource.getConnection();
                 PreparedStatement ps = conn.prepareStatement(selectByStatusSql)) {
@@ -231,6 +339,28 @@ public class JdbcEventStore implements EventStore {
             return mapResultList(ps);
         } catch (SQLException e) {
             throw new RuntimeException("Failed to find events by statuses: " + statuses, e);
+        }
+    }
+
+    @Override
+    public List<StoredEvent> findByStatusesAndService(List<EventStatus> statuses, Instant before,
+                                                       int batchSize, String service) {
+        Objects.requireNonNull(service, "service must not be null");
+        if (statuses.isEmpty() || batchSize <= 0) {
+            return List.of();
+        }
+        String sql = selectByStatusesAndServiceCache.computeIfAbsent(Set.copyOf(statuses), key ->
+                sqlDialect.selectByStatusesAndServiceStatement(key.size()).formatted(tableName));
+        try (Connection conn = dataSource.getConnection();
+                PreparedStatement ps = conn.prepareStatement(sql)) {
+            mapper.setStatusCodes(ps, statuses);
+            mapper.setBeforeTimestamp(ps, statuses.size() + 1, before);
+            ps.setString(statuses.size() + 2, service);
+            ps.setInt(statuses.size() + 3, batchSize);
+            return mapResultList(ps);
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to find events by statuses and service: "
+                    + statuses + ", service=" + service, e);
         }
     }
 
@@ -277,12 +407,59 @@ public class JdbcEventStore implements EventStore {
     }
 
     @Override
+    public int deleteByIds(java.util.Collection<UUID> eventIds) {
+        if (eventIds == null || eventIds.isEmpty()) {
+            return 0;
+        }
+        StringBuilder placeholders = new StringBuilder();
+        for (int i = 0; i < eventIds.size(); i++) {
+            if (i > 0) {
+                placeholders.append(',');
+            }
+            placeholders.append('?');
+        }
+        String sql = "DELETE FROM " + tableName + " WHERE event_id IN (" + placeholders + ")";
+        try (Connection conn = dataSource.getConnection();
+                PreparedStatement ps = conn.prepareStatement(sql)) {
+            int index = 1;
+            for (UUID eventId : eventIds) {
+                mapper.setUuid(ps, index++, eventId);
+            }
+            int deleted = ps.executeUpdate();
+            if (deleted > 0) {
+                log.debug("Deleted {} events by ID", deleted);
+            }
+            return deleted;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to delete events by IDs", e);
+        }
+    }
+
+    @Override
     public Optional<StoredEvent> findById(UUID eventId) {
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(selectByIdSql)) {
             mapper.setUuid(ps, 1, eventId);
             return mapSingleResult(ps);
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to find event: " + eventId, e);
+            throw new RuntimeException("Failed to query event: " + eventId, e);
+        }
+    }
+
+    /**
+     * Reads an event using an existing transaction connection.
+     * <p>
+     * Used by the lifecycle repository to distinguish an unknown ack from a
+     * terminal transition without requesting a second connection from the pool.
+     *
+     * @param conn    transaction connection
+     * @param eventId event identifier
+     * @return the stored event, or empty when it does not exist
+     * @throws SQLException on JDBC error
+     */
+    Optional<StoredEvent> findById(Connection conn, UUID eventId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(selectByIdSql)) {
+            mapper.setUuid(ps, 1, eventId);
+            return mapSingleResult(ps);
         }
     }
 

@@ -1,5 +1,8 @@
 package io.github.vovten.eventflow.lifecycle;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.channel.ExternalEventChannel;
 import io.github.vovten.eventflow.event.AbstractTraceableEvent;
@@ -17,15 +20,21 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anySet;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
 
 @DisplayName("EventLifecyclePublisher Tests")
 class EventLifecyclePublisherTest {
@@ -62,6 +71,33 @@ class EventLifecyclePublisherTest {
             StoredEvent stored = eventStore.findById(eventId).orElseThrow();
             assertThat(stored.status()).isEqualTo(EventStatus.PUBLISHED);
             assertThat(stored.eventType()).contains("TestEvent");
+        }
+
+        @Test
+        @DisplayName("P2-13: A store failure after delivery keeps the publish future successful")
+        void shouldKeepPublishFutureSuccessfulWhenStoreUpdateFails() {
+            InMemoryEventStore failingStore = spy(new InMemoryEventStore());
+            doThrow(new IllegalStateException("store down"))
+                    .when(failingStore).transitionStatus(any(), anySet(), any(), any());
+            ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger)
+                    LoggerFactory.getLogger(EventLifecyclePublisher.class);
+            ListAppender<ILoggingEvent> appender = new ListAppender<>();
+            appender.start();
+            logger.addAppender(appender);
+            try {
+                EventPublisher origin = e -> CompletableFuture.completedFuture(
+                        SendResults.of(List.of(SendResult.success("dest"))));
+                EventLifecyclePublisher publisher = new EventLifecyclePublisher(
+                        origin, failingStore, "test-service");
+
+                SendResults results = publisher.publish(event).join();
+
+                assertThat(results.isAllSuccess()).isTrue();
+                assertThat(appender.list).anyMatch(logEvent -> logEvent.getLevel() == Level.ERROR
+                        && logEvent.getFormattedMessage().contains(eventId.toString()));
+            } finally {
+                logger.detachAppender(appender);
+            }
         }
 
         @Test
@@ -153,6 +189,49 @@ class EventLifecyclePublisherTest {
             StoredEvent stored = eventStore.findById(eventId).orElseThrow();
             assertThat(stored.status()).isEqualTo(EventStatus.PUBLISHED);
             assertThat(stored.retryCount()).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("Should not overwrite HANDLED with a late publish result")
+        void shouldNotOverwriteHandledWithLatePublishResult() {
+            CompletableFuture<SendResults> pending = new CompletableFuture<>();
+            EventPublisher origin = e -> pending;
+            EventLifecyclePublisher publisher = new EventLifecyclePublisher(
+                    origin, eventStore, "test-service");
+
+            CompletableFuture<SendResults> publication = publisher.publish(event);
+            assertThat(eventStore.findById(eventId).orElseThrow().status()).isEqualTo(EventStatus.NEW);
+
+            boolean handled = eventStore.transitionStatus(eventId,
+                    Set.of(EventStatus.NEW, EventStatus.PUBLISHED, EventStatus.ACCEPTED, EventStatus.FAILED),
+                    EventStatus.HANDLED, null);
+            assertThat(handled).isTrue();
+
+            pending.complete(SendResults.of(List.of(SendResult.success("dest"))));
+            publication.join();
+
+            assertThat(eventStore.findById(eventId).orElseThrow().status()).isEqualTo(EventStatus.HANDLED);
+        }
+
+        @Test
+        @DisplayName("Should skip publishing for a terminal event")
+        void shouldSkipPublishingForTerminalEvent() {
+            eventStore.save(StoredEvent.newEvent(
+                    eventId, "TestEvent", "test-service", "{}", null, EventStatus.HANDLED));
+            AtomicReference<Boolean> originCalled = new AtomicReference<>(false);
+            EventPublisher origin = e -> {
+                originCalled.set(true);
+                return CompletableFuture.completedFuture(
+                        SendResults.of(List.of(SendResult.success("dest"))));
+            };
+            EventLifecyclePublisher publisher = new EventLifecyclePublisher(
+                    origin, eventStore, "test-service");
+
+            SendResults results = publisher.publish(event).join();
+
+            assertThat(originCalled).hasValue(false);
+            assertThat(results.isEmpty()).isTrue();
+            assertThat(eventStore.findById(eventId).orElseThrow().status()).isEqualTo(EventStatus.HANDLED);
         }
 
         @Test
@@ -303,6 +382,86 @@ class EventLifecyclePublisherTest {
     }
 
     // -------------------------------------------------------
+    // Raw non-traceable events — wrapped for consistent tracking
+    // -------------------------------------------------------
+
+    @Nested
+    @DisplayName("Raw non-traceable events")
+    class RawNonTraceableTest {
+
+        private final AtomicReference<Event> captured = new AtomicReference<>();
+        private final EventPublisher origin = e -> {
+            captured.set(e);
+            return CompletableFuture.completedFuture(
+                    SendResults.of(List.of(SendResult.success("dest"))));
+        };
+        private EventLifecyclePublisher publisher;
+
+        @BeforeEach
+        void setUpPublisher() {
+            // field initializers of a nested class run before the outer setUp(),
+            // so the publisher must be built here once eventStore exists
+            publisher = new EventLifecyclePublisher(origin, eventStore, "test-service");
+        }
+
+        @Test
+        @DisplayName("Should wrap non-traceable raw MANAGED event into envelope so delivery stays ackable")
+        void shouldWrapNonTraceableRawManagedEvent() {
+            ManagedRawEvent raw = new ManagedRawEvent();
+
+            publisher.publish(raw).join();
+
+            Event delivered = captured.get();
+            assertThat(delivered).isInstanceOf(Envelope.class);
+            Envelope<?> envelope = (Envelope<?>) delivered;
+            assertThat(envelope.payload()).isSameAs(raw);
+            assertThat(eventStore.findById(envelope.eventId()).orElseThrow().status())
+                    .isEqualTo(EventStatus.PUBLISHED);
+        }
+
+        @Test
+        @DisplayName("Should wrap non-traceable raw PERSISTED event into envelope with UNDEFINED status")
+        void shouldWrapNonTraceableRawPersistedEvent() {
+            RawPlainEvent raw = new RawPlainEvent();
+
+            publisher.publish(raw).join();
+
+            Event delivered = captured.get();
+            assertThat(delivered).isInstanceOf(Envelope.class);
+            Envelope<?> envelope = (Envelope<?>) delivered;
+            assertThat(eventStore.findById(envelope.eventId()).orElseThrow().status())
+                    .isEqualTo(EventStatus.UNDEFINED);
+        }
+
+        @Test
+        @DisplayName("Should preserve payload channels when wrapping non-traceable raw event")
+        void shouldPreserveChannelsWhenWrappingRawEvent() {
+            AtomicReference<Event> captured2 = new AtomicReference<>();
+            EventPublisher capturingOrigin = e -> {
+                captured2.set(e);
+                return CompletableFuture.completedFuture(
+                        SendResults.of(List.of(SendResult.success("dest"))));
+            };
+            EventLifecyclePublisher publisher2 = new EventLifecyclePublisher(
+                    capturingOrigin, eventStore, "test-service");
+            ManagedRawEvent raw = new ManagedRawEvent();
+            List<Class<? extends EventChannel>> expected = raw.channels();
+
+            publisher2.publish(raw).join();
+
+            assertThat(((Envelope<?>) captured2.get()).channels()).isEqualTo(expected);
+        }
+
+        @Test
+        @DisplayName("Should pass through raw traceable event unwrapped for backward compatibility")
+        void shouldPassThroughTraceableRawEventUnwrapped() {
+            publisher.publish(event).join();
+
+            assertThat(captured.get()).isSameAs(event);
+        }
+    }
+
+    // -------------------------------------------------------
     // Test fixtures
     // -------------------------------------------------------
 
@@ -345,6 +504,23 @@ class EventLifecyclePublisherTest {
         @Override
         public Class<?> type() {
             return NoneLifecycleEvent.class;
+        }
+    }
+
+    /** Non-traceable MANAGED event: the overload-trap shape from defect report. */
+    @io.github.vovten.eventflow.event.annotation.Event(lifecycle = EventLifecycle.MANAGED)
+    private static final class ManagedRawEvent implements Event {
+        @Override
+        public Class<?> type() {
+            return ManagedRawEvent.class;
+        }
+    }
+
+    /** Non-traceable event with the default PERSISTED lifecycle. */
+    private static final class RawPlainEvent implements Event {
+        @Override
+        public Class<?> type() {
+            return RawPlainEvent.class;
         }
     }
 

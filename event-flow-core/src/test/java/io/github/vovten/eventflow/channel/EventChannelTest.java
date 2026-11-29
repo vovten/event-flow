@@ -20,6 +20,7 @@ import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 
 /**
  * Unit tests for EventChannel interface default methods.
@@ -120,6 +121,37 @@ class EventChannelTest {
                 .hasMessageContaining("test-channel");
     }
 
+    @Test
+    @DisplayName("P1-8: Should turn a synchronous transport throw into a failed result")
+    void shouldConvertSynchronousTransportThrowIntoFailure() {
+        OutTransport throwing = new SyncThrowingOutTransport("throwing-transport");
+        OutTransport succeeding = new SucceedingOutTransport("mock-transport-2");
+        channel = new TestEventChannel(List.of(throwing, succeeding));
+
+        CompletableFuture<SendResults> future = assertDoesNotThrow(() -> channel.send(testEvent));
+        SendResults results = future.join();
+
+        assertThat(results.isPartialSuccess()).isTrue();
+        SendResult failure = results.getFirstFailure().orElseThrow();
+        assertThat(failure.destination()).isEqualTo("throwing-transport");
+        assertThat(failure.error()).isInstanceOf(IllegalStateException.class).hasMessage("sync boom");
+    }
+
+    @Test
+    @DisplayName("P1-8: Should turn a null transport future into a failed result")
+    void shouldConvertNullTransportFutureIntoFailure() {
+        OutTransport nullReturning = new NullReturningOutTransport("null-transport");
+        channel = new TestEventChannel(List.of(nullReturning));
+
+        CompletableFuture<SendResults> future = assertDoesNotThrow(() -> channel.send(testEvent));
+        SendResults results = future.join();
+
+        assertThat(results.isAllFailure()).isTrue();
+        SendResult failure = results.getFirstFailure().orElseThrow();
+        assertThat(failure.destination()).isEqualTo("null-transport");
+        assertThat(failure.error()).isInstanceOf(IllegalStateException.class);
+    }
+
     static class SucceedingOutTransport implements OutTransport {
         private final String name;
 
@@ -155,6 +187,42 @@ class EventChannelTest {
         @Override
         public CompletableFuture<SendResult> send(Event event) {
             return CompletableFuture.failedFuture(new RuntimeException(errorMessage));
+        }
+    }
+
+    static class SyncThrowingOutTransport implements OutTransport {
+        private final String name;
+
+        SyncThrowingOutTransport(String name) {
+            this.name = name;
+        }
+
+        @Override
+        public String name() {
+            return name;
+        }
+
+        @Override
+        public CompletableFuture<SendResult> send(Event event) {
+            throw new IllegalStateException("sync boom");
+        }
+    }
+
+    static class NullReturningOutTransport implements OutTransport {
+        private final String name;
+
+        NullReturningOutTransport(String name) {
+            this.name = name;
+        }
+
+        @Override
+        public String name() {
+            return name;
+        }
+
+        @Override
+        public CompletableFuture<SendResult> send(Event event) {
+            return null;
         }
     }
 

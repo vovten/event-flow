@@ -1,11 +1,25 @@
 package io.github.vovten.eventflow.autoconfig.config;
 
 import io.github.vovten.eventflow.autoconfig.EventFlowProperties;
+import io.github.vovten.eventflow.lifecycle.AckHandler;
+import io.github.vovten.eventflow.lifecycle.DeliveryRetryScheduler;
 import io.github.vovten.eventflow.lifecycle.EventCleanupScheduler;
+import io.github.vovten.eventflow.lifecycle.EventRetryScheduler;
+import io.github.vovten.eventflow.lifecycle.FailureAck;
+import io.github.vovten.eventflow.retry.RetryKind;
+import io.github.vovten.eventflow.lifecycle.LifecycleRepository;
+import io.github.vovten.eventflow.lifecycle.ProcessingRetryScheduler;
+import io.github.vovten.eventflow.lifecycle.RetrySchedulerSupport;
+import io.github.vovten.eventflow.lifecycle.RetryWatchdog;
+import io.github.vovten.eventflow.lifecycle.retry.EventRetryStore;
+import io.github.vovten.eventflow.lifecycle.retry.InMemoryEventRetryStore;
+import io.github.vovten.eventflow.lifecycle.store.InMemoryLifecycleRepository;
 import io.github.vovten.eventflow.lifecycle.store.EventStatus;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import io.github.vovten.eventflow.lifecycle.store.InMemoryEventStore;
 import io.github.vovten.eventflow.lifecycle.store.db.JdbcEventStore;
+import io.github.vovten.eventflow.publisher.EventPublisher;
+import io.github.vovten.eventflow.transport.SendResults;
 import io.github.vovten.eventflow.lifecycle.store.StoredEvent;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -24,6 +38,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -60,6 +75,30 @@ class LifecycleConfigurationTest {
     }
 
     @Test
+    @DisplayName("Should record FAILED for a terminal FailureAck when durable retries are disabled")
+    void shouldRecordFailedWhenDurableRetriesAreDisabled() {
+        try (AnnotationConfigApplicationContext ctx = createContext(inMemoryProps(), false)) {
+            EventStore store = ctx.getBean(EventStore.class);
+            AckHandler handler = ctx.getBean(AckHandler.class);
+
+            UUID eventId = UUID.randomUUID();
+            store.save(StoredEvent.newEvent(eventId, "TestEvent", "test-service",
+                    "{}", null, EventStatus.ACCEPTED));
+
+            handler.onEvent(new FailureAck(UUID.randomUUID(), eventId, "TestEvent",
+                    "test-service", "handler failed", List.of(), null, Instant.now(),
+                    RetryKind.PROCESSING, 1, false, List.of(),
+                    "IllegalStateException", 0L, "default"));
+
+            assertThat(store.findById(eventId).orElseThrow().status())
+                    .isEqualTo(EventStatus.FAILED);
+            assertThat(ctx.getBeanNamesForType(EventRetryStore.class))
+                    .as("durable retry store must not be created when retries are disabled")
+                    .isEmpty();
+        }
+    }
+
+    @Test
     @DisplayName("Should throw IllegalStateException when store.type is db but no DataSource available")
     void shouldThrowWhenNoDataSource() {
         AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext();
@@ -82,12 +121,34 @@ class LifecycleConfigurationTest {
     }
 
     @Test
+    @DisplayName("Should fail fast when store.type is unknown")
+    void shouldFailFastWhenStoreTypeIsUnknown() {
+        AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext();
+        addInlinedPropertiesToEnvironment(ctx, "event-flow.publisher.lifecycle.enabled=true");
+        ctx.registerBean("properties", EventFlowProperties.class, () -> {
+            EventFlowProperties props = new EventFlowProperties();
+            props.getPublisher().setEnabled(true);
+            props.getPublisher().getLifecycle().setEnabled(true);
+            props.getPublisher().getLifecycle().getStore().setType("bogus");
+            return props;
+        });
+        ctx.register(LifecycleConfiguration.class);
+
+        assertThatThrownBy(ctx::refresh)
+                .isInstanceOf(BeanCreationException.class)
+                .hasRootCauseInstanceOf(IllegalStateException.class)
+                .rootCause()
+                .hasMessageContaining("Unknown store.type")
+                .hasMessageContaining("bogus");
+    }
+
+    @Test
     @DisplayName("Should return custom EventStore bean when store.type matches its type")
     void shouldReturnCustomEventStoreWhenTypeMatches() {
         try (AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext()) {
             addInlinedPropertiesToEnvironment(ctx,
                     "event-flow.publisher.lifecycle.enabled=true",
-                    "event-flow.publisher.lifecycle.retry.enabled=false",
+                    "event-flow.publisher.lifecycle.retry.delivery.enabled=false",
                     "event-flow.publisher.lifecycle.store.type=custom");
             ctx.registerBean("properties", EventFlowProperties.class, () -> {
                 EventFlowProperties props = new EventFlowProperties();
@@ -117,16 +178,18 @@ class LifecycleConfigurationTest {
         AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext();
         addInlinedPropertiesToEnvironment(ctx,
                 "event-flow.publisher.lifecycle.enabled=true",
-                "event-flow.publisher.lifecycle.retry.enabled=true");
+                "event-flow.publisher.lifecycle.retry.delivery.enabled=true");
         ctx.registerBean("properties", EventFlowProperties.class, () -> {
             EventFlowProperties props = new EventFlowProperties();
             props.getPublisher().setEnabled(true);
             props.getPublisher().getLifecycle().setEnabled(true);
             props.getPublisher().getLifecycle().getStore().setType("in-memory");
-            props.getPublisher().getLifecycle().getRetry().setEnabled(true);
+            props.getPublisher().getLifecycle().getRetry().getDelivery().setEnabled(true);
             // service-name is not configured
             return props;
         });
+        ctx.registerBean("eventPublisher", EventPublisher.class, () -> event ->
+                CompletableFuture.completedFuture(SendResults.empty()));
         ctx.register(LifecycleConfiguration.class);
 
         assertThatThrownBy(ctx::refresh)
@@ -142,7 +205,6 @@ class LifecycleConfigurationTest {
         try (AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext()) {
             addInlinedPropertiesToEnvironment(ctx,
                     "event-flow.publisher.lifecycle.enabled=true",
-                    "event-flow.publisher.lifecycle.retry.enabled=false",
                     "event-flow.publisher.lifecycle.cleanup.enabled=true");
             ctx.registerBean("properties", EventFlowProperties.class,
                     () -> inMemoryCleanupProps(false, true));
@@ -159,7 +221,6 @@ class LifecycleConfigurationTest {
         try (AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext()) {
             addInlinedPropertiesToEnvironment(ctx,
                     "event-flow.publisher.lifecycle.enabled=true",
-                    "event-flow.publisher.lifecycle.retry.enabled=false",
                     "event-flow.publisher.lifecycle.cleanup.enabled=false");
             ctx.registerBean("properties", EventFlowProperties.class,
                     () -> inMemoryCleanupProps(false, false));
@@ -170,14 +231,81 @@ class LifecycleConfigurationTest {
         }
     }
 
+    @Test
+    @DisplayName("Should create the processing scheduler without enabling delivery retries")
+    void shouldCreateProcessingSchedulerWithoutDelivery() {
+        try (AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext()) {
+            addInlinedPropertiesToEnvironment(ctx,
+                    "event-flow.publisher.lifecycle.enabled=true",
+                    "event-flow.publisher.lifecycle.retry.delivery.enabled=false",
+                    "event-flow.publisher.lifecycle.retry.processing.enabled=true");
+            ctx.registerBean("properties", EventFlowProperties.class, () -> {
+                EventFlowProperties props = inMemoryProps();
+                props.getPublisher().getLifecycle().getRetry().getProcessing().setEnabled(true);
+                return props;
+            });
+            ctx.registerBean("eventPublisher", EventPublisher.class, () -> event ->
+                    CompletableFuture.completedFuture(SendResults.empty()));
+            ctx.register(LifecycleConfiguration.class);
+            ctx.refresh();
+
+            assertThat(ctx.getBean(ProcessingRetryScheduler.class)).isNotNull();
+            assertThat(ctx.getBeanNamesForType(DeliveryRetryScheduler.class)).isEmpty();
+        }
+    }
+
+    @Test
+    @DisplayName("Should create the two-domain retry beans")
+    void shouldCreateTwoDomainBeans() {
+        try (AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext()) {
+            addInlinedPropertiesToEnvironment(ctx,
+                    "event-flow.publisher.lifecycle.enabled=true",
+                    "event-flow.publisher.lifecycle.retry.delivery.enabled=true",
+                    "event-flow.publisher.lifecycle.retry.processing.enabled=true");
+            ctx.registerBean("properties", EventFlowProperties.class, () -> {
+                EventFlowProperties props = inMemoryProps();
+                props.getPublisher().getLifecycle().getRetry().getDelivery().setEnabled(true);
+                props.getPublisher().getLifecycle().getRetry().getProcessing().setEnabled(true);
+                return props;
+            });
+            ctx.registerBean("eventPublisher", EventPublisher.class, () -> event ->
+                    CompletableFuture.completedFuture(SendResults.empty()));
+            ctx.register(LifecycleConfiguration.class);
+            ctx.refresh();
+
+            assertThat(ctx.getBean(EventRetryStore.class))
+                    .isInstanceOf(InMemoryEventRetryStore.class);
+            assertThat(ctx.getBean(LifecycleRepository.class))
+                    .isInstanceOf(InMemoryLifecycleRepository.class);
+            assertThat(ctx.getBean(RetrySchedulerSupport.class)).isNotNull();
+            assertThat(ctx.getBean(DeliveryRetryScheduler.class)).isNotNull();
+            assertThat(ctx.getBean(ProcessingRetryScheduler.class)).isNotNull();
+            assertThat(ctx.getBean(RetryWatchdog.class)).isNotNull();
+            assertThat(ctx.getBean(AckHandler.class)).isNotNull();
+        }
+    }
+
+    @Test
+    @DisplayName("Should not create the legacy EventRetryScheduler bean")
+    void shouldNotCreateLegacyScheduler() {
+        try (AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext()) {
+            addInlinedPropertiesToEnvironment(ctx,
+                    "event-flow.publisher.lifecycle.enabled=true");
+            ctx.registerBean("properties", EventFlowProperties.class, LifecycleConfigurationTest::inMemoryProps);
+            ctx.register(LifecycleConfiguration.class);
+            ctx.refresh();
+
+            assertThat(ctx.getBeanNamesForType(EventRetryScheduler.class)).isEmpty();
+        }
+    }
+
     // -- helpers --
 
     private static AnnotationConfigApplicationContext createContext(EventFlowProperties props,
                                                                      boolean withDataSource) {
         AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext();
         addInlinedPropertiesToEnvironment(ctx,
-                "event-flow.publisher.lifecycle.enabled=true",
-                "event-flow.publisher.lifecycle.retry.enabled=false");
+                "event-flow.publisher.lifecycle.enabled=true");
         if (withDataSource) {
             ctx.registerBean("dataSource", DataSource.class, LifecycleConfigurationTest::mockDataSource);
         }
@@ -211,7 +339,7 @@ class LifecycleConfigurationTest {
         props.getPublisher().getLifecycle().setEnabled(true);
         props.getPublisher().getLifecycle().setServiceName("test-service");
         props.getPublisher().getLifecycle().getStore().setType("in-memory");
-        props.getPublisher().getLifecycle().getRetry().setEnabled(retryEnabled);
+        props.getPublisher().getLifecycle().getRetry().getDelivery().setEnabled(retryEnabled);
         props.getPublisher().getLifecycle().getCleanup().setEnabled(cleanupEnabled);
         return props;
     }

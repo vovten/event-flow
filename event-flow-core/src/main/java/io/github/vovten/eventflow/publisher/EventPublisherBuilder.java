@@ -2,6 +2,8 @@ package io.github.vovten.eventflow.publisher;
 
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
+import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisherOptions;
+import io.github.vovten.eventflow.lifecycle.LifecycleRepository;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -62,6 +64,8 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
     private RetryConfig retryConfig;
     private EventStore persistentStore;
     private String persistentService;
+    private LifecycleRepository persistentRepository;
+    private EventLifecyclePublisherOptions persistentOptions;
     private final List<EventChannel> channels = new ArrayList<>();
     private final List<DecoratorFunction> decorators = new ArrayList<>();
 
@@ -133,7 +137,7 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
      */
     @SuppressWarnings("unchecked")
     public T retryable() {
-        this.retryConfig = new RetryConfig(3, Duration.ofMillis(100), 2.0);
+        this.retryConfig = new RetryConfig(3, Duration.ofMillis(100), 2.0, 0.0);
         return (T) this;
     }
 
@@ -147,7 +151,22 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
      */
     @SuppressWarnings("unchecked")
     public T retryable(int maxRetries, Duration initialDelay, double multiplier) {
-        this.retryConfig = new RetryConfig(maxRetries, initialDelay, multiplier);
+        this.retryConfig = new RetryConfig(maxRetries, initialDelay, multiplier, 0.0);
+        return (T) this;
+    }
+
+    /**
+     * Enable retry with custom settings, including symmetric jitter.
+     *
+     * @param maxRetries   maximum number of retry attempts
+     * @param initialDelay initial delay between retries
+     * @param multiplier   backoff multiplier
+     * @param jitter       symmetric jitter fraction in {@code [0, 1]}
+     * @return this builder
+     */
+    @SuppressWarnings("unchecked")
+    public T retryable(int maxRetries, Duration initialDelay, double multiplier, double jitter) {
+        this.retryConfig = new RetryConfig(maxRetries, initialDelay, multiplier, jitter);
         return (T) this;
     }
 
@@ -161,7 +180,10 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
      *   <li>{@code PERSISTED} — saved with UNDEFINED status, no further tracking</li>
      *   <li>{@code MANAGED} — saved with NEW status, full lifecycle tracking</li>
      * </ul>
-     * Failed events are eligible for retry via {@code EventRetryScheduler}.
+     * Failed events are eligible for a durable retry executed by
+     * {@link io.github.vovten.eventflow.lifecycle.DeliveryRetryScheduler} or
+     * {@link io.github.vovten.eventflow.lifecycle.ProcessingRetryScheduler} when
+     * retry routing is configured.
      *
      * @param eventStore the event store for persistence
      * @return this builder
@@ -169,6 +191,24 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
     @SuppressWarnings("unchecked")
     public T lifecycleAware(EventStore eventStore) {
         this.persistentStore = eventStore;
+        return (T) this;
+    }
+
+    /**
+     * Enable lifecycle-aware publishing with durable delivery retries.
+     *
+     * @param eventStore          the event store for persistence
+     * @param lifecycleRepository transactional lifecycle facade for delivery retries
+     * @param options             publisher retry options
+     * @return this builder
+     */
+    @SuppressWarnings("unchecked")
+    public T lifecycleAware(EventStore eventStore,
+                            LifecycleRepository lifecycleRepository,
+                            EventLifecyclePublisherOptions options) {
+        this.persistentStore = eventStore;
+        this.persistentRepository = lifecycleRepository;
+        this.persistentOptions = options;
         return (T) this;
     }
 
@@ -227,16 +267,25 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
                     publisher,
                     retryConfig.maxRetries,
                     retryConfig.initialDelay,
-                    retryConfig.multiplier
+                    retryConfig.multiplier,
+                    retryConfig.maxDelay,
+                    retryConfig.jitter
             );
-            log.debug("Applied retry decorator with maxRetries={}, initialDelay={}, multiplier={}",
-                    retryConfig.maxRetries, retryConfig.initialDelay, retryConfig.multiplier);
+            log.debug("Applied retry decorator with maxRetries={}, initialDelay={}, multiplier={}, jitter={}",
+                    retryConfig.maxRetries, retryConfig.initialDelay, retryConfig.multiplier,
+                    retryConfig.jitter);
         }
 
         // Apply lifecycle-aware publisher if configured (wraps retry, so save/status update happens once)
         if (persistentStore != null) {
-            publisher = new EventLifecyclePublisher(publisher, persistentStore, persistentService);
-            log.debug("Applied EventLifecyclePublisher decorator");
+            if (persistentRepository != null && persistentOptions != null) {
+                publisher = new EventLifecyclePublisher(publisher, persistentStore,
+                        persistentService, persistentRepository, persistentOptions);
+                log.debug("Applied retry-aware EventLifecyclePublisher decorator");
+            } else {
+                publisher = new EventLifecyclePublisher(publisher, persistentStore, persistentService);
+                log.debug("Applied EventLifecyclePublisher decorator");
+            }
         }
 
         // Allow subclasses to add additional decorations (e.g., transactional, logging) — always outermost
@@ -298,14 +347,25 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
      * Internal configuration class for retry settings.
      */
     private static class RetryConfig {
+        private static final Duration DEFAULT_MAX_DELAY = Duration.ofSeconds(10);
+
         final int maxRetries;
         final Duration initialDelay;
         final double multiplier;
+        final double jitter;
+        final Duration maxDelay;
 
-        RetryConfig(int maxRetries, Duration initialDelay, double multiplier) {
+        RetryConfig(int maxRetries, Duration initialDelay, double multiplier, double jitter) {
+            this(maxRetries, initialDelay, multiplier, jitter, DEFAULT_MAX_DELAY);
+        }
+
+        RetryConfig(int maxRetries, Duration initialDelay, double multiplier,
+                    double jitter, Duration maxDelay) {
             this.maxRetries = maxRetries;
             this.initialDelay = initialDelay;
             this.multiplier = multiplier;
+            this.jitter = jitter;
+            this.maxDelay = maxDelay;
         }
     }
 }

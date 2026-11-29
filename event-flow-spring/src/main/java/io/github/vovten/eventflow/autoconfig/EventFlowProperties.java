@@ -1,5 +1,7 @@
 package io.github.vovten.eventflow.autoconfig;
 
+import io.github.vovten.eventflow.transport.incoming.KafkaInTransport;
+import io.github.vovten.eventflow.transport.incoming.kafka.KafkaOffsetCommitter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.time.Duration;
@@ -30,15 +32,31 @@ import java.util.Map;
  *         table-name: event_store
  *         auto-init-schema: true
  *       retry:
- *         enabled: true
- *         max-retries: 3
- *         retry-interval: 30s
- *         min-age: 30s
+ *         interval: 30s
+ *         ack-timeout: 5m
+ *         batch-size: 100
+ *         table-name: event_retry
+ *         delivery:
+ *           enabled: true
+ *           max-retries: 3
+ *           retry-delay: 30s
+ *           multiplier: 2.0
+ *           jitter: 0.5
+ *           max-retry-delay: 10m
+ *           require-accepted-ack: true
+ *         processing:
+ *           enabled: true
+ *           max-attempts: 100
+ *           default-delay: 30s
+ *           max-delay: 10m
+ *           multiplier: 2.0
+ *           jitter: 0.5
  *     retry:
  *       enabled: true
  *       max-attempts: 3
  *       initial-delay: 100ms
  *       multiplier: 2.0
+ *       jitter: 0.15
  *     channels:
  *       - name: internal
  *         transports:
@@ -51,6 +69,17 @@ import java.util.Map;
  *             servers: localhost:9092
  *   dispatcher:
  *     enabled: true
+ *     lifecycle:
+ *       enabled: false
+ *       retry:
+ *         enabled: true
+ *         local-retry-cap: 10
+ *         total-retries: 15
+ *         local-max-retries: 3
+ *         initial-delay: 3s
+ *         multiplier: 2.0
+ *         max-delay: 10m
+ *         jitter: 0.5
  *     idempotent:
  *       enabled: true
  *       ttl: 10m
@@ -92,6 +121,11 @@ public class EventFlowProperties {
      */
     private DispatcherConfig dispatcher = new DispatcherConfig();
 
+    /**
+     * Serializer registration configuration.
+     */
+    private SerializationConfig serialization = new SerializationConfig();
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -114,6 +148,35 @@ public class EventFlowProperties {
 
     public void setDispatcher(DispatcherConfig dispatcher) {
         this.dispatcher = dispatcher;
+    }
+
+    public SerializationConfig getSerialization() {
+        return serialization;
+    }
+
+    public void setSerialization(SerializationConfig serialization) {
+        this.serialization = serialization;
+    }
+
+    /**
+     * Serializer registration settings.
+     */
+    public static class SerializationConfig {
+
+        /**
+         * Whether custom serializer beans may replace a built-in serializer
+         * (JSON or MessagePack) whose name or code is already registered.
+         * Disabled by default: a conflict fails the application startup.
+         */
+        private boolean overwriteBuiltins = false;
+
+        public boolean isOverwriteBuiltins() {
+            return overwriteBuiltins;
+        }
+
+        public void setOverwriteBuiltins(boolean overwriteBuiltins) {
+            this.overwriteBuiltins = overwriteBuiltins;
+        }
     }
 
     /**
@@ -193,7 +256,7 @@ public class EventFlowProperties {
         private boolean enabled = false;
         private String serviceName = "";
         private StoreConfig store = new StoreConfig();
-        private RetryTrackingConfig retry = new RetryTrackingConfig();
+        private PublisherRetryConfig retry = new PublisherRetryConfig();
         private CleanupConfig cleanup = new CleanupConfig();
 
         public boolean isEnabled() {
@@ -220,11 +283,11 @@ public class EventFlowProperties {
             this.store = store;
         }
 
-        public RetryTrackingConfig getRetry() {
+        public PublisherRetryConfig getRetry() {
             return retry;
         }
 
-        public void setRetry(RetryTrackingConfig retry) {
+        public void setRetry(PublisherRetryConfig retry) {
             this.retry = retry;
         }
 
@@ -304,70 +367,6 @@ public class EventFlowProperties {
         }
 
         /**
-         * Retry configuration for lifecycle event tracking.
-         * <p>
-         * Controls automatic retry of failed and stuck (PUBLISHED) events.
-         */
-        public static class RetryTrackingConfig {
-            private boolean enabled = true;
-            private int maxRetries = 3;
-            private Duration retryInterval = Duration.ofSeconds(30);
-            private Duration minAge = Duration.ofSeconds(30);
-            private int batchSize = 1000;
-
-            public boolean isEnabled() {
-                return enabled;
-            }
-
-            public void setEnabled(boolean enabled) {
-                this.enabled = enabled;
-            }
-
-            public int getMaxRetries() {
-                return maxRetries;
-            }
-
-            public void setMaxRetries(int maxRetries) {
-                this.maxRetries = maxRetries;
-            }
-
-            public Duration getRetryInterval() {
-                return retryInterval;
-            }
-
-            public void setRetryInterval(Duration retryInterval) {
-                this.retryInterval = retryInterval;
-            }
-
-            public Duration getMinAge() {
-                return minAge;
-            }
-
-            public void setMinAge(Duration minAge) {
-                this.minAge = minAge;
-            }
-
-            public int getBatchSize() {
-                return batchSize;
-            }
-
-            public void setBatchSize(int batchSize) {
-                this.batchSize = batchSize;
-            }
-
-            @Override
-            public String toString() {
-                return "RetryTrackingConfig{" +
-                        "enabled=" + enabled +
-                        ", maxRetries=" + maxRetries +
-                        ", retryInterval=" + retryInterval +
-                        ", minAge=" + minAge +
-                        ", batchSize=" + batchSize +
-                        '}';
-            }
-        }
-
-        /**
          * Cleanup configuration for lifecycle event tracking.
          * <p>
          * Controls automatic deletion of old terminal events (HANDLED, UNDEFINED)
@@ -403,6 +402,11 @@ public class EventFlowProperties {
              * Pause between consecutive batches to spread database load.
              */
             private Duration pauseBetweenBatches = Duration.ofMillis(100);
+
+            /**
+             * Retention for dead-lettered events. Must be longer than {@code maxAge}.
+             */
+            private Duration deadLetterMaxAge = Duration.ofDays(30);
 
             public boolean isEnabled() {
                 return enabled;
@@ -440,6 +444,14 @@ public class EventFlowProperties {
                 return pauseBetweenBatches;
             }
 
+            public Duration getDeadLetterMaxAge() {
+                return deadLetterMaxAge;
+            }
+
+            public void setDeadLetterMaxAge(Duration deadLetterMaxAge) {
+                this.deadLetterMaxAge = deadLetterMaxAge;
+            }
+
             public void setPauseBetweenBatches(Duration pauseBetweenBatches) {
                 this.pauseBetweenBatches = pauseBetweenBatches;
             }
@@ -462,12 +474,23 @@ public class EventFlowProperties {
      */
     public static class LoggingConfig {
         private boolean enabled = false;
+        /**
+         * Maximum number of payload characters written to the structured log.
+         * <p>
+         * <b>Privacy:</b> the payload is event data and may contain personal or
+         * sensitive information (PII). The library does not mask fields — it only
+         * truncates the payload to this length. Use {@code excluded-events} or
+         * {@code log-levels} to suppress sensitive event types, or disable
+         * structured logging for them.
+         */
         private int maxPayloadLength = 500;
         /**
          * List of event simple class names to exclude from logging.
-         * Default: SuccessAck, FailureAck (lifecycle acknowledgment events).
+         * Default: AcceptedAck, NoHandlerAck, SuccessAck, FailureAck
+         * (lifecycle acknowledgment events).
          */
-        private List<String> excludedEvents = new ArrayList<>(List.of("SuccessAck", "FailureAck"));
+        private List<String> excludedEvents = new ArrayList<>(
+                List.of("AcceptedAck", "NoHandlerAck", "SuccessAck", "FailureAck"));
         /**
          * Per-event minimum log level for suppressing low-severity entries.
          * Key: payload simple class name or fully-qualified class name (e.g., "HeartbeatEvent"
@@ -516,13 +539,28 @@ public class EventFlowProperties {
     }
 
     /**
-     * Retry configuration for event publishing.
+     * Immediate in-memory retry configuration for event publishing.
+     * <p>
+     * Retries transport failures within the current process with exponential
+     * backoff. This is a best-effort layer: it does not persist retry state and
+     * does not wait for acknowledgments. If the process restarts, pending
+     * retries are lost.
+     * <p>
+     * Use it when lifecycle tracking is disabled and only short transport
+     * glitches need to be smoothed over. For durable delivery retries that
+     * survive restarts and cover lost acknowledgments, use
+     * {@code event-flow.publisher.lifecycle.retry.delivery}.
      */
     public static class RetryConfig {
         private boolean enabled = false;
         private int maxAttempts = 3;
         private Duration initialDelay = Duration.ofMillis(100);
         private double multiplier = 2.0;
+        /**
+         * Symmetric jitter fraction in {@code [0, 1]} applied to the immediate
+         * publisher retry backoff; {@code 0} disables jitter.
+         */
+        private double jitter = 0.15;
 
         public boolean isEnabled() {
             return enabled;
@@ -554,6 +592,14 @@ public class EventFlowProperties {
 
         public void setMultiplier(double multiplier) {
             this.multiplier = multiplier;
+        }
+
+        public double getJitter() {
+            return jitter;
+        }
+
+        public void setJitter(double jitter) {
+            this.jitter = jitter;
         }
     }
 
@@ -675,6 +721,7 @@ public class EventFlowProperties {
      */
     public static class LifecycleConfig {
         private boolean enabled = false;
+        private ProcessingRetryConfig retry = new ProcessingRetryConfig();
 
         public boolean isEnabled() {
             return enabled;
@@ -684,9 +731,20 @@ public class EventFlowProperties {
             this.enabled = enabled;
         }
 
+        public ProcessingRetryConfig getRetry() {
+            return retry;
+        }
+
+        public void setRetry(ProcessingRetryConfig retry) {
+            this.retry = retry;
+        }
+
         @Override
         public String toString() {
-            return "LifecycleConfig{enabled=" + enabled + '}';
+            return "LifecycleConfig{" +
+                    "enabled=" + enabled +
+                    ", retry=" + retry +
+                    '}';
         }
     }
 
@@ -697,7 +755,13 @@ public class EventFlowProperties {
         private boolean enabled = false;
         private Duration ttl = Duration.ofMinutes(10);
         private long maxSize = 10_000;
-        private boolean warnOnDuplicate = false;
+        /**
+         * Whether duplicate deliveries ignored by the idempotent dispatcher are
+         * logged at WARN. Enabled by default (same as the core builder) so that
+         * dispatch skips are visible during incident analysis; set to
+         * {@code false} for high-volume channels where duplicates are expected.
+         */
+        private boolean warnOnDuplicate = true;
 
         public boolean isEnabled() {
             return enabled;
@@ -805,11 +869,44 @@ public class EventFlowProperties {
         private String topics;
         private String servers;
         private String consumerGroup = "event-flow-group";
+
+        /**
+         * Incoming Kafka only: upper bound for a single offset commit.
+         * Kept well below {@code max.poll.interval.ms} so a slow broker cannot
+         * block the consume loop long enough to trigger rebalances.
+         */
+        private Duration commitTimeout = KafkaOffsetCommitter.DEFAULT_COMMIT_TIMEOUT;
+
+        /**
+         * Incoming Kafka only: per-partition in-flight record limit before the
+         * partition is paused.
+         */
+        private int maxInFlightRecordsPerPartition =
+                KafkaInTransport.DEFAULT_MAX_IN_FLIGHT_RECORDS_PER_PARTITION;
+
+        /**
+         * Incoming Kafka only: hard per-partition buffer cap (in-flight plus
+         * queued records). Must be at least the in-flight limit.
+         */
+        private int maxBufferedRecordsPerPartition =
+                KafkaInTransport.DEFAULT_MAX_BUFFERED_RECORDS_PER_PARTITION;
         /**
          * Serialization format for event transport.
          * Supported values: "json" (default), "msgpack"
          */
         private String serialization = "json";
+
+        /**
+         * Kafka record key strategy for outgoing Kafka transports.
+         * Determines which Kafka partition receives the event.
+         * Supported values:
+         * - "none" (default): no key, Kafka round-robin
+         * - "process-id": key is the event's processId (all events of a process → one partition)
+         * - "event-type": key is the event type class name (all events of a type → one partition)
+         * - "metadata:&lt;name&gt;": key is the named value from the Envelope metadata
+         * - "bean:&lt;beanName&gt;": key resolved by a user-defined {@code EventKeyResolver} Spring bean
+         */
+        private String key = "none";
 
         public String getName() {
             return name;
@@ -851,12 +948,44 @@ public class EventFlowProperties {
             this.consumerGroup = consumerGroup;
         }
 
+        public Duration getCommitTimeout() {
+            return commitTimeout;
+        }
+
+        public void setCommitTimeout(Duration commitTimeout) {
+            this.commitTimeout = commitTimeout;
+        }
+
+        public int getMaxInFlightRecordsPerPartition() {
+            return maxInFlightRecordsPerPartition;
+        }
+
+        public void setMaxInFlightRecordsPerPartition(int maxInFlightRecordsPerPartition) {
+            this.maxInFlightRecordsPerPartition = maxInFlightRecordsPerPartition;
+        }
+
+        public int getMaxBufferedRecordsPerPartition() {
+            return maxBufferedRecordsPerPartition;
+        }
+
+        public void setMaxBufferedRecordsPerPartition(int maxBufferedRecordsPerPartition) {
+            this.maxBufferedRecordsPerPartition = maxBufferedRecordsPerPartition;
+        }
+
         public String getSerialization() {
             return serialization;
         }
 
         public void setSerialization(String serialization) {
             this.serialization = serialization;
+        }
+
+        public String getKey() {
+            return key;
+        }
+
+        public void setKey(String key) {
+            this.key = key;
         }
     }
 
@@ -877,6 +1006,556 @@ public class EventFlowProperties {
 
         public void setAllowedEventPackages(List<String> allowedEventPackages) {
             this.allowedEventPackages = allowedEventPackages;
+        }
+    }
+
+    /**
+     * Durable retry configuration owned by the publisher.
+     * <p>
+     * The shared settings ({@code interval}, {@code ackTimeout}, {@code batchSize},
+     * {@code tableName}) are used by both the delivery and the durable processing
+     * schedulers. The {@code delivery} and {@code processing} blocks configure
+     * each domain independently.
+     */
+    public static class PublisherRetryConfig {
+
+        /**
+         * Delay between delivery/processing retry cycles.
+         */
+        private Duration interval = Duration.ofSeconds(30);
+
+        /**
+         * Maximum time to wait for an acknowledgment.
+         * <p>
+         * Used for the {@code AcceptedAck} of a delivery retry and for the final
+         * ack of a durable processing retry.
+         */
+        private Duration ackTimeout = Duration.ofMinutes(5);
+
+        /**
+         * Maximum number of retry rows handled per cycle.
+         */
+        private int batchSize = 100;
+
+        /**
+         * Maximum number of attempts for a transient payload failure (unknown
+         * type id, missing class, linkage error) before the event is
+         * dead-lettered. Malformed payloads are dead-lettered immediately.
+         */
+        private int payloadRetryThreshold = 3;
+
+        /**
+         * Durable retry table name shared by both retry domains.
+         */
+        private String tableName = "event_retry";
+
+        private DeliveryConfig delivery = new DeliveryConfig();
+        private ProcessingConfig processing = new ProcessingConfig();
+
+        public Duration getInterval() {
+            return interval;
+        }
+
+        public void setInterval(Duration interval) {
+            this.interval = interval;
+        }
+
+        public Duration getAckTimeout() {
+            return ackTimeout;
+        }
+
+        public void setAckTimeout(Duration ackTimeout) {
+            this.ackTimeout = ackTimeout;
+        }
+
+        public int getBatchSize() {
+            return batchSize;
+        }
+
+        public void setBatchSize(int batchSize) {
+            this.batchSize = batchSize;
+        }
+
+        public int getPayloadRetryThreshold() {
+            return payloadRetryThreshold;
+        }
+
+        public void setPayloadRetryThreshold(int payloadRetryThreshold) {
+            this.payloadRetryThreshold = payloadRetryThreshold;
+        }
+
+        public String getTableName() {
+            return tableName;
+        }
+
+        public void setTableName(String tableName) {
+            this.tableName = tableName;
+        }
+
+        public DeliveryConfig getDelivery() {
+            return delivery;
+        }
+
+        public void setDelivery(DeliveryConfig delivery) {
+            this.delivery = delivery;
+        }
+
+        public ProcessingConfig getProcessing() {
+            return processing;
+        }
+
+        public void setProcessing(ProcessingConfig processing) {
+            this.processing = processing;
+        }
+    }
+
+    /**
+     * Delivery retry configuration (publisher-side).
+     */
+    public static class DeliveryConfig {
+
+        /**
+         * Enable durable delivery retries.
+         */
+        private boolean enabled = false;
+
+        /**
+         * Maximum number of delivery retries after the first publish.
+         */
+        private int maxRetries = 3;
+
+        /**
+         * Base delay before the first durable delivery retry.
+         */
+        private Duration retryDelay = Duration.ofSeconds(30);
+
+        /**
+         * Exponential backoff multiplier applied to each subsequent scheduler retry.
+         */
+        private double multiplier = 2.0;
+
+        /**
+         * Jitter fraction in {@code [0, 1]} applied to scheduler backoff;
+         * {@code 1.0} means full jitter.
+         */
+        private double jitter = 0.5;
+
+        /**
+         * Upper bound for the computed delivery backoff delay.
+         */
+        private Duration maxRetryDelay = Duration.ofMinutes(10);
+
+        /**
+         * Whether publish success requires an explicit {@code AcceptedAck}.
+         * Set to {@code false} during a mixed-fleet migration.
+         */
+        private boolean requireAcceptedAck = true;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public int getMaxRetries() {
+            return maxRetries;
+        }
+
+        public void setMaxRetries(int maxRetries) {
+            this.maxRetries = maxRetries;
+        }
+
+        public Duration getRetryDelay() {
+            return retryDelay;
+        }
+
+        public void setRetryDelay(Duration retryDelay) {
+            this.retryDelay = retryDelay;
+        }
+
+        public double getMultiplier() {
+            return multiplier;
+        }
+
+        public void setMultiplier(double multiplier) {
+            this.multiplier = multiplier;
+        }
+
+        public double getJitter() {
+            return jitter;
+        }
+
+        public void setJitter(double jitter) {
+            this.jitter = jitter;
+        }
+
+        public Duration getMaxRetryDelay() {
+            return maxRetryDelay;
+        }
+
+        public void setMaxRetryDelay(Duration maxRetryDelay) {
+            this.maxRetryDelay = maxRetryDelay;
+        }
+
+        public boolean isRequireAcceptedAck() {
+            return requireAcceptedAck;
+        }
+
+        public void setRequireAcceptedAck(boolean requireAcceptedAck) {
+            this.requireAcceptedAck = requireAcceptedAck;
+        }
+    }
+
+    /**
+     * Durable processing retry configuration (publisher-side).
+     * <p>
+     * The publisher does not own the listener policy. It executes the retry
+     * decision carried by {@code FailureAck} and enforces only its own global
+     * safety cap.
+     */
+    public static class ProcessingConfig {
+
+        /**
+         * Enable durable processing retries on the publisher side.
+         */
+        private boolean enabled = false;
+
+        /**
+         * Global hard cap for processing attempts, independent of listener policies.
+         */
+        private int maxAttempts = 100;
+
+        /**
+         * Fallback delay when a {@code FailureAck} does not carry a relative delay.
+         */
+        private Duration defaultDelay = Duration.ofSeconds(30);
+
+        /**
+         * Upper clamp for a consumer-provided retry delay.
+         */
+        private Duration maxDelay = Duration.ofMinutes(10);
+
+        /**
+         * Exponential backoff multiplier applied to each subsequent scheduler retry.
+         */
+        private double multiplier = 2.0;
+
+        /**
+         * Jitter fraction in {@code [0, 1]} applied to scheduler backoff;
+         * {@code 1.0} means full jitter.
+         */
+        private double jitter = 0.5;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public int getMaxAttempts() {
+            return maxAttempts;
+        }
+
+        public void setMaxAttempts(int maxAttempts) {
+            this.maxAttempts = maxAttempts;
+        }
+
+        public Duration getDefaultDelay() {
+            return defaultDelay;
+        }
+
+        public void setDefaultDelay(Duration defaultDelay) {
+            this.defaultDelay = defaultDelay;
+        }
+
+        public Duration getMaxDelay() {
+            return maxDelay;
+        }
+
+        public void setMaxDelay(Duration maxDelay) {
+            this.maxDelay = maxDelay;
+        }
+
+        public double getMultiplier() {
+            return multiplier;
+        }
+
+        public void setMultiplier(double multiplier) {
+            this.multiplier = multiplier;
+        }
+
+        public double getJitter() {
+            return jitter;
+        }
+
+        public void setJitter(double jitter) {
+            this.jitter = jitter;
+        }
+    }
+
+    /**
+     * Processing-retry policy for the dispatcher.
+     * <p>
+     * The top-level settings form the default policy. A policy splits its retry
+     * budget between the local and durable layers: the first
+     * {@code localMaxRetries} retries run in-process, the remaining
+     * {@code totalRetries - localMaxRetries} retries are executed by the durable
+     * processing scheduler.
+     */
+    public static class ProcessingRetryConfig {
+
+        /**
+         * Enable processing retries (local and durable).
+         */
+        private boolean enabled = false;
+
+        /**
+         * Absolute cap for local retry attempts, independent of listener policies.
+         */
+        private int localRetryCap = 10;
+
+        /**
+         * Total retries after the first attempt (local + durable).
+         */
+        private int totalRetries = 15;
+
+        /**
+         * Retries performed locally before durable re-publication.
+         * {@code 0} means durable-only, {@code totalRetries} means local-only.
+         */
+        private int localMaxRetries = 3;
+
+        /**
+         * Delay before the first retry.
+         */
+        private Duration initialDelay = Duration.ofSeconds(3);
+
+        /**
+         * Exponential backoff multiplier applied to each subsequent retry.
+         */
+        private double multiplier = 2.0;
+
+        /**
+         * Upper bound for the computed backoff delay.
+         */
+        private Duration maxDelay = Duration.ofMinutes(10);
+
+        /**
+         * Jitter fraction in {@code [0, 1]}; {@code 1.0} means full jitter.
+         */
+        private double jitter = 0.5;
+
+        /**
+         * Exception types that are retryable. Empty means any exception.
+         */
+        private List<String> retryOn = new ArrayList<>();
+
+        /**
+         * Exception types that are never retryable. Wins over {@link #retryOn}.
+         */
+        private List<String> noRetryOn = new ArrayList<>();
+
+        /**
+         * Named policy overrides by policy name.
+         */
+        private Map<String, RetryPolicyOverrideConfig> policies = new HashMap<>();
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public int getLocalRetryCap() {
+            return localRetryCap;
+        }
+
+        public void setLocalRetryCap(int localRetryCap) {
+            this.localRetryCap = localRetryCap;
+        }
+
+        public int getTotalRetries() {
+            return totalRetries;
+        }
+
+        public void setTotalRetries(int totalRetries) {
+            this.totalRetries = totalRetries;
+        }
+
+        public int getLocalMaxRetries() {
+            return localMaxRetries;
+        }
+
+        public void setLocalMaxRetries(int localMaxRetries) {
+            this.localMaxRetries = localMaxRetries;
+        }
+
+        public Duration getInitialDelay() {
+            return initialDelay;
+        }
+
+        public void setInitialDelay(Duration initialDelay) {
+            this.initialDelay = initialDelay;
+        }
+
+        public double getMultiplier() {
+            return multiplier;
+        }
+
+        public void setMultiplier(double multiplier) {
+            this.multiplier = multiplier;
+        }
+
+        public Duration getMaxDelay() {
+            return maxDelay;
+        }
+
+        public void setMaxDelay(Duration maxDelay) {
+            this.maxDelay = maxDelay;
+        }
+
+        public double getJitter() {
+            return jitter;
+        }
+
+        public void setJitter(double jitter) {
+            this.jitter = jitter;
+        }
+
+        public List<String> getRetryOn() {
+            return retryOn;
+        }
+
+        public void setRetryOn(List<String> retryOn) {
+            this.retryOn = retryOn;
+        }
+
+        public List<String> getNoRetryOn() {
+            return noRetryOn;
+        }
+
+        public void setNoRetryOn(List<String> noRetryOn) {
+            this.noRetryOn = noRetryOn;
+        }
+
+        public Map<String, RetryPolicyOverrideConfig> getPolicies() {
+            return policies;
+        }
+
+        public void setPolicies(Map<String, RetryPolicyOverrideConfig> policies) {
+            this.policies = policies;
+        }
+
+        /**
+         * Whether any configured policy needs the durable processing layer.
+         * <p>
+         * The durable layer is used when the local retry budget is smaller than
+         * the total retry budget. Code-declared policies may also request durable
+         * retries; the delivery boundary is required for those as well.
+         *
+         * @return {@code true} when durable processing retries are needed
+         */
+        public boolean requiresDurable() {
+            if (!enabled) {
+                return false;
+            }
+            if (localMaxRetries < totalRetries) {
+                return true;
+            }
+            return policies.values().stream().anyMatch(this::overrideRequiresDurable);
+        }
+
+        private boolean overrideRequiresDurable(RetryPolicyOverrideConfig override) {
+            int effectiveMax = override.getTotalRetries() != null
+                    ? override.getTotalRetries() : totalRetries;
+            int effectiveLocal = override.getLocalMaxRetries() != null
+                    ? override.getLocalMaxRetries() : localMaxRetries;
+            return effectiveLocal < effectiveMax;
+        }
+    }
+
+    /**
+     * Partial override of a named processing-retry policy.
+     */
+    public static class RetryPolicyOverrideConfig {
+
+        private Integer totalRetries;
+        private Integer localMaxRetries;
+        private Duration initialDelay;
+        private Double multiplier;
+        private Duration maxDelay;
+        private Double jitter;
+        private List<String> retryOn;
+        private List<String> noRetryOn;
+
+        public Integer getTotalRetries() {
+            return totalRetries;
+        }
+
+        public void setTotalRetries(Integer totalRetries) {
+            this.totalRetries = totalRetries;
+        }
+
+        public Integer getLocalMaxRetries() {
+            return localMaxRetries;
+        }
+
+        public void setLocalMaxRetries(Integer localMaxRetries) {
+            this.localMaxRetries = localMaxRetries;
+        }
+
+        public Duration getInitialDelay() {
+            return initialDelay;
+        }
+
+        public void setInitialDelay(Duration initialDelay) {
+            this.initialDelay = initialDelay;
+        }
+
+        public Double getMultiplier() {
+            return multiplier;
+        }
+
+        public void setMultiplier(Double multiplier) {
+            this.multiplier = multiplier;
+        }
+
+        public Duration getMaxDelay() {
+            return maxDelay;
+        }
+
+        public void setMaxDelay(Duration maxDelay) {
+            this.maxDelay = maxDelay;
+        }
+
+        public Double getJitter() {
+            return jitter;
+        }
+
+        public void setJitter(Double jitter) {
+            this.jitter = jitter;
+        }
+
+        public List<String> getRetryOn() {
+            return retryOn;
+        }
+
+        public void setRetryOn(List<String> retryOn) {
+            this.retryOn = retryOn;
+        }
+
+        public List<String> getNoRetryOn() {
+            return noRetryOn;
+        }
+
+        public void setNoRetryOn(List<String> noRetryOn) {
+            this.noRetryOn = noRetryOn;
         }
     }
 }

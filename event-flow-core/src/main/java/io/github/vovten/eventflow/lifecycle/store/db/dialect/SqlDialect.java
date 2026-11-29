@@ -53,6 +53,87 @@ public interface SqlDialect {
     }
 
     /**
+     * SQL column type used to store a UUID, derived from the storage strategy.
+     * <p>
+     * The default maps {@link UuidType#NATIVE} to {@code UUID} and
+     * {@link UuidType#BINARY} to {@code BINARY(16)}. Dialects whose binary UUID
+     * type differs (for example Oracle's {@code RAW(16)}) override this method
+     * instead of relying on the default.
+     *
+     * @param uuidType the UUID storage strategy
+     * @return the dialect-specific column type
+     */
+    default String uuidDdlType(UuidType uuidType) {
+        return uuidType == UuidType.NATIVE ? "UUID" : "BINARY(16)";
+    }
+
+    /**
+     * SQL type for short text columns such as {@code event_type} or {@code service}.
+     * <p>
+     * Defaults to {@code VARCHAR(n)}. SQL Server overrides it with
+     * {@code NVARCHAR(n)} so non-ASCII values are stored correctly regardless of
+     * the database default collation.
+     *
+     * @param length maximum length of the column
+     * @return the dialect-specific column type
+     */
+    default String shortTextType(int length) {
+        return "VARCHAR(" + length + ")";
+    }
+
+    /**
+     * Whether the database supports {@code COMMENT ON TABLE/COLUMN} statements.
+     * <p>
+     * MySQL embeds comments in the DDL instead, so the auto-initializers skip
+     * the standalone comment statements for it to avoid warning noise on startup.
+     *
+     * @return true when {@code COMMENT ON} is supported
+     */
+    default boolean supportsCommentOn() {
+        return true;
+    }
+
+    /**
+     * Whether the database treats a schema name as a catalog name.
+     * <p>
+     * In MySQL a database is exposed as a catalog, so a qualified table name
+     * must be looked up through the catalog argument of
+     * {@link java.sql.DatabaseMetaData#getTables(String, String, String, String[])}
+     * instead of the schema-pattern argument. Other supported databases expose
+     * the schema as a schema pattern.
+     *
+     * @return true when a schema name must be passed as a catalog
+     * @since 1.4.0
+     */
+    default boolean supportsSchemaAsCatalog() {
+        return false;
+    }
+
+    /**
+     * Whether the database supports {@code CREATE TABLE IF NOT EXISTS}.
+     * <p>
+     * Used by the auto-DDL initializers to make table creation idempotent and
+     * safe under concurrent application startup.
+     *
+     * @return true when the syntax is supported
+     */
+    default boolean supportsIfNotExistsForTable() {
+        return false;
+    }
+
+    /**
+     * Whether the database supports {@code CREATE INDEX IF NOT EXISTS}.
+     * <p>
+     * Used by the auto-DDL initializers to make index creation idempotent and
+     * safe under concurrent application startup.
+     *
+     * @return true when the syntax is supported
+     */
+    default boolean supportsIfNotExistsForIndex() {
+        return false;
+    }
+
+    /**
      * SQL literal for the given boolean value.
      * <p>
      * Databases without a native boolean type (Oracle before 23c, SQL Server)
@@ -146,6 +227,37 @@ public interface SqlDialect {
     String selectByStatusesStatement(int statusCount);
 
     /**
+     * SELECT by multiple statuses with a mandatory service filter, cutoff, and
+     * limit. The service filter is applied before the limit so events from
+     * other services cannot consume the batch.
+     * <p>
+     * The caller fills status placeholders, then cutoff, service, and limit.
+     *
+     * @param statusCount number of status values for the IN clause
+     * @return SELECT SQL with placeholders for statuses, cutoff, service, and limit
+     * @since 1.4.0
+     */
+    default String selectByStatusesAndServiceStatement(int statusCount) {
+        StringBuilder placeholders = new StringBuilder();
+        for (int i = 0; i < statusCount; i++) {
+            if (i > 0) {
+                placeholders.append(", ");
+            }
+            placeholders.append("?");
+        }
+        String template = """
+                SELECT event_id, event_type, service, payload, channels, process_id,
+                       status, retry_count, retry, created_at, updated_at, error_details
+                FROM %%s
+                WHERE status IN (%s) AND updated_at < ?
+                  AND service = ?
+                ORDER BY updated_at ASC
+                %s
+                """;
+        return String.format(template, placeholders, limitClause());
+    }
+
+    /**
      * SELECT for events eligible for retry belonging to a specific service:
      * matching any of the given statuses with an updated-at cutoff, <b>or</b>
      * having the manual retry flag set ({@code retry = TRUE}) regardless of age,
@@ -185,6 +297,24 @@ public interface SqlDialect {
     }
 
     /**
+     * UPDATE recording a failed retry attempt: stores the error, advances the
+     * timestamp used for backoff, increments the retry counter unless the event
+     * is a manual retry, and clears the manual retry flag.
+     *
+     * @return UPDATE SQL with placeholders for error details, updated_at, event_id
+     * @since 1.4.0
+     */
+    default String recordRetryFailureStatement() {
+        return """
+                UPDATE %s
+                SET error_details = ?, updated_at = ?,
+                    retry_count = CASE WHEN %s THEN retry_count ELSE retry_count + 1 END,
+                    retry = %s
+                WHERE event_id = ?
+                """.formatted("%s", booleanPredicate("retry"), booleanLiteral(false));
+    }
+
+    /**
      * UPDATE to mark an event for manual retry.
      * <p>
      * Sets {@code retry = TRUE}, clears error details, and updates the timestamp.
@@ -210,6 +340,183 @@ public interface SqlDialect {
      * @return DELETE SQL with {@code ?} placeholders for statuses, cutoff, and limit
      */
     String deleteByStatusesStatement(int statusCount);
+
+    /**
+     * INSERT statement for a durable retry row.
+     *
+     * @return INSERT SQL with {@code ?} placeholders and one {@code %s} table placeholder
+     */
+    default String insertRetryStatement() {
+        return """
+                INSERT INTO %s (
+                    event_id, service, retry_kind, attempt, state, reason, next_attempt_at,
+                    last_error_type, last_error, policy_name, claimed_by, claimed_until,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """;
+    }
+
+    /**
+     * UPDATE statement for an existing durable retry row.
+     *
+     * @return UPDATE SQL with {@code ?} placeholders and one {@code %s} table placeholder
+     */
+    default String updateRetryStatement() {
+        return """
+                UPDATE %s
+                SET service = ?, attempt = ?, state = ?, reason = ?, next_attempt_at = ?,
+                    last_error_type = ?, last_error = ?, policy_name = ?,
+                    claimed_by = ?, claimed_until = ?, updated_at = ?
+                WHERE event_id = ? AND retry_kind = ?
+                """;
+    }
+
+    /**
+     * SELECT statement for due retry rows.
+     *
+     * @return SELECT SQL with placeholders for kind, service, now, now, and limit
+     */
+    default String selectDueRetriesStatement() {
+        String template = """
+                SELECT event_id, service, retry_kind, attempt, state, reason, next_attempt_at,
+                       last_error_type, last_error, policy_name, claimed_by, claimed_until,
+                       created_at, updated_at
+                FROM %%s
+                WHERE retry_kind = ? AND service = ?
+                  AND ((state = 'PENDING' AND next_attempt_at <= ?)
+                       OR (state = 'IN_PROGRESS' AND claimed_until <= ?))
+                ORDER BY next_attempt_at ASC
+                %s
+                """;
+        return String.format(template, limitClause());
+    }
+
+    /**
+     * Optimistic claim statement for a due retry row.
+     *
+     * @return UPDATE SQL with placeholders for owner, lease, now, event id, kind, now, now
+     */
+    default String claimRetryStatement() {
+        return """
+                UPDATE %s
+                SET state = 'IN_PROGRESS', claimed_by = ?, claimed_until = ?, updated_at = ?
+                WHERE event_id = ? AND retry_kind = ?
+                  AND ((state = 'PENDING' AND next_attempt_at <= ?)
+                       OR (state = 'IN_PROGRESS' AND claimed_until <= ?))
+                """;
+    }
+
+    /**
+     * Optimistic claim statement that advances a due retry row to the next attempt.
+     * <p>
+     * The {@code attempt = ?} guard makes the claim a compare-and-set: a row
+     * completed by a concurrent ack or already advanced by another instance is
+     * not claimed and is never re-inserted.
+     *
+     * @return UPDATE SQL with placeholders for next attempt, owner, lease, now,
+     *         event id, kind, expected attempt, now, and now
+     */
+    default String claimNextAttemptRetryStatement() {
+        return """
+                UPDATE %s
+                SET state = 'IN_PROGRESS', attempt = ?, claimed_by = ?, claimed_until = ?,
+                    updated_at = ?
+                WHERE event_id = ? AND retry_kind = ?
+                  AND attempt = ?
+                  AND ((state = 'PENDING' AND next_attempt_at <= ?)
+                       OR (state = 'IN_PROGRESS' AND claimed_until <= ?))
+                """;
+    }
+
+    /**
+     * UPDATE statement rescheduling a retry row.
+     *
+     * @return UPDATE SQL with placeholders for attempt, next attempt, errors, now, event id, kind
+     */
+    default String rescheduleRetryStatement() {
+        return """
+                UPDATE %s
+                SET state = 'PENDING', attempt = ?, next_attempt_at = ?,
+                    last_error_type = ?, last_error = ?,
+                    claimed_by = NULL, claimed_until = NULL, updated_at = ?
+                WHERE event_id = ? AND retry_kind = ?
+                """;
+    }
+
+    /**
+     * UPDATE-only reschedule statement that never inserts a missing row.
+     * <p>
+     * Terminal {@code DEAD} rows are left untouched, so a late scheduler cycle
+     * cannot revive a completed retry.
+     *
+     * @return UPDATE SQL with placeholders for service, attempt, reason,
+     *         next attempt, errors, policy name, now, event id, and kind
+     */
+    default String tryRescheduleRetryStatement() {
+        return """
+                UPDATE %s
+                SET service = ?, state = 'PENDING', attempt = ?, reason = ?, next_attempt_at = ?,
+                    last_error_type = ?, last_error = ?, policy_name = ?,
+                    claimed_by = NULL, claimed_until = NULL, updated_at = ?
+                WHERE event_id = ? AND retry_kind = ?
+                  AND state IN ('PENDING', 'IN_PROGRESS')
+                """;
+    }
+
+    /**
+     * DELETE statement completing a retry row.
+     *
+     * @return DELETE SQL with placeholders for event id and kind
+     */
+    default String completeRetryStatement() {
+        return "DELETE FROM %s WHERE event_id = ? AND retry_kind = ?";
+    }
+
+    /**
+     * UPDATE statement marking a retry row as dead.
+     *
+     * @return UPDATE SQL with placeholders for reason, errors, now, event id, kind
+     */
+    default String deadRetryStatement() {
+        return """
+                UPDATE %s
+                SET state = 'DEAD', reason = ?, last_error_type = ?, last_error = ?,
+                    claimed_by = NULL, claimed_until = NULL, updated_at = ?
+                WHERE event_id = ? AND retry_kind = ?
+                """;
+    }
+
+    /**
+     * SELECT statement for a retry row by event id and kind.
+     *
+     * @return SELECT SQL with placeholders for event id and kind
+     */
+    default String selectRetryByIdStatement() {
+        return """
+                SELECT event_id, service, retry_kind, attempt, state, reason, next_attempt_at,
+                       last_error_type, last_error, policy_name, claimed_by, claimed_until,
+                       created_at, updated_at
+                FROM %s
+                WHERE event_id = ? AND retry_kind = ?
+                """;
+    }
+
+    /**
+     * DELETE statement for retry rows by event ids.
+     *
+     * @param eventCount number of event ids in the IN clause
+     * @return DELETE SQL with {@code eventCount} placeholders and one {@code %s} table placeholder
+     */
+    default String deleteRetriesByEventIdsStatement(int eventCount) {
+        StringBuilder placeholders = new StringBuilder();
+        for (int i = 0; i < eventCount; i++) {
+            if (i > 0) {
+                placeholders.append(", ");
+            }
+            placeholders.append("?");
+        }
+        return "DELETE FROM %s WHERE event_id IN (" + placeholders + ")";
+    }
 
     /**
      * Returns the {@link SqlDialect} implementation for the given {@link DatabaseDialect}.

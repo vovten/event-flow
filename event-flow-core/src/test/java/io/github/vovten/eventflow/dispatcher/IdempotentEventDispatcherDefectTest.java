@@ -1,5 +1,6 @@
 package io.github.vovten.eventflow.dispatcher;
 
+import io.github.vovten.eventflow.transport.AsyncEventConsumer;
 import io.github.vovten.eventflow.EventHandler;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.event.TraceableEvent;
@@ -14,6 +15,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -182,6 +184,138 @@ class IdempotentEventDispatcherDefectTest {
                         "of the same event UUID=%s. Idempotent filter is not atomic.",
                         invocationCount.get(), fixedEventId)
                 .isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Should propagate the original failure to an in-flight duplicate")
+    void shouldPropagateFailureToInFlightDuplicate() {
+        CompletableFuture<HandlerResults> original = new CompletableFuture<>();
+        IdempotentEventDispatcher dispatcher = new IdempotentEventDispatcher(
+                new PendingDispatcher(original), Duration.ofMinutes(10), 100, false);
+        UUID eventId = UUID.randomUUID();
+
+        CompletableFuture<HandlerResults> first =
+                dispatcher.dispatch(new TestTraceableEvent(eventId));
+        CompletableFuture<HandlerResults> duplicate =
+                dispatcher.dispatch(new TestTraceableEvent(eventId));
+
+        assertThat(first.isDone()).isFalse();
+        assertThat(duplicate.isDone()).isFalse();
+
+        HandlerResults failure = HandlerResults.of(List.of(
+                HandlerResult.failure("handler", new RuntimeException("boom"))));
+        original.complete(failure);
+
+        assertThat(first.join()).isSameAs(failure);
+        assertThat(duplicate.join().isAllSuccess())
+                .as("a duplicate must not turn an in-flight failure into success")
+                .isFalse();
+    }
+
+    @Test
+    @DisplayName("Should invalidate cache when only some handlers fail")
+    void shouldInvalidateCacheOnPartialFailure() {
+        AtomicInteger invocations = new AtomicInteger();
+        List<HandlerResults> responses = List.of(
+                HandlerResults.of(List.of(
+                        HandlerResult.success("ok"),
+                        HandlerResult.failure("bad", new RuntimeException("boom")))),
+                HandlerResults.of(List.of(HandlerResult.success("ok")))
+        );
+        EventDispatcher countingDispatcher = new CountingDispatcher(invocations, responses);
+        IdempotentEventDispatcher idempotentDispatcher = new IdempotentEventDispatcher(
+                countingDispatcher, Duration.ofMinutes(10), 100, false);
+        UUID eventId = UUID.randomUUID();
+
+        HandlerResults first = idempotentDispatcher.dispatch(new TestTraceableEvent(eventId)).join();
+        HandlerResults second = idempotentDispatcher.dispatch(new TestTraceableEvent(eventId)).join();
+
+        assertThat(first.isPartialSuccess()).isTrue();
+        assertThat(second.isAllSuccess()).isTrue();
+        assertThat(invocations).hasValue(2);
+    }
+
+    @Test
+    @DisplayName("Should keep cache when all handlers succeed")
+    void shouldKeepCacheOnFullSuccess() {
+        AtomicInteger invocations = new AtomicInteger();
+        List<HandlerResults> responses = List.of(
+                HandlerResults.of(List.of(HandlerResult.success("ok"))),
+                HandlerResults.of(List.of(HandlerResult.success("ok")))
+        );
+        EventDispatcher countingDispatcher = new CountingDispatcher(invocations, responses);
+        IdempotentEventDispatcher idempotentDispatcher = new IdempotentEventDispatcher(
+                countingDispatcher, Duration.ofMinutes(10), 100, false);
+        UUID eventId = UUID.randomUUID();
+
+        idempotentDispatcher.dispatch(new TestTraceableEvent(eventId)).join();
+        HandlerResults second = idempotentDispatcher.dispatch(new TestTraceableEvent(eventId)).join();
+
+        assertThat(second.isDuplicate()).isTrue();
+        assertThat(invocations).hasValue(1);
+    }
+
+    private static final class CountingDispatcher implements EventDispatcher {
+        private final AtomicInteger invocations;
+        private final List<HandlerResults> responses;
+
+        private CountingDispatcher(AtomicInteger invocations, List<HandlerResults> responses) {
+            this.invocations = invocations;
+            this.responses = responses;
+        }
+
+        @Override
+        public CompletableFuture<HandlerResults> dispatch(Event event) {
+            return CompletableFuture.completedFuture(responses.get(invocations.getAndIncrement()));
+        }
+
+        @Override
+        public void register(Object listener) {
+        }
+
+        @Override
+        public boolean isRegistered(Object listener) {
+            return false;
+        }
+
+        @Override
+        public void start(AsyncEventConsumer dispatchConsumer) {
+        }
+
+        @Override
+        public void stop() {
+        }
+    }
+
+    private static final class PendingDispatcher implements EventDispatcher {
+
+        private final CompletableFuture<HandlerResults> result;
+
+        private PendingDispatcher(CompletableFuture<HandlerResults> result) {
+            this.result = result;
+        }
+
+        @Override
+        public CompletableFuture<HandlerResults> dispatch(Event event) {
+            return result;
+        }
+
+        @Override
+        public void register(Object listener) {
+        }
+
+        @Override
+        public boolean isRegistered(Object listener) {
+            return false;
+        }
+
+        @Override
+        public void start(AsyncEventConsumer dispatchConsumer) {
+        }
+
+        @Override
+        public void stop() {
+        }
     }
 
     /**

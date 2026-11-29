@@ -7,10 +7,14 @@ import io.github.vovten.eventflow.channel.InternalEventChannel;
 import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.lifecycle.retry.InMemoryEventRetryStore;
+import io.github.vovten.eventflow.lifecycle.retry.RetryReason;
+import io.github.vovten.eventflow.lifecycle.retry.RetryTask;
 import io.github.vovten.eventflow.lifecycle.store.EventStatus;
 import io.github.vovten.eventflow.lifecycle.store.InMemoryEventStore;
 import io.github.vovten.eventflow.lifecycle.store.StoredEvent;
 import io.github.vovten.eventflow.publisher.EventPublisher;
+import io.github.vovten.eventflow.retry.RetryKind;
 import io.github.vovten.eventflow.transport.SendResult;
 import io.github.vovten.eventflow.transport.SendResults;
 import io.github.vovten.eventflow.util.EventUtils;
@@ -26,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -69,6 +74,18 @@ class EventRetrySchedulerTest {
         );
     }
 
+    private EventRetryScheduler scheduler(EventPublisher publisher, int maxRetries) {
+        return new EventRetryScheduler(
+                eventStore, publisher, Duration.ofMinutes(1),
+                Duration.ZERO, maxRetries, 1000, SERVICE);
+    }
+
+    private static EventPublisher failingPublisher() {
+        return event -> {
+            throw new IllegalStateException("boom");
+        };
+    }
+
     /**
      * Creates a StoredEvent with FAILED status.
      * The eventId from the serialized payload matches the stored event ID
@@ -98,6 +115,14 @@ class EventRetrySchedulerTest {
 
     private UUID createPublishedEvent(int retryCount, Instant updatedAt) {
         return createEvent(EventStatus.PUBLISHED, retryCount, updatedAt, null);
+    }
+
+    private UUID createAcceptedEvent(int retryCount) {
+        return createAcceptedEvent(retryCount, Instant.now().minusSeconds(10));
+    }
+
+    private UUID createAcceptedEvent(int retryCount, Instant updatedAt) {
+        return createEvent(EventStatus.ACCEPTED, retryCount, updatedAt, null);
     }
 
     private UUID createEvent(EventStatus status, int retryCount, Instant updatedAt, String errorDetails) {
@@ -169,6 +194,45 @@ class EventRetrySchedulerTest {
         }
 
         @Test
+        @DisplayName("P0-5: skips an event already owned by the durable retry store")
+        void skipsEventsOwnedByNewRetryStore() {
+            UUID eventId = createFailedEvent(0);
+            InMemoryEventRetryStore retryStore = new InMemoryEventRetryStore();
+            retryStore.schedule(RetryTask.pending(
+                    eventId, SERVICE, RetryKind.DELIVERY, 1,
+                    RetryReason.PUBLISH_FAILED, Instant.now().plusSeconds(5), null));
+            AtomicInteger publishCalls = new AtomicInteger();
+            EventPublisher publisher = event -> {
+                publishCalls.incrementAndGet();
+                return CompletableFuture.completedFuture(
+                        SendResults.of(List.of(SendResult.success("dest"))));
+            };
+            EventRetryScheduler scheduler = new EventRetryScheduler(
+                    eventStore, publisher, Duration.ofMinutes(1),
+                    Duration.ZERO, 3, 1000, SERVICE, retryStore);
+
+            scheduler.retryCycle();
+
+            assertThat(publishCalls).hasValue(0);
+            assertThat(eventStore.findById(eventId).orElseThrow().status()).isEqualTo(EventStatus.FAILED);
+            assertThat(retryStore.find(eventId, RetryKind.DELIVERY)).isPresent();
+        }
+
+        @Test
+        @DisplayName("P0-5: retries an event when the durable retry store has no row for it")
+        void retriesEventWhenNewRetryStoreHasNoRow() {
+            UUID eventId = createFailedEvent(0);
+            InMemoryEventRetryStore retryStore = new InMemoryEventRetryStore();
+            EventRetryScheduler scheduler = new EventRetryScheduler(
+                    eventStore, lifecyclePublisher, Duration.ofMinutes(1),
+                    Duration.ZERO, 3, 1000, SERVICE, retryStore);
+
+            scheduler.retryCycle();
+
+            assertThat(eventStore.findById(eventId).orElseThrow().status()).isEqualTo(EventStatus.PUBLISHED);
+        }
+
+        @Test
         @DisplayName("skips events that have exceeded max retries")
         void skipsEventsExceedingMaxRetries() {
             // Create event with retryCount = maxRetries → should NOT be retried
@@ -179,6 +243,18 @@ class EventRetrySchedulerTest {
             StoredEvent stored = eventStore.findById(eventId).orElseThrow();
             assertThat(stored.status()).isEqualTo(EventStatus.FAILED);
             assertThat(stored.retryCount()).isEqualTo(3);
+        }
+
+        @Test
+        @DisplayName("caps the backoff shift instead of retrying immediately on a large retry count")
+        void capsBackoffShift() {
+            UUID eventId = createFailedEvent(63, Instant.now().minusSeconds(10));
+
+            scheduler(Duration.ofSeconds(1), 100).retryCycle();
+
+            StoredEvent stored = eventStore.findById(eventId).orElseThrow();
+            assertThat(stored.status()).isEqualTo(EventStatus.FAILED);
+            assertThat(stored.retryCount()).isEqualTo(63);
         }
 
         @Test
@@ -207,7 +283,7 @@ class EventRetrySchedulerTest {
         }
 
         @Test
-        @DisplayName("handles invalid JSON payload without crashing the cycle")
+        @DisplayName("DEFECT-1.2: moves an undecodable payload to DEAD and never retries it again")
         void invalidJsonPayload() {
             UUID eventId = UUID.randomUUID();
             StoredEvent invalid = new StoredEvent(
@@ -217,8 +293,63 @@ class EventRetrySchedulerTest {
             );
             eventStore.save(invalid);
 
-            // Should not throw
             scheduler(3).retryCycle();
+
+            StoredEvent after = eventStore.findById(eventId).orElseThrow();
+            assertThat(after.status()).isEqualTo(EventStatus.DEAD);
+            assertThat(after.errorDetails()).contains("cannot be deserialized");
+
+            // A terminal event must not be selected by the next cycle.
+            scheduler(3).retryCycle();
+            assertThat(eventStore.findById(eventId).orElseThrow().status()).isEqualTo(EventStatus.DEAD);
+        }
+
+        @Test
+        @DisplayName("DEFECT-1.2: counts a failed retry attempt and preserves the status")
+        void countsFailedRetryAttempt() {
+            UUID eventId = createFailedEvent(0);
+            StoredEvent before = eventStore.findById(eventId).orElseThrow();
+
+            scheduler(failingPublisher(), 3).retryCycle();
+
+            StoredEvent after = eventStore.findById(eventId).orElseThrow();
+            assertThat(after.retryCount()).isEqualTo(1);
+            assertThat(after.status()).isEqualTo(EventStatus.FAILED);
+            assertThat(after.updatedAt()).isAfter(before.updatedAt());
+            assertThat(after.errorDetails()).contains("boom");
+        }
+
+        @Test
+        @DisplayName("DEFECT-1.2: clears the manual retry flag on failure without consuming the budget")
+        void manualRetryFailureClearsFlag() {
+            UUID eventId = createRetryFlaggedEvent(EventStatus.HANDLED, 0, Instant.now().minusSeconds(10));
+
+            scheduler(failingPublisher(), 3).retryCycle();
+
+            StoredEvent after = eventStore.findById(eventId).orElseThrow();
+            assertThat(after.retry()).isFalse();
+            assertThat(after.retryCount()).isZero();
+            assertThat(after.status()).isEqualTo(EventStatus.HANDLED);
+            assertThat(after.errorDetails()).contains("boom");
+        }
+
+        @Test
+        @DisplayName("DEFECT-1.2: stops retrying after the retry budget is exhausted")
+        void stopsAfterBudgetExhausted() {
+            UUID eventId = createFailedEvent(2);
+            AtomicInteger attempts = new AtomicInteger();
+            EventPublisher failing = event -> {
+                attempts.incrementAndGet();
+                throw new IllegalStateException("boom");
+            };
+            EventRetryScheduler scheduler = new EventRetryScheduler(eventStore, failing,
+                    Duration.ofMinutes(1), Duration.ZERO, 3, 1000, SERVICE);
+
+            scheduler.retryCycle();
+            scheduler.retryCycle();
+
+            assertThat(attempts).hasValue(1);
+            assertThat(eventStore.findById(eventId).orElseThrow().retryCount()).isEqualTo(3);
         }
 
         @Test
@@ -511,6 +642,65 @@ class EventRetrySchedulerTest {
             assertThat(eventStore.findById(failedId)).hasValueSatisfying(e ->
                     assertThat(e.retryCount()).isEqualTo(1));
             assertThat(eventStore.findById(stuckId)).hasValueSatisfying(e ->
+                    assertThat(e.retryCount()).isEqualTo(1));
+        }
+
+        @Test
+        @DisplayName("retries ACCEPTED events within retry limit")
+        void retriesAcceptedEvents() {
+            UUID eventId = createAcceptedEvent(0);
+
+            scheduler(3).retryCycle();
+
+            StoredEvent stored = eventStore.findById(eventId).orElseThrow();
+            assertThat(stored.status()).isEqualTo(EventStatus.PUBLISHED);
+            assertThat(stored.retryCount()).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("skips ACCEPTED events that have exceeded max retries")
+        void skipsAcceptedEventsExceedingMaxRetries() {
+            UUID eventId = createAcceptedEvent(3, Instant.now().minusSeconds(10));
+
+            scheduler(3).retryCycle();
+
+            StoredEvent stored = eventStore.findById(eventId).orElseThrow();
+            assertThat(stored.status()).isEqualTo(EventStatus.ACCEPTED);
+            assertThat(stored.retryCount()).isEqualTo(3);
+        }
+
+        @Test
+        @DisplayName("skips recent ACCEPTED events below minimum age threshold")
+        void skipsRecentAcceptedEvents() {
+            UUID eventId = createAcceptedEvent(0, Instant.now());
+
+            scheduler(Duration.ofSeconds(10), 3).retryCycle();
+
+            StoredEvent stored = eventStore.findById(eventId).orElseThrow();
+            assertThat(stored.status()).isEqualTo(EventStatus.ACCEPTED);
+            assertThat(stored.retryCount()).isZero();
+        }
+
+        @Test
+        @DisplayName("retries mix of FAILED, PUBLISHED and ACCEPTED events in one cycle")
+        void retriesMixOfFailedPublishedAndAccepted() {
+            UUID failedId = createFailedEvent(0);
+            UUID publishedId = createPublishedEvent(0);
+            UUID acceptedId = createAcceptedEvent(0);
+
+            scheduler(3).retryCycle();
+
+            assertThat(eventStore.findById(failedId)).hasValueSatisfying(e ->
+                    assertThat(e.status()).isEqualTo(EventStatus.PUBLISHED));
+            assertThat(eventStore.findById(publishedId)).hasValueSatisfying(e ->
+                    assertThat(e.status()).isEqualTo(EventStatus.PUBLISHED));
+            assertThat(eventStore.findById(acceptedId)).hasValueSatisfying(e ->
+                    assertThat(e.status()).isEqualTo(EventStatus.PUBLISHED));
+            assertThat(eventStore.findById(failedId)).hasValueSatisfying(e ->
+                    assertThat(e.retryCount()).isEqualTo(1));
+            assertThat(eventStore.findById(publishedId)).hasValueSatisfying(e ->
+                    assertThat(e.retryCount()).isEqualTo(1));
+            assertThat(eventStore.findById(acceptedId)).hasValueSatisfying(e ->
                     assertThat(e.retryCount()).isEqualTo(1));
         }
 

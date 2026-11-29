@@ -8,6 +8,10 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Decorator for {@link EventPublisher} that adds transactional event publishing support.
@@ -26,9 +30,18 @@ import java.util.concurrent.CompletableFuture;
  * <b>How it works:</b>
  * <ol>
  *   <li>Checks if Spring transaction is active via {@code TransactionSynchronizationManager}</li>
- *   <li>If active, registers {@code TransactionSynchronization} to publish after commit</li>
+ *   <li>If active and synchronization is available, registers
+ *       {@code TransactionSynchronization} to publish after commit; if the
+ *       transaction cannot be observed (no synchronization), returns a failed
+ *       future instead of publishing too early</li>
+ *   <li>After commit, the publication runs on a separate thread so that a JDBC
+ *       event-store write does not reuse the completed transaction's bound connection;
+ *       the saved row becomes visible before the event is delivered</li>
  *   <li>If not active, publishes immediately</li>
  * </ol>
+ * <p>
+ * Publication failures — synchronous, asynchronous and transaction rollback —
+ * are reported as {@link EventPublisherException} through the returned future.
  * <p>
  * <b>Important: Thread safety and transaction boundaries</b>
  * <p>
@@ -69,6 +82,25 @@ public class TransactionalEventPublisher implements EventPublisher {
 
     private static final Logger log = LoggerFactory.getLogger(TransactionalEventPublisher.class);
 
+    private static final AtomicInteger DEFERRED_THREADS = new AtomicInteger();
+
+    /**
+     * Executor for work that must run outside the committing thread.
+     * <p>
+     * Spring keeps transaction resources bound to the committing thread until
+     * {@code afterCompletion}. Publishing on that thread would make a JDBC
+     * event-store write reuse the already-completed transaction connection,
+     * so the saved row would not be visible to a consumer that acknowledges the
+     * event immediately. A separate thread has no transaction context and
+     * therefore uses an independent, auto-committed connection.
+     */
+    private static final Executor DEFERRED_EXECUTOR = Executors.newCachedThreadPool(task -> {
+        Thread thread = new Thread(task,
+                "event-flow-transactional-publisher-" + DEFERRED_THREADS.incrementAndGet());
+        thread.setDaemon(true);
+        return thread;
+    });
+
     private final EventPublisher origin;
 
     /**
@@ -83,20 +115,79 @@ public class TransactionalEventPublisher implements EventPublisher {
     @Override
     public CompletableFuture<SendResults> publish(Event event) {
         if (isTransactionActive()) {
-            CompletableFuture<SendResults> resultFuture = new CompletableFuture<>();
-            registerTransactionSynchronization(resultFuture, () ->
-                    origin.publish(event)
-                            .thenAccept(resultFuture::complete)
-                            .exceptionally(ex -> {
-                                resultFuture.completeExceptionally(ex);
-                                return null;
-                            })
-            );
-            log.debug("Transaction active, deferred publishing for event {}", event.type().getSimpleName());
-            return resultFuture;
-        } else {
-            return origin.publish(event);
+            return publishAfterCommit(event);
         }
+        return publishImmediately(event);
+    }
+
+    /**
+     * Defers the event until the active transaction commits.
+     * <p>
+     * An active transaction does not always provide synchronization: a
+     * transaction managed outside a {@code PlatformTransactionManager} (for
+     * example, a manually begun JDBC transaction) has no commit callback to
+     * publish from. Publishing immediately could announce changes that never
+     * commit, so the "always a future" contract is kept by returning a failed
+     * future instead of throwing synchronously or publishing too early.
+     *
+     * @param event the event to publish
+     * @return a future completed after commit, or failed when the transaction
+     *         cannot be observed
+     */
+    private CompletableFuture<SendResults> publishAfterCommit(Event event) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            String message = "Transaction is active but synchronization is not available; "
+                    + "cannot defer event publication until commit";
+            log.error("{} for event {}", message, event.type().getSimpleName());
+            return CompletableFuture.failedFuture(new EventPublisherException(message));
+        }
+        CompletableFuture<SendResults> resultFuture = new CompletableFuture<>();
+        try {
+            registerTransactionSynchronization(resultFuture,
+                    () -> publishDeferred(resultFuture, event));
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(new EventPublisherException(
+                    "Failed to register transaction synchronization for event publication", e));
+        }
+        log.debug("Transaction active, deferred publishing for event {}", event.type().getSimpleName());
+        return resultFuture;
+    }
+
+    /**
+     * Publishes without a transaction, keeping the "always a future" contract.
+     *
+     * @param event the event to publish
+     * @return the origin future, or a failed future when the origin throws
+     */
+    private CompletableFuture<SendResults> publishImmediately(Event event) {
+        try {
+            return origin.publish(event);
+        } catch (RuntimeException e) {
+            // Keep the "always a CompletableFuture" contract even when the
+            // delegate throws before it can return a future.
+            return CompletableFuture.failedFuture(
+                    new EventPublisherException("Event publication failed synchronously", e));
+        }
+    }
+
+    private void publishDeferred(CompletableFuture<SendResults> resultFuture, Event event) {
+        origin.publish(event).whenComplete((results, error) -> {
+            if (error != null) {
+                resultFuture.completeExceptionally(
+                        asPublisherException("Deferred event publication failed", error));
+                return;
+            }
+            resultFuture.complete(results);
+        });
+    }
+
+    private static EventPublisherException asPublisherException(String message, Throwable error) {
+        Throwable cause = error instanceof CompletionException && error.getCause() != null
+                ? error.getCause()
+                : error;
+        return cause instanceof EventPublisherException publisherException
+                ? publisherException
+                : new EventPublisherException(message, cause);
     }
 
     /**
@@ -120,19 +211,47 @@ public class TransactionalEventPublisher implements EventPublisher {
      */
     private void registerTransactionSynchronization(CompletableFuture<SendResults> resultFuture,
                                                     Runnable publishAction) {
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                publishAction.run();
-            }
+        TransactionSynchronizationManager.registerSynchronization(
+                new DeferredPublicationSynchronization(resultFuture, publishAction));
+    }
 
-            @Override
-            public void afterCompletion(int status) {
-                if (status != TransactionSynchronization.STATUS_COMMITTED) {
-                    resultFuture.completeExceptionally(new IllegalStateException(
-                            "Transaction was not committed (status: " + status + "), event publication aborted"));
+    /**
+     * Completes the deferred publication future on transaction commit/rollback.
+     * <p>
+     * Spring swallows exceptions thrown from {@code afterCommit} (it only logs
+     * them), so any synchronous publication failure must be translated into an
+     * exceptional completion; otherwise the caller would block forever.
+     */
+    private static final class DeferredPublicationSynchronization implements TransactionSynchronization {
+
+        private final CompletableFuture<SendResults> resultFuture;
+        private final Runnable publishAction;
+
+        private DeferredPublicationSynchronization(CompletableFuture<SendResults> resultFuture,
+                                                   Runnable publishAction) {
+            this.resultFuture = resultFuture;
+            this.publishAction = publishAction;
+        }
+
+        @Override
+        public void afterCommit() {
+            DEFERRED_EXECUTOR.execute(() -> {
+                try {
+                    publishAction.run();
+                } catch (Exception e) {
+                    log.error("Deferred event publication failed after transaction commit", e);
+                    resultFuture.completeExceptionally(
+                            new EventPublisherException("Deferred event publication failed", e));
                 }
+            });
+        }
+
+        @Override
+        public void afterCompletion(int status) {
+            if (status != TransactionSynchronization.STATUS_COMMITTED) {
+                resultFuture.completeExceptionally(new EventPublisherException(
+                        "Transaction was not committed (status: " + status + "), event publication aborted"));
             }
-        });
+        }
     }
 }

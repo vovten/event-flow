@@ -3,10 +3,12 @@ package io.github.vovten.eventflow.lifecycle;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
+import io.github.vovten.eventflow.lifecycle.retry.EventRetryStore;
 import io.github.vovten.eventflow.lifecycle.store.EventStatus;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import io.github.vovten.eventflow.lifecycle.store.StoredEvent;
 import io.github.vovten.eventflow.publisher.EventPublisher;
+import io.github.vovten.eventflow.retry.RetryKind;
 import io.github.vovten.eventflow.util.EventUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,7 +26,8 @@ import java.util.concurrent.TimeUnit;
  * Scheduled retry mechanism for failed, stuck, and orphaned events in the {@link EventStore}.
  * <p>
  * Periodically scans for events with status {@link EventStatus#FAILED},
- * {@link EventStatus#PUBLISHED}, or {@link EventStatus#NEW}
+ * {@link EventStatus#PUBLISHED}, {@link EventStatus#ACCEPTED}, or
+ * {@link EventStatus#NEW}
  * that are older than a configured minimum age
  * and have not exceeded the maximum retry count. Eligible events are:
  * <ol>
@@ -36,22 +39,44 @@ import java.util.concurrent.TimeUnit;
  * <p>
  * {@link EventStatus#PUBLISHED} events are retried to handle cases where
  * the acknowledgment event (ack) was lost and the event is stuck in the
- * published state. {@link EventStatus#NEW} events are retried to handle
- * cases where the application crashed before the initial publish completed.
- * The same backoff and retry limit apply for all statuses.
+ * published state. {@link EventStatus#ACCEPTED} events are retried to handle
+ * cases where the consumer accepted the event but the final ack was lost or
+ * the consumer crashed before processing completed. {@link EventStatus#NEW}
+ * events are retried to handle cases where the application crashed before the
+ * initial publish completed. The same backoff and retry limit apply for all
+ * statuses.
  * <p>
  * The delay between retry attempts increases exponentially:
  * {@code minAge × 2^retryCount}. The first retry waits {@code minAge},
  * the second waits {@code 2 × minAge}, the third {@code 4 × minAge}, and so on.
  * <p>
  * Implements {@link AutoCloseable} for resource management.
+ * <p>
+ * This class is not connected to the runtime auto-configuration. Durable retries
+ * are handled by {@link DeliveryRetryScheduler} and
+ * {@link ProcessingRetryScheduler}; the unreadable-payload semantics introduced
+ * here live in those active schedulers.
+ * <p>
+ * When constructed with an {@link EventRetryStore}, events already owned by the
+ * durable retry store are skipped, so the legacy loop and the two-domain
+ * mechanism cannot both retry the same event.
  *
  * @author Vladimir Aleshkov
  * @since 1.2.0
+ * @deprecated use {@link DeliveryRetryScheduler} or {@link ProcessingRetryScheduler};
+ *             this class is kept for source compatibility only
  */
+@Deprecated
 public final class EventRetryScheduler implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(EventRetryScheduler.class);
+
+    /**
+     * Caps the exponential shift. A retry count of 64 or more would wrap
+     * {@code 1L << retryCount} around the long width and produce a negative
+     * or zero backoff, so the legacy scheduler could retry immediately.
+     */
+    private static final int MAX_BACKOFF_SHIFT = 20;
 
     private final EventStore eventStore;
     private final EventPublisher publisher;
@@ -60,6 +85,7 @@ public final class EventRetryScheduler implements AutoCloseable {
     private final int maxRetries;
     private final int batchSize;
     private final String service;
+    private final EventRetryStore retryStore;
     private final ScheduledExecutorService scheduler;
 
     /**
@@ -88,6 +114,38 @@ public final class EventRetryScheduler implements AutoCloseable {
                                 int maxRetries,
                                 int batchSize,
                                 String service) {
+        this(eventStore, publisher, interval, minAge, maxRetries, batchSize, service, null);
+    }
+
+    /**
+     * Creates a new EventRetryScheduler that skips events owned by the durable
+     * retry store.
+     * <p>
+     * Pass the active {@link EventRetryStore} when the two-domain retry
+     * mechanism is enabled: an event with a pending {@code DELIVERY} or
+     * {@code PROCESSING} row is left to the new schedulers, preventing a double
+     * retry for the same event id.
+     *
+     * @param eventStore the event store to scan for failed events
+     * @param publisher  the publisher for re-publishing failed events
+     * @param interval   delay between retry cycles
+     * @param minAge     base backoff interval for retries (delay = minAge × 2^retryCount)
+     * @param maxRetries maximum number of retry attempts before giving up
+     * @param batchSize  maximum number of events to fetch per retry cycle
+     * @param service    the local service name to filter retry candidates by
+     *                   (must not be null or blank)
+     * @param retryStore the durable retry store whose events must be skipped,
+     *                   or {@code null} to keep the legacy behaviour
+     * @throws IllegalArgumentException if service is null or blank
+     */
+    public EventRetryScheduler(EventStore eventStore,
+                                EventPublisher publisher,
+                                Duration interval,
+                                Duration minAge,
+                                int maxRetries,
+                                int batchSize,
+                                String service,
+                                EventRetryStore retryStore) {
         this.eventStore = Objects.requireNonNull(eventStore, "eventStore must not be null");
         this.publisher = Objects.requireNonNull(publisher, "publisher must not be null");
         this.interval = Objects.requireNonNull(interval, "interval must not be null");
@@ -98,6 +156,7 @@ public final class EventRetryScheduler implements AutoCloseable {
             throw new IllegalArgumentException("service must not be null or blank");
         }
         this.service = service;
+        this.retryStore = retryStore;
         this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "event-retry-scheduler");
             t.setDaemon(true);
@@ -116,7 +175,7 @@ public final class EventRetryScheduler implements AutoCloseable {
                 interval.toMillis(),
                 TimeUnit.MILLISECONDS
         );
-        log.info("Event retry scheduler started: interval={}, minAge={}, maxRetries={}, batchSize={} (FAILED, PUBLISHED, NEW)",
+        log.info("Event retry scheduler started: interval={}, minAge={}, maxRetries={}, batchSize={} (FAILED, PUBLISHED, ACCEPTED, NEW)",
                 interval, minAge, maxRetries, batchSize);
     }
 
@@ -138,7 +197,7 @@ public final class EventRetryScheduler implements AutoCloseable {
 
     /**
      * Performs a single retry cycle: scans for events eligible for retry
-     * (FAILED, PUBLISHED, NEW, or manually marked with {@code retry = true})
+     * (FAILED, PUBLISHED, ACCEPTED, NEW, or manually marked with {@code retry = true})
      * and retries them.
      * <p>
      * Events manually marked for retry ({@code retry = true}) are retried
@@ -153,7 +212,8 @@ public final class EventRetryScheduler implements AutoCloseable {
     void retryCycle() {
         try {
             Instant deadline = Instant.now().minus(minAge);
-            List<EventStatus> statuses = List.of(EventStatus.FAILED, EventStatus.PUBLISHED, EventStatus.NEW);
+            List<EventStatus> statuses = List.of(
+                    EventStatus.FAILED, EventStatus.PUBLISHED, EventStatus.ACCEPTED, EventStatus.NEW);
             List<StoredEvent> events = eventStore.findRetryableEvents(statuses, deadline, batchSize, service);
             if (events.isEmpty()) {
                 log.trace("No events to retry");
@@ -164,6 +224,10 @@ public final class EventRetryScheduler implements AutoCloseable {
                         events.size(), events.stream().filter(StoredEvent::retry).count());
             }
             for (StoredEvent event : events) {
+                if (isOwnedByNewRetryStore(event)) {
+                    log.debug("Skipping event {}: a durable retry row already owns it", event.eventId());
+                    continue;
+                }
                 if (event.retry()) {
                     log.info("Manual retry for event id={}", event.eventId());
                     retryEvent(event);
@@ -174,6 +238,12 @@ public final class EventRetryScheduler implements AutoCloseable {
         } catch (Exception e) {
             log.error("Error during retry cycle", e);
         }
+    }
+
+    private boolean isOwnedByNewRetryStore(StoredEvent event) {
+        return retryStore != null
+                && (retryStore.find(event.eventId(), RetryKind.DELIVERY).isPresent()
+                || retryStore.find(event.eventId(), RetryKind.PROCESSING).isPresent());
     }
 
     private void retryIfEligible(StoredEvent event) {
@@ -199,18 +269,78 @@ public final class EventRetryScheduler implements AutoCloseable {
      * @return the instant when this event becomes eligible for retry
      */
     private Instant computeRetryAt(StoredEvent event) {
-        Duration backoff = minAge.multipliedBy(1L << event.retryCount());
+        int shift = Math.min(Math.max(0, event.retryCount()), MAX_BACKOFF_SHIFT);
+        Duration backoff = minAge.multipliedBy(1L << shift);
         return event.updatedAt().plus(backoff);
     }
 
+    /**
+     * Re-publishes one stored event and waits for the delivery result.
+     * <p>
+     * The publish is awaited with {@link java.util.concurrent.CompletableFuture#join()},
+     * so a retry cycle can block for the transport delivery timeout (for Kafka,
+     * {@code delivery.timeout.ms}) per event. Keep {@code batchSize} small enough
+     * for the configured cycle interval, or raise the transport timeout
+     * deliberately; the wait is what makes the next cycle observe the applied
+     * state.
+     *
+     * @param stored the stored event to re-publish
+     */
     private void retryEvent(StoredEvent stored) {
+        Event event;
         try {
-            Event event = EventUtils.fromJson(stored.payload(), Event.class);
+            event = EventUtils.fromJson(stored.payload(), Event.class);
             event = restoreChannels(event, stored.channels());
-            publisher.publish(event);
+        } catch (RuntimeException | LinkageError e) {
+            if (isTransientPayloadFailure(stored, e)) {
+                log.warn("Transient payload failure for event id={}; the attempt is counted",
+                        stored.eventId(), e);
+                recordRetryFailure(stored, e);
+                return;
+            }
+            // The payload can never be deserialized: counting the attempt would
+            // only keep an undecodable event in the retry loop. Move it to the
+            // terminal DEAD state (manual markForRetry can resurrect it).
+            log.error("Failed to deserialize retry payload for event id={}; moving it to DEAD",
+                    stored.eventId(), e);
+            markAsDead(stored, e);
+            return;
+        }
+        try {
+            // Wait for the publish result (and the lifecycle status update that
+            // follows it) so the next retry cycle sees the applied state and a
+            // failed delivery is accounted for in this attempt.
+            publisher.publish(event).join();
             log.info("Retried event id={} (attempt {}/{})", stored.eventId(), stored.retryCount() + 1, maxRetries);
         } catch (Exception e) {
-            log.error("Failed to retry event id={}: {}", stored.eventId(), e.getMessage());
+            // Count the attempt so the exponential backoff grows and the retry
+            // budget is eventually exhausted instead of looping forever.
+            log.error("Failed to retry event id={}; the attempt is counted", stored.eventId(), e);
+            recordRetryFailure(stored, e);
+        }
+    }
+
+    private boolean isTransientPayloadFailure(StoredEvent stored, Throwable error) {
+        int nextAttempt = stored.retryCount() + 1;
+        return PayloadFailure.isTransient(error)
+                && nextAttempt < PayloadFailure.DEFAULT_RETRY_THRESHOLD
+                && nextAttempt < maxRetries;
+    }
+
+    private void markAsDead(StoredEvent stored, Throwable failure) {
+        try {
+            eventStore.updateStatus(stored.eventId(), EventStatus.DEAD,
+                    "Retry payload cannot be deserialized: " + PayloadFailure.describe(failure));
+        } catch (Exception e) {
+            log.warn("Failed to move event id={} to DEAD", stored.eventId(), e);
+        }
+    }
+
+    private void recordRetryFailure(StoredEvent stored, Throwable failure) {
+        try {
+            eventStore.recordRetryFailure(stored.eventId(), PayloadFailure.describe(failure));
+        } catch (Exception e) {
+            log.warn("Failed to record the retry failure for event id={}", stored.eventId(), e);
         }
     }
 

@@ -79,6 +79,36 @@ class SqlDialectTest {
     }
 
     @Test
+    @DisplayName("DEFECT-2.4: Should provide DATETIME(6) for MySQL (microseconds, no 2038 limit)")
+    void mysqlTimestampType() {
+        SqlDialect dialect = SqlDialect.forDialect(DatabaseDialect.MYSQL);
+        assertThat(dialect.timestampType()).isEqualTo("DATETIME(6)");
+    }
+
+    @Test
+    @DisplayName("DEFECT-2.8: SQL Server uses NVARCHAR for short text columns")
+    void shortTextType() {
+        assertThat(SqlDialect.forDialect(DatabaseDialect.SQLSERVER).shortTextType(512))
+                .isEqualTo("NVARCHAR(512)");
+        assertThat(SqlDialect.forDialect(DatabaseDialect.SQLSERVER).shortTextType(255))
+                .isEqualTo("NVARCHAR(255)");
+        assertThat(SqlDialect.forDialect(DatabaseDialect.POSTGRESQL).shortTextType(512))
+                .isEqualTo("VARCHAR(512)");
+        assertThat(SqlDialect.forDialect(DatabaseDialect.MYSQL).shortTextType(64))
+                .isEqualTo("VARCHAR(64)");
+    }
+
+    @Test
+    @DisplayName("DEFECT-2.7: MySQL does not support COMMENT ON, other dialects do")
+    void commentOnSupport() {
+        assertThat(SqlDialect.forDialect(DatabaseDialect.MYSQL).supportsCommentOn()).isFalse();
+        assertThat(SqlDialect.forDialect(DatabaseDialect.POSTGRESQL).supportsCommentOn()).isTrue();
+        assertThat(SqlDialect.forDialect(DatabaseDialect.H2).supportsCommentOn()).isTrue();
+        assertThat(SqlDialect.forDialect(DatabaseDialect.ORACLE).supportsCommentOn()).isTrue();
+        assertThat(SqlDialect.forDialect(DatabaseDialect.SQLSERVER).supportsCommentOn()).isFalse();
+    }
+
+    @Test
     @DisplayName("Should provide DATETIME2 for SQL Server")
     void sqlServerTimestampType() {
         SqlDialect dialect = SqlDialect.forDialect(DatabaseDialect.SQLSERVER);
@@ -164,6 +194,17 @@ class SqlDialectTest {
         SqlDialect dialect = SqlDialect.forDialect(DatabaseDialect.POSTGRESQL);
         String sql = dialect.selectByStatusesStatement(1);
         assertThat(sql).contains("IN (?)");
+    }
+
+    @Test
+    @DisplayName("Should filter SELECT BY STATUSES by service before the limit")
+    void selectByStatusesAndServiceStatement() {
+        SqlDialect dialect = SqlDialect.forDialect(DatabaseDialect.POSTGRESQL);
+        String sql = dialect.selectByStatusesAndServiceStatement(2);
+        assertThat(sql).contains("IN (?, ?)");
+        assertThat(sql).contains("updated_at < ?");
+        assertThat(sql).contains("service = ?");
+        assertThat(sql).contains("LIMIT ?");
     }
 
     @Test
@@ -318,5 +359,41 @@ class SqlDialectTest {
         assertThat(dialect.updateStatusOnlyStatement().formatted("events")).contains("retry = FALSE");
         assertThat(dialect.markForRetryStatement().formatted("events")).contains("retry = TRUE");
         assertThat(dialect.selectRetryableEventsStatement(2).formatted("events")).contains("retry = TRUE");
+    }
+
+    @Test
+    @DisplayName("Should provide durable retry SQL for every dialect")
+    void shouldProvideRetrySqlForEveryDialect() {
+        for (DatabaseDialect databaseDialect : DatabaseDialect.values()) {
+            SqlDialect dialect = SqlDialect.forDialect(databaseDialect);
+
+            assertThat(dialect.insertRetryStatement().formatted("event_retry"))
+                    .contains("INSERT INTO event_retry");
+            assertThat(dialect.updateRetryStatement().formatted("event_retry"))
+                    .contains("UPDATE event_retry");
+            assertThat(dialect.selectDueRetriesStatement().formatted("event_retry"))
+                    .contains("FROM event_retry")
+                    .contains(dialect.limitClause());
+            assertThat(dialect.claimRetryStatement().formatted("event_retry"))
+                    .contains("UPDATE event_retry")
+                    .contains("IN_PROGRESS");
+            assertThat(dialect.claimNextAttemptRetryStatement().formatted("event_retry"))
+                    .contains("UPDATE event_retry")
+                    .contains("IN_PROGRESS")
+                    .contains("attempt = ?");
+            assertThat(dialect.rescheduleRetryStatement().formatted("event_retry"))
+                    .contains("PENDING");
+            assertThat(dialect.tryRescheduleRetryStatement().formatted("event_retry"))
+                    .contains("PENDING")
+                    .contains("state IN ('PENDING', 'IN_PROGRESS')");
+            assertThat(dialect.completeRetryStatement().formatted("event_retry"))
+                    .contains("DELETE FROM event_retry");
+            assertThat(dialect.deadRetryStatement().formatted("event_retry"))
+                    .contains("DEAD");
+            assertThat(dialect.selectRetryByIdStatement().formatted("event_retry"))
+                    .contains("FROM event_retry");
+            assertThat(dialect.deleteRetriesByEventIdsStatement(2).formatted("event_retry"))
+                    .contains("IN (?, ?)");
+        }
     }
 }

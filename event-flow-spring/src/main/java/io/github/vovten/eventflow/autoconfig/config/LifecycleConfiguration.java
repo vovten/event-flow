@@ -3,9 +3,22 @@ package io.github.vovten.eventflow.autoconfig.config;
 import io.github.vovten.eventflow.autoconfig.EventFlowProperties;
 import io.github.vovten.eventflow.autoconfig.EventFlowProperties.LifecyclePublisherConfig;
 import io.github.vovten.eventflow.lifecycle.AckHandler;
+import io.github.vovten.eventflow.lifecycle.AckHandlerOptions;
+import io.github.vovten.eventflow.lifecycle.DeliveryRetryOptions;
+import io.github.vovten.eventflow.lifecycle.DeliveryRetryScheduler;
+import io.github.vovten.eventflow.lifecycle.LifecycleRepository;
+import io.github.vovten.eventflow.lifecycle.ProcessingRetryOptions;
+import io.github.vovten.eventflow.lifecycle.ProcessingRetryScheduler;
+import io.github.vovten.eventflow.lifecycle.RetrySchedulerSupport;
+import io.github.vovten.eventflow.lifecycle.RetryWatchdog;
+import io.github.vovten.eventflow.lifecycle.RetryWatchdogOptions;
+import io.github.vovten.eventflow.lifecycle.retry.EventRetryStore;
+import io.github.vovten.eventflow.lifecycle.retry.InMemoryEventRetryStore;
+import io.github.vovten.eventflow.lifecycle.store.InMemoryLifecycleRepository;
+import io.github.vovten.eventflow.lifecycle.store.db.JdbcEventRetryStore;
+import io.github.vovten.eventflow.lifecycle.store.db.JdbcLifecycleRepository;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.lifecycle.EventCleanupScheduler;
-import io.github.vovten.eventflow.lifecycle.EventRetryScheduler;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import io.github.vovten.eventflow.lifecycle.store.InMemoryEventStore;
 import io.github.vovten.eventflow.lifecycle.store.db.JdbcEventStore;
@@ -13,14 +26,17 @@ import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
+import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
 
 import javax.sql.DataSource;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * Auto-configuration for lifecycle-aware event publishing and lifecycle tracking.
@@ -30,7 +46,6 @@ import java.util.List;
  *   <li>{@link EventStore} — resolves user-defined custom {@link EventStore} beans
  *       by the configured {@code store.type}, or creates a built-in implementation</li>
  *   <li>{@link AckHandler} — processes lifecycle ack events (SuccessAck/FailureAck)</li>
- *   <li>{@link EventRetryScheduler} — periodically retries failed events</li>
  * </ul>
  * <p>
  * Built-in store types:
@@ -46,6 +61,12 @@ import java.util.List;
  * The {@link EventPublisher} from {@link PublisherConfiguration} is automatically
  * wrapped in an {@link io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher}
  * when lifecycle-aware publishing is enabled.
+ * <p>
+ * JDBC lifecycle components receive the application {@link DataSource} wrapped in
+ * a {@link TransactionAwareDataSourceProxy}. After-commit publishing still runs
+ * while the transaction connection is bound to the thread, so store access during
+ * {@code afterCommit} reuses that connection instead of requesting a second one
+ * from the pool. This prevents pool starvation with a small connection pool.
  *
  * @author Vladimir Aleshkov
  * @since 1.2.0
@@ -75,7 +96,7 @@ public class LifecycleConfiguration {
      * </ol>
      * <p>
      * Marked as {@link Primary @Primary} so this bean is used for injection into
-     * {@link AckHandler}, {@link EventRetryScheduler}, and other consumers.
+     * {@link AckHandler} and other consumers.
      *
      * @param customStores       provider for user-defined EventStore beans
      * @param dataSourceProvider provider for optional DataSource
@@ -102,7 +123,12 @@ public class LifecycleConfiguration {
             log.warn("Using InMemoryEventStore — event data is NOT persisted across restarts");
             return new InMemoryEventStore();
         }
-        DataSource dataSource = dataSourceProvider.getIfAvailable();
+        if (!"db".equals(type)) {
+            throw new IllegalStateException(
+                    "Unknown store.type '" + type + "'. Allowed values: 'db', 'in-memory', "
+                            + "or the type of a custom EventStore bean.");
+        }
+        DataSource dataSource = transactionAwareDataSource(dataSourceProvider);
         if (dataSource != null) {
             LifecyclePublisherConfig.StoreConfig cfg = properties.getPublisher().getLifecycle().getStore();
             log.info("Creating JdbcEventStore: table={}, autoInit={}", cfg.getTableName(), cfg.isAutoInitSchema());
@@ -115,63 +141,224 @@ public class LifecycleConfiguration {
     }
 
     /**
+     * Creates the durable retry store.
+     *
+     * @param eventStore          the active event store
+     * @param dataSourceProvider  optional DataSource
+     * @return the retry store
+     * @throws IllegalStateException if the event store is JDBC without a DataSource or is custom
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnExpression("${event-flow.publisher.lifecycle.retry.delivery.enabled:false} "
+            + "or ${event-flow.publisher.lifecycle.retry.processing.enabled:false}")
+    public EventRetryStore eventRetryStore(EventStore eventStore,
+                                           ObjectProvider<DataSource> dataSourceProvider) {
+        if (eventStore instanceof JdbcEventStore) {
+            DataSource dataSource = transactionAwareDataSource(dataSourceProvider);
+            if (dataSource == null) {
+                throw new IllegalStateException(
+                        "Durable retry requires a DataSource when the event store is JDBC");
+            }
+            String tableName = properties.getPublisher().getLifecycle().getRetry().getTableName();
+            boolean autoInit = properties.getPublisher().getLifecycle().getStore().isAutoInitSchema();
+            log.info("Creating JdbcEventRetryStore: table={}, autoInit={}", tableName, autoInit);
+            return new JdbcEventRetryStore(dataSource, tableName, autoInit);
+        }
+        if (eventStore instanceof InMemoryEventStore) {
+            log.warn("Using InMemoryEventRetryStore — retry rows are NOT persisted");
+            return new InMemoryEventRetryStore();
+        }
+        throw new IllegalStateException(
+                "Durable retry requires a built-in EventStore; custom stores must provide "
+                        + "their own LifecycleRepository");
+    }
+
+    /**
+     * Creates the transactional lifecycle repository.
+     *
+     * @param eventStore         the active event store
+     * @param retryStore         the durable retry store
+     * @param dataSourceProvider optional DataSource
+     * @return the lifecycle repository
+     * @throws IllegalStateException if the configured stores are not a built-in pair
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnExpression("${event-flow.publisher.lifecycle.retry.delivery.enabled:false} "
+            + "or ${event-flow.publisher.lifecycle.retry.processing.enabled:false}")
+    public LifecycleRepository lifecycleRepository(EventStore eventStore,
+                                                   EventRetryStore retryStore,
+                                                   ObjectProvider<DataSource> dataSourceProvider) {
+        if (eventStore instanceof JdbcEventStore jdbcEventStore
+                && retryStore instanceof JdbcEventRetryStore jdbcRetryStore) {
+            DataSource dataSource = transactionAwareDataSource(dataSourceProvider);
+            if (dataSource == null) {
+                throw new IllegalStateException(
+                        "JdbcLifecycleRepository requires a DataSource");
+            }
+            return new JdbcLifecycleRepository(dataSource, jdbcEventStore, jdbcRetryStore);
+        }
+        if (eventStore instanceof InMemoryEventStore
+                && retryStore instanceof InMemoryEventRetryStore) {
+            return new InMemoryLifecycleRepository(eventStore, retryStore);
+        }
+        throw new IllegalStateException(
+                "Durable retry requires a built-in EventStore and EventRetryStore pair");
+    }
+
+    /**
+     * Creates the shared scheduler support.
+     *
+     * @param retryStore          the durable retry store
+     * @param lifecycleRepository the transactional lifecycle repository
+     * @return the scheduler support
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnExpression("${event-flow.publisher.lifecycle.retry.delivery.enabled:false} "
+            + "or ${event-flow.publisher.lifecycle.retry.processing.enabled:false}")
+    public RetrySchedulerSupport retrySchedulerSupport(EventRetryStore retryStore,
+                                                       LifecycleRepository lifecycleRepository) {
+        return new RetrySchedulerSupport(retryStore, lifecycleRepository,
+                "retry-scheduler-" + UUID.randomUUID());
+    }
+
+    /**
+     * Creates the delivery retry scheduler.
+     *
+     * @param support         shared scheduler support
+     * @param eventStore      the event store holding payloads
+     * @param publisherProvider the publisher used for re-publishing
+     * @return the delivery retry scheduler
+     */
+    @Bean(initMethod = "start", destroyMethod = "close")
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "event-flow.publisher.lifecycle.retry.delivery", name = "enabled",
+            havingValue = "true")
+    public DeliveryRetryScheduler deliveryRetryScheduler(
+            RetrySchedulerSupport support,
+            EventStore eventStore,
+            ObjectProvider<EventPublisher> publisherProvider) {
+        EventFlowProperties.PublisherRetryConfig retry =
+                properties.getPublisher().getLifecycle().getRetry();
+        EventFlowProperties.DeliveryConfig delivery = retry.getDelivery();
+        log.info("Creating DeliveryRetryScheduler: interval={}, ackTimeout={}, retryDelay={}, "
+                        + "multiplier={}, jitter={}, maxRetryDelay={}, maxRetries={}, batchSize={}, "
+                        + "payloadRetryThreshold={}",
+                retry.getInterval(), retry.getAckTimeout(), delivery.getRetryDelay(),
+                delivery.getMultiplier(), delivery.getJitter(), delivery.getMaxRetryDelay(),
+                delivery.getMaxRetries(), retry.getBatchSize(), retry.getPayloadRetryThreshold());
+        return new DeliveryRetryScheduler(support, eventStore, requirePublisher(publisherProvider),
+                new DeliveryRetryOptions(requireService(), retry.getInterval(),
+                        retry.getAckTimeout(), delivery.getRetryDelay(),
+                        delivery.getMultiplier(), delivery.getJitter(),
+                        delivery.getMaxRetryDelay(), delivery.getMaxRetries(),
+                        retry.getBatchSize(), retry.getPayloadRetryThreshold()));
+    }
+
+    /**
+     * Creates the durable processing retry scheduler.
+     * <p>
+     * The publisher executes the retry decision carried by {@code FailureAck};
+     * it does not read the dispatcher policy.
+     *
+     * @param support           shared scheduler support
+     * @param eventStore        the event store holding payloads
+     * @param publisherProvider the publisher used for re-publishing
+     * @return the processing retry scheduler
+     */
+    @Bean(initMethod = "start", destroyMethod = "close")
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "event-flow.publisher.lifecycle.retry.processing", name = "enabled",
+            havingValue = "true")
+    public ProcessingRetryScheduler processingRetryScheduler(
+            RetrySchedulerSupport support,
+            EventStore eventStore,
+            ObjectProvider<EventPublisher> publisherProvider) {
+        EventFlowProperties.PublisherRetryConfig retry =
+                properties.getPublisher().getLifecycle().getRetry();
+        EventFlowProperties.ProcessingConfig processing = retry.getProcessing();
+        log.info("Creating ProcessingRetryScheduler: interval={}, ackTimeout={}, retryDelay={}, "
+                        + "multiplier={}, jitter={}, maxRetryDelay={}, maxAttempts={}, batchSize={}, "
+                        + "payloadRetryThreshold={}",
+                retry.getInterval(), retry.getAckTimeout(), processing.getDefaultDelay(),
+                processing.getMultiplier(), processing.getJitter(), processing.getMaxDelay(),
+                processing.getMaxAttempts(), retry.getBatchSize(), retry.getPayloadRetryThreshold());
+        return new ProcessingRetryScheduler(support, eventStore, requirePublisher(publisherProvider),
+                new ProcessingRetryOptions(requireService(), retry.getInterval(),
+                        retry.getAckTimeout(), processing.getDefaultDelay(),
+                        processing.getMultiplier(), processing.getJitter(),
+                        processing.getMaxDelay(), processing.getMaxAttempts(),
+                        retry.getBatchSize(), retry.getPayloadRetryThreshold()));
+    }
+
+    /**
+     * Creates the watchdog for missing acknowledgments.
+     *
+     * @param eventStore the event store to scan
+     * @param retryStore the durable retry store
+     * @return the retry watchdog
+     */
+    @Bean(initMethod = "start", destroyMethod = "close")
+    @ConditionalOnMissingBean
+    @ConditionalOnExpression("${event-flow.publisher.lifecycle.retry.delivery.enabled:false} "
+            + "or ${event-flow.publisher.lifecycle.retry.processing.enabled:false}")
+    public RetryWatchdog retryWatchdog(EventStore eventStore, EventRetryStore retryStore) {
+        EventFlowProperties.PublisherRetryConfig retry =
+                properties.getPublisher().getLifecycle().getRetry();
+        return new RetryWatchdog(eventStore, retryStore,
+                new RetryWatchdogOptions(requireService(), retry.getInterval(),
+                        retry.getAckTimeout(), retry.getAckTimeout(),
+                        retry.getBatchSize(), retry.getDelivery().isEnabled(),
+                        retry.getProcessing().isEnabled()));
+    }
+
+    /**
      * Creates the ack handler that updates event lifecycle status upon receiving
      * {@code SuccessAck} / {@code FailureAck} acknowledgments.
      * <p>
      * This bean implements {@code EventSubscriber} and is automatically discovered
      * by the {@code SpringEventSubscriberRegistry}.
      *
-     * @param eventStore the event store to update
+     * @param eventStore          the event store to update
+     * @param repositoryProvider  optional transactional lifecycle repository
+     * @param retryStoreProvider  optional durable retry store
      * @return the ack handler
      * @throws IllegalStateException if service-name is not configured
      */
     @Bean
     @ConditionalOnMissingBean
-    public AckHandler ackHandler(EventStore eventStore) {
-        String service = properties.getPublisher().getLifecycle().getServiceName();
-        if (StringUtils.isEmpty(service)) {
-            throw new IllegalStateException(
-                    "event-flow.publisher.lifecycle.service-name must be configured when lifecycle tracking is enabled"
-            );
-        }
+    public AckHandler ackHandler(EventStore eventStore,
+                                 ObjectProvider<LifecycleRepository> repositoryProvider,
+                                 ObjectProvider<EventRetryStore> retryStoreProvider) {
+        String service = requireService();
+        LifecycleRepository repository = repositoryProvider.getIfAvailable();
+        EventRetryStore retryStore = retryStoreProvider.getIfAvailable();
         log.info("Creating AckHandler with service: {}", service);
-        return new AckHandler(eventStore, service);
-    }
-
-    /**
-     * Creates the event retry scheduler.
-     * <p>
-     * Periodically scans for failed events (FAILED status) and stuck events
-     * (PUBLISHED status) belonging to this service and re-publishes them.
-     *
-     * @param eventStore     the event store to scan
-     * @param eventPublisher the publisher for re-publishing events
-     * @return the retry scheduler
-     * @throws IllegalStateException if service-name is not configured
-     */
-    @Bean(initMethod = "start", destroyMethod = "close")
-    @ConditionalOnMissingBean
-    @ConditionalOnProperty(prefix = "event-flow.publisher.lifecycle.retry", name = "enabled",
-            havingValue = "true", matchIfMissing = true)
-    public EventRetryScheduler eventRetryScheduler(EventStore eventStore, EventPublisher eventPublisher) {
-        LifecyclePublisherConfig.RetryTrackingConfig retry = properties.getPublisher().getLifecycle().getRetry();
-        String service = properties.getPublisher().getLifecycle().getServiceName();
-        if (StringUtils.isEmpty(service)) {
-            throw new IllegalStateException(
-                    "event-flow.publisher.lifecycle.service-name must be configured when lifecycle retry is enabled"
-            );
+        EventFlowProperties.PublisherRetryConfig retry =
+                properties.getPublisher().getLifecycle().getRetry();
+        EventFlowProperties.ProcessingConfig processing = retry.getProcessing();
+        if (repository != null && retryStore != null) {
+            return new AckHandler(repository, retryStore, service,
+                    new AckHandlerOptions(processing.isEnabled(),
+                            processing.getDefaultDelay(), processing.getMaxDelay(),
+                            retry.getAckTimeout(), processing.getMaxAttempts()));
         }
-        log.info("Creating EventRetryScheduler: interval={}, minAge={}, maxRetries={}, batchSize={}, service={}",
-                retry.getRetryInterval(), retry.getMinAge(), retry.getMaxRetries(), retry.getBatchSize(), service);
-        return new EventRetryScheduler(
-                eventStore,
-                eventPublisher,
-                retry.getRetryInterval(),
-                retry.getMinAge(),
-                retry.getMaxRetries(),
-                retry.getBatchSize(),
-                service
-        );
+        // Durable retries are disabled, but acknowledgments must still follow the
+        // "processing disabled" contract: a terminal FailureAck leaves the event
+        // in FAILED, not DEAD, and DEAD is never produced without a retry row.
+        // An in-memory retry context keeps the same AckHandler transitions without
+        // creating durable retry rows or requiring the event_retry table.
+        log.info("Creating retry-aware AckHandler with in-memory retry context "
+                + "(durable retries disabled)");
+        EventRetryStore inMemoryRetryStore = new InMemoryEventRetryStore();
+        LifecycleRepository inMemoryRepository =
+                new InMemoryLifecycleRepository(eventStore, inMemoryRetryStore);
+        return new AckHandler(inMemoryRepository, inMemoryRetryStore, service,
+                new AckHandlerOptions(processing.isEnabled(),
+                        processing.getDefaultDelay(), processing.getMaxDelay(),
+                        retry.getAckTimeout(), processing.getMaxAttempts()));
     }
 
     /**
@@ -180,18 +367,34 @@ public class LifecycleConfiguration {
      * Periodically deletes old terminal events (HANDLED, UNDEFINED) from
      * the event store to prevent unbounded growth.
      *
-     * @param eventStore the event store to clean up
+     * @param eventStore         the event store to clean up
+     * @param retryStoreProvider optional durable retry store
      * @return the cleanup scheduler
      */
     @Bean(initMethod = "start", destroyMethod = "close")
     @ConditionalOnMissingBean
     @ConditionalOnProperty(prefix = "event-flow.publisher.lifecycle.cleanup", name = "enabled",
             havingValue = "true")
-    public EventCleanupScheduler eventCleanupScheduler(EventStore eventStore) {
+    public EventCleanupScheduler eventCleanupScheduler(
+            EventStore eventStore,
+            ObjectProvider<EventRetryStore> retryStoreProvider) {
         LifecyclePublisherConfig.CleanupConfig cleanup = properties.getPublisher().getLifecycle().getCleanup();
-        log.info("Creating EventCleanupScheduler: interval={}, maxAge={}, batchSize={}, pause={}",
+        log.info("Creating EventCleanupScheduler: interval={}, maxAge={}, batchSize={}, pause={}, "
+                        + "deadLetterMaxAge={}",
                 cleanup.getInterval(), cleanup.getMaxAge(), cleanup.getBatchSize(),
-                cleanup.getPauseBetweenBatches());
+                cleanup.getPauseBetweenBatches(), cleanup.getDeadLetterMaxAge());
+        EventRetryStore retryStore = retryStoreProvider.getIfAvailable();
+        if (retryStore != null) {
+            return new EventCleanupScheduler(
+                    eventStore,
+                    cleanup.getInterval(),
+                    cleanup.getMaxAge(),
+                    cleanup.getBatchSize(),
+                    cleanup.getPauseBetweenBatches(),
+                    retryStore,
+                    cleanup.getDeadLetterMaxAge()
+            );
+        }
         return new EventCleanupScheduler(
                 eventStore,
                 cleanup.getInterval(),
@@ -199,5 +402,44 @@ public class LifecycleConfiguration {
                 cleanup.getBatchSize(),
                 cleanup.getPauseBetweenBatches()
         );
+    }
+
+    /**
+     * Returns the application DataSource wrapped so that JDBC access inside an
+     * active Spring transaction reuses the transaction-bound connection.
+     * <p>
+     * The lifecycle stores are created by this configuration and would otherwise
+     * call {@code DataSource.getConnection()} directly, requesting a second
+     * connection during {@code afterCommit} and exhausting a small pool. The
+     * wrapper is transparent outside a transaction.
+     *
+     * @param dataSourceProvider provider for the application DataSource
+     * @return the transaction-aware DataSource, or {@code null} when none is available
+     */
+    private static DataSource transactionAwareDataSource(ObjectProvider<DataSource> dataSourceProvider) {
+        DataSource dataSource = dataSourceProvider.getIfAvailable();
+        if (dataSource == null || dataSource instanceof TransactionAwareDataSourceProxy) {
+            return dataSource;
+        }
+        return new TransactionAwareDataSourceProxy(dataSource);
+    }
+
+    private String requireService() {
+        String service = properties.getPublisher().getLifecycle().getServiceName();
+        if (StringUtils.isEmpty(service)) {
+            throw new IllegalStateException(
+                    "event-flow.publisher.lifecycle.service-name must be configured when lifecycle tracking is enabled"
+            );
+        }
+        return service;
+    }
+
+    private EventPublisher requirePublisher(ObjectProvider<EventPublisher> publisherProvider) {
+        EventPublisher publisher = publisherProvider.getIfAvailable();
+        if (publisher == null) {
+            throw new IllegalStateException(
+                    "Durable retry requires an EventPublisher bean; enable event-flow.publisher");
+        }
+        return publisher;
     }
 }

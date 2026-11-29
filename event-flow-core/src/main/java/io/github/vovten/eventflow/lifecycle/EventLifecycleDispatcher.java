@@ -6,25 +6,34 @@ import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.event.TraceableEvent;
 import io.github.vovten.eventflow.publisher.EventPublisher;
+import io.github.vovten.eventflow.retry.RetryKind;
+import io.github.vovten.eventflow.transport.AsyncEventConsumer;
+import io.github.vovten.eventflow.retry.RetryMetadata;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Set;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.Consumer;
 
 /**
  * A decorator for {@link EventDispatcher} that publishes acknowledgment events
- * ({@link SuccessAck} or {@link FailureAck}) back to the source channels
- * after an event has been processed by the dispatcher.
+ * ({@link AcceptedAck}, {@link SuccessAck}, {@link FailureAck} or
+ * {@link NoHandlerAck}) back to the source channels.
+ * <p>
+ * {@link AcceptedAck} is published before handler execution and confirms
+ * delivery only. The final ack reports the processing outcome.
  * <p>
  * The decorator extracts the {@code pubSrv} from the original event's
- * {@link Envelope} metadata and passes it as {@code originalService} in ack events.
- * This enables the publisher-side {@link AckHandler} to filter acks by service
- * identity without querying the database.
+ * {@link Envelope} metadata and passes it as {@code originalService} in ack
+ * events. This enables the publisher-side {@link AckHandler} to filter acks by
+ * service identity without querying the database.
  * <p>
  * Lifecycle ack events ({@link LifecycleAckEvent}) are passed through without
  * decoration to prevent infinite loops.
@@ -37,6 +46,14 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
     private static final Logger log = LoggerFactory.getLogger(EventLifecycleDispatcher.class);
 
     private static final String PUBLISHER_SERVICE_KEY = "pubSrv";
+
+    /**
+     * Maximum number of causes included in an error chain message. Bounds the
+     * work and the log size for pathological or cyclic exception graphs. The
+     * value matches {@code ResolvedRetryPolicy}: chains deeper than this are
+     * rare, and a smaller limit truncated the root cause that operators need.
+     */
+    static final int MAX_CAUSE_DEPTH = 64;
 
     private final EventDispatcher origin;
     private final EventPublisher ackPublisher;
@@ -74,26 +91,74 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
             return origin.dispatch(event);
         }
         String originalService = extractOriginalService(event);
+        RetryContext retryContext = resolveRetryContext(event);
+        publishAcceptedAck(event, originalService, retryContext);
         return origin.dispatch(event)
                 .whenComplete((results, error) ->
-                        publishLifecycleAck(event, originalService, results, error));
+                        publishLifecycleAck(event, originalService, retryContext, results, error));
     }
 
-    private void publishLifecycleAck(Event event, String originalService,
+    @Override
+    public long maxProcessingMs(Event event) {
+        return origin.maxProcessingMs(event);
+    }
+
+    private void publishAcceptedAck(Event event, String originalService, RetryContext retryContext) {
+        if (shouldSkipLifecycleAck(event)) {
+            return;
+        }
+        UUID eventId = ((TraceableEvent) event).eventId();
+        try {
+            AcceptedAck accepted = new AcceptedAck(
+                    UUID.randomUUID(),
+                    eventId,
+                    event.type().getName(),
+                    originalService,
+                    deliveryAttempt(retryContext),
+                    origin.maxProcessingMs(event),
+                    event.channels(),
+                    Instant.now()
+            );
+            ackPublisher.publish(accepted);
+            log.debug("Published AcceptedAck for event: {} ({})", eventId, event.type().getSimpleName());
+        } catch (Exception e) {
+            log.error("Failed to publish AcceptedAck for {}", eventId, e);
+        }
+    }
+
+    private void publishLifecycleAck(Event event, String originalService, RetryContext retryContext,
                                      HandlerResults results, Throwable error) {
         if (shouldSkipLifecycleAck(event)) {
             return;
         }
         if (error != null) {
-            publishFailedAck(event, originalService, buildErrorChain(error));
+            publishFailedAck(event, originalService, retryContext, buildErrorChain(error),
+                    List.of(), error.getClass().getName(), true, 0L, null);
+            return;
+        }
+        if (results != null && results.isDuplicate()) {
+            // The original in-flight delivery owns the final ack. Publishing a
+            // SuccessAck for the skipped duplicate would mark the event HANDLED
+            // before the original handler has actually completed.
+            log.debug("Skipping lifecycle ack for duplicate event: {}",
+                    ((TraceableEvent) event).eventId());
+            return;
+        }
+        if (results != null && results.isEmpty()) {
+            publishNoHandlerAck(event, originalService, retryContext);
             return;
         }
         if (hasHandlerFailures(results)) {
             Throwable cause = results.getFirstError().orElse(null);
-            publishFailedAck(event, originalService, buildErrorChain(cause));
+            publishFailedAck(event, originalService, retryContext, buildErrorChain(cause),
+                    results.getFailedHandlerNames(),
+                    cause != null ? cause.getClass().getName() : null,
+                    results.hasRetryableFailure(),
+                    results.getMaxRetryAfterMs(),
+                    results.getRetryPolicyName());
             return;
         }
-        publishSuccessAck(event, originalService);
+        publishSuccessAck(event, originalService, retryContext);
     }
 
     private boolean shouldSkipLifecycleAck(Event event) {
@@ -113,26 +178,72 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
      * @param error the throwable to build chain from, may be null
      * @return formatted chain message, never null
      */
-    private String buildErrorChain(Throwable error) {
+    static String buildErrorChain(Throwable error) {
         if (error == null) {
             return "Handler execution failed";
         }
         StringBuilder sb = new StringBuilder();
-        for (Throwable t = error; t != null; t = t.getCause()) {
-            if (!sb.isEmpty()) {
-                sb.append(" → ");
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        Throwable current = error;
+        int depth = 0;
+        while (current != null && depth < MAX_CAUSE_DEPTH) {
+            if (!seen.add(current)) {
+                appendSeparator(sb).append("[cycle detected: ")
+                        .append(current.getClass().getSimpleName()).append("]");
+                return sb.toString();
             }
-            String msg = t.getMessage();
-            if (msg != null) {
-                sb.append("[").append(t.getClass().getSimpleName()).append("] ").append(msg);
-            } else {
-                sb.append(t.getClass().getSimpleName());
-            }
+            appendSeparator(sb);
+            appendCause(sb, current);
+            current = current.getCause();
+            depth++;
+        }
+        if (current != null) {
+            // Do not lose the root cause: a deeply wrapped exception usually
+            // carries the actionable message, so jump to it after the ellipse.
+            appendSeparator(sb).append("…");
+            appendSeparator(sb);
+            appendCause(sb, findRoot(current, seen));
         }
         return sb.toString();
     }
 
-    private void publishSuccessAck(Event event, String originalService) {
+    /**
+     * Walks to the end of the cause chain without revisiting an already rendered
+     * cause, so a cyclic or extremely deep chain cannot loop forever.
+     *
+     * @param start the first cause after the rendered prefix
+     * @param seen  causes already rendered (mutated to include the walked tail)
+     * @return the root cause, or the last reachable cause before a cycle/link
+     */
+    private static Throwable findRoot(Throwable start, Set<Throwable> seen) {
+        Throwable root = start;
+        for (int i = 0; i < MAX_CAUSE_DEPTH && root.getCause() != null && root.getCause() != root; i++) {
+            Throwable next = root.getCause();
+            if (!seen.add(next)) {
+                return root;
+            }
+            root = next;
+        }
+        return root;
+    }
+
+    private static void appendCause(StringBuilder sb, Throwable cause) {
+        String msg = cause.getMessage();
+        if (msg != null) {
+            sb.append("[").append(cause.getClass().getSimpleName()).append("] ").append(msg);
+        } else {
+            sb.append(cause.getClass().getSimpleName());
+        }
+    }
+
+    private static StringBuilder appendSeparator(StringBuilder sb) {
+        if (!sb.isEmpty()) {
+            sb.append(" → ");
+        }
+        return sb;
+    }
+
+    private void publishSuccessAck(Event event, String originalService, RetryContext retryContext) {
         UUID eventId = ((TraceableEvent) event).eventId();
         try {
             SuccessAck handled = new SuccessAck(
@@ -141,8 +252,10 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
                     event.type().getName(),
                     originalService,
                     event.channels(),
-                    null,
-                    Instant.now()
+                    extractProcessId(event),
+                    Instant.now(),
+                    retryContext.retryKind(),
+                    retryContext.attempt()
             );
             ackPublisher.publish(handled);
             log.debug("Published SuccessAck for event: {} ({})", eventId, event.type().getSimpleName());
@@ -151,7 +264,9 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
         }
     }
 
-    private void publishFailedAck(Event event, String originalService, String errorMessage) {
+    private void publishFailedAck(Event event, String originalService, RetryContext retryContext,
+                                  String errorMessage, List<String> failedHandlers, String errorType,
+                                  boolean retryable, long retryAfterMs, String policyName) {
         UUID eventId = ((TraceableEvent) event).eventId();
         try {
             FailureAck failed = new FailureAck(
@@ -161,8 +276,15 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
                     originalService,
                     errorMessage,
                     event.channels(),
-                    null,
-                    Instant.now()
+                    extractProcessId(event),
+                    Instant.now(),
+                    retryContext.retryKind(),
+                    retryContext.attempt(),
+                    retryable,
+                    failedHandlers,
+                    errorType,
+                    retryAfterMs,
+                    policyName
             );
             ackPublisher.publish(failed);
             String eventName = event.type().getSimpleName();
@@ -170,6 +292,84 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
         } catch (Exception e) {
             log.error("Failed to publish FailureAck for {}", eventId, e);
         }
+    }
+
+    private void publishNoHandlerAck(Event event, String originalService, RetryContext retryContext) {
+        UUID eventId = ((TraceableEvent) event).eventId();
+        try {
+            NoHandlerAck noHandler = new NoHandlerAck(
+                    UUID.randomUUID(),
+                    eventId,
+                    event.type().getName(),
+                    originalService,
+                    deliveryAttempt(retryContext),
+                    event.channels(),
+                    Instant.now()
+            );
+            ackPublisher.publish(noHandler);
+            log.warn("Published NoHandlerAck for event: {} ({})", eventId, event.type().getSimpleName());
+        } catch (Exception e) {
+            log.error("Failed to publish NoHandlerAck for {}", eventId, e);
+        }
+    }
+
+    private RetryContext resolveRetryContext(Event event) {
+        if (!(event instanceof Envelope<?> envelope)) {
+            return RetryContext.DEFAULT;
+        }
+        RetryKind retryKind = parseRetryKind(envelope.metadata().get(RetryMetadata.RETRY_KIND));
+        int attempt = parseAttempt(envelope.metadata().get(RetryMetadata.ATTEMPT));
+        return new RetryContext(retryKind, attempt);
+    }
+
+    private RetryKind parseRetryKind(String value) {
+        if (StringUtils.isBlank(value)) {
+            return RetryKind.PROCESSING;
+        }
+        try {
+            return RetryKind.valueOf(value);
+        } catch (IllegalArgumentException e) {
+            log.warn("Ignoring unknown retryKind metadata value '{}', defaulting to PROCESSING", value);
+            return RetryKind.PROCESSING;
+        }
+    }
+
+    private int parseAttempt(String value) {
+        if (StringUtils.isBlank(value)) {
+            return 1;
+        }
+        try {
+            int attempt = Integer.parseInt(value);
+            return Math.max(attempt, 1);
+        } catch (NumberFormatException e) {
+            log.warn("Ignoring invalid attempt metadata value '{}', defaulting to 1", value);
+            return 1;
+        }
+    }
+
+    /**
+     * Resolves the delivery attempt from the retry context.
+     * <p>
+     * Delivery attempts are independent from processing attempts. A
+     * {@code PROCESSING} context is a new delivery for an event that was
+     * already accepted, so its delivery attempt is {@code 1}.
+     *
+     * @param retryContext the retry context of the current dispatch
+     * @return the delivery attempt number
+     */
+    private static int deliveryAttempt(RetryContext retryContext) {
+        return retryContext.retryKind() == RetryKind.DELIVERY ? retryContext.attempt() : 1;
+    }
+
+    /**
+     * Extracts the process/correlation identity of the original event so acks can
+     * be correlated with the saga/process they belong to.
+     *
+     * @param event the original event
+     * @return the process id, or null when the event has none
+     */
+    private UUID extractProcessId(Event event) {
+        return event instanceof TraceableEvent traceable ? traceable.processId() : null;
     }
 
     /**
@@ -199,12 +399,16 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
     }
 
     @Override
-    public void start(Consumer<Event> dispatchConsumer) {
+    public void start(AsyncEventConsumer dispatchConsumer) {
         origin.start(dispatchConsumer);
     }
 
     @Override
     public void stop() {
         origin.stop();
+    }
+
+    private record RetryContext(RetryKind retryKind, int attempt) {
+        private static final RetryContext DEFAULT = new RetryContext(RetryKind.PROCESSING, 1);
     }
 }

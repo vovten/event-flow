@@ -19,10 +19,18 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @DisplayName("JdbcEventStore Tests")
 class JdbcEventStoreTest {
@@ -48,6 +56,33 @@ class JdbcEventStoreTest {
         ds.setUser("sa");
         ds.setPassword("");
         return ds;
+    }
+
+    @Test
+    @DisplayName("DEFECT-2.6: Should fail fast when the dialect cannot be detected")
+    void shouldFailFastWhenDialectCannotBeDetected() throws SQLException {
+        DataSource failing = mock(DataSource.class);
+        when(failing.getConnection()).thenThrow(new SQLException("no connection"));
+
+        assertThatThrownBy(() -> new JdbcEventStore(failing, "event_store", false))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Failed to detect database dialect");
+    }
+
+    @Test
+    @DisplayName("DEFECT-2.6: Should fail fast for an unsupported database instead of assuming PostgreSQL")
+    void shouldFailFastForUnsupportedDatabase() throws SQLException {
+        DataSource unsupported = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metadata = mock(DatabaseMetaData.class);
+        when(unsupported.getConnection()).thenReturn(connection);
+        when(connection.getMetaData()).thenReturn(metadata);
+        when(metadata.getDatabaseProductName()).thenReturn("SQLite");
+
+        assertThatThrownBy(() -> new JdbcEventStore(unsupported, "event_store", false))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Unsupported database")
+                .hasMessageContaining("SQLite");
     }
 
     @Test
@@ -186,6 +221,52 @@ class JdbcEventStoreTest {
     }
 
     @Test
+    @DisplayName("Should record a retry failure preserving the status and incrementing the count")
+    void shouldRecordRetryFailure() {
+        JdbcEventStore store = new JdbcEventStore(dataSource);
+        UUID eventId = UUID.randomUUID();
+        store.save(StoredEvent.newEvent(eventId, "test.T", null, "{}", null));
+        store.updateStatus(eventId, EventStatus.FAILED, "initial");
+        Instant before = store.findById(eventId).orElseThrow().updatedAt();
+
+        store.recordRetryFailure(eventId, "retry boom");
+
+        StoredEvent updated = store.findById(eventId).orElseThrow();
+        assertThat(updated.status()).isEqualTo(EventStatus.FAILED);
+        assertThat(updated.retryCount()).isEqualTo(1);
+        assertThat(updated.retry()).isFalse();
+        assertThat(updated.errorDetails()).isEqualTo("retry boom");
+        assertThat(updated.updatedAt()).isAfter(before);
+    }
+
+    @Test
+    @DisplayName("Should record a manual retry failure without consuming the budget and clear the flag")
+    void shouldRecordManualRetryFailure() {
+        JdbcEventStore store = new JdbcEventStore(dataSource);
+        UUID eventId = UUID.randomUUID();
+        store.save(StoredEvent.newEvent(eventId, "test.T", null, "{}", null));
+        store.updateStatus(eventId, EventStatus.FAILED, "initial");
+        store.markForRetry(eventId);
+
+        store.recordRetryFailure(eventId, "retry boom");
+
+        StoredEvent updated = store.findById(eventId).orElseThrow();
+        assertThat(updated.status()).isEqualTo(EventStatus.FAILED);
+        assertThat(updated.retryCount()).isZero();
+        assertThat(updated.retry()).isFalse();
+        assertThat(updated.errorDetails()).isEqualTo("retry boom");
+    }
+
+    @Test
+    @DisplayName("Should throw when recording a retry failure for a non-existent event")
+    void shouldThrowWhenRecordingRetryFailureForMissingEvent() {
+        JdbcEventStore store = new JdbcEventStore(dataSource);
+
+        assertThatThrownBy(() -> store.recordRetryFailure(UUID.randomUUID(), "boom"))
+                .isInstanceOf(NoSuchElementException.class);
+    }
+
+    @Test
     @DisplayName("Should throw when updating non-existent event")
     void shouldThrowWhenUpdatingNonExistent() {
         JdbcEventStore store = new JdbcEventStore(dataSource);
@@ -210,6 +291,37 @@ class JdbcEventStoreTest {
                 List.of(EventStatus.FAILED), deadline, 2);
 
         assertThat(limited).hasSize(2);
+    }
+
+    @Test
+    @DisplayName("Should filter by service before applying the limit in findByStatusesAndService")
+    void shouldFilterFindByStatusesAndService() {
+        JdbcEventStore store = new JdbcEventStore(dataSource);
+        Instant old = Instant.now().minusSeconds(60);
+        Instant recent = Instant.now().minusSeconds(10);
+        for (int i = 0; i < 2; i++) {
+            store.save(new StoredEvent(UUID.randomUUID(), "test.T", "other-service", "{}",
+                    null, null, EventStatus.FAILED, 0, false, old, old, "err"));
+        }
+        UUID ownId = UUID.randomUUID();
+        store.save(new StoredEvent(ownId, "test.T", "own-service", "{}",
+                null, null, EventStatus.FAILED, 0, false, recent, recent, "err"));
+
+        List<StoredEvent> results = store.findByStatusesAndService(
+                List.of(EventStatus.FAILED), Instant.now().plusSeconds(1), 1, "own-service");
+
+        assertThat(results).hasSize(1);
+        assertThat(results.get(0).eventId()).isEqualTo(ownId);
+    }
+
+    @Test
+    @DisplayName("Should require a service in findByStatusesAndService")
+    void shouldRejectNullServiceInFindByStatusesAndService() {
+        JdbcEventStore store = new JdbcEventStore(dataSource);
+        assertThatThrownBy(() -> store.findByStatusesAndService(
+                List.of(EventStatus.FAILED), Instant.now(), 10, null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessage("service must not be null");
     }
 
     @Test
@@ -581,6 +693,132 @@ class JdbcEventStoreTest {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getString("REMARKS"))
                     .isEqualTo("Event store for persistent event lifecycle tracking");
+        }
+    }
+
+    @Test
+    @DisplayName("Should apply a transition from an allowed source status")
+    void shouldApplyAllowedTransition() {
+        JdbcEventStore store = new JdbcEventStore(dataSource);
+        UUID eventId = UUID.randomUUID();
+        store.save(StoredEvent.newEvent(eventId, "test.T", null, "{}", null));
+
+        boolean applied = store.transitionStatus(
+                eventId, Set.of(EventStatus.NEW), EventStatus.PUBLISHED, null);
+
+        assertThat(applied).isTrue();
+        assertThat(store.findById(eventId).orElseThrow().status()).isEqualTo(EventStatus.PUBLISHED);
+    }
+
+    @Test
+    @DisplayName("Should reject a transition from a non-allowed source status")
+    void shouldRejectTransitionFromNonAllowedStatus() {
+        JdbcEventStore store = new JdbcEventStore(dataSource);
+        UUID eventId = UUID.randomUUID();
+        store.save(StoredEvent.newEvent(eventId, "test.T", null, "{}", null));
+        store.updateStatus(eventId, EventStatus.HANDLED, null);
+
+        boolean applied = store.transitionStatus(
+                eventId, Set.of(EventStatus.NEW), EventStatus.PUBLISHED, null);
+
+        assertThat(applied).isFalse();
+        assertThat(store.findById(eventId).orElseThrow().status()).isEqualTo(EventStatus.HANDLED);
+    }
+
+    @Test
+    @DisplayName("Should reject a transition when the event is missing")
+    void shouldRejectTransitionWhenEventMissing() {
+        JdbcEventStore store = new JdbcEventStore(dataSource);
+
+        boolean applied = store.transitionStatus(
+                UUID.randomUUID(), Set.of(EventStatus.NEW), EventStatus.PUBLISHED, null);
+
+        assertThat(applied).isFalse();
+    }
+
+    @Test
+    @DisplayName("Should reject a transition when allowed sources are empty")
+    void shouldRejectTransitionWithEmptyAllowedSources() {
+        JdbcEventStore store = new JdbcEventStore(dataSource);
+        UUID eventId = UUID.randomUUID();
+        store.save(StoredEvent.newEvent(eventId, "test.T", null, "{}", null));
+
+        boolean applied = store.transitionStatus(
+                eventId, Set.of(), EventStatus.PUBLISHED, null);
+
+        assertThat(applied).isFalse();
+        assertThat(store.findById(eventId).orElseThrow().status()).isEqualTo(EventStatus.NEW);
+    }
+
+    @Test
+    @DisplayName("Should increment retry count when transitioning to NEW")
+    void shouldIncrementRetryCountWhenTransitioningToNew() {
+        JdbcEventStore store = new JdbcEventStore(dataSource);
+        UUID eventId = UUID.randomUUID();
+        store.save(StoredEvent.newEvent(eventId, "test.T", null, "{}", null));
+        store.updateStatus(eventId, EventStatus.FAILED, "error");
+
+        boolean applied = store.transitionStatus(
+                eventId, Set.of(EventStatus.FAILED), EventStatus.NEW, null);
+
+        assertThat(applied).isTrue();
+        StoredEvent updated = store.findById(eventId).orElseThrow();
+        assertThat(updated.status()).isEqualTo(EventStatus.NEW);
+        assertThat(updated.retryCount()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Should not increment retry count for a manual retry transition to NEW")
+    void shouldNotIncrementRetryCountForManualRetry() {
+        JdbcEventStore store = new JdbcEventStore(dataSource);
+        UUID eventId = UUID.randomUUID();
+        store.save(StoredEvent.newEvent(eventId, "test.T", null, "{}", null));
+        store.updateStatus(eventId, EventStatus.FAILED, "error");
+        store.markForRetry(eventId);
+
+        boolean applied = store.transitionStatus(
+                eventId, Set.of(EventStatus.FAILED), EventStatus.NEW, null);
+
+        assertThat(applied).isTrue();
+        StoredEvent updated = store.findById(eventId).orElseThrow();
+        assertThat(updated.status()).isEqualTo(EventStatus.NEW);
+        assertThat(updated.retryCount()).isZero();
+    }
+
+    @Test
+    @DisplayName("Should apply exactly one of two concurrent transitions")
+    void shouldApplyExactlyOneConcurrentTransition() throws Exception {
+        JdbcEventStore store = new JdbcEventStore(dataSource);
+        UUID eventId = UUID.randomUUID();
+        store.save(StoredEvent.newEvent(eventId, "test.T", null, "{}", null));
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            Future<Boolean> first = executor.submit(() -> {
+                ready.countDown();
+                start.await();
+                return store.transitionStatus(
+                        eventId, Set.of(EventStatus.NEW), EventStatus.PUBLISHED, null);
+            });
+            Future<Boolean> second = executor.submit(() -> {
+                ready.countDown();
+                start.await();
+                return store.transitionStatus(
+                        eventId, Set.of(EventStatus.NEW), EventStatus.FAILED, "concurrent");
+            });
+
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+
+            long applied = (first.get(5, TimeUnit.SECONDS) ? 1 : 0)
+                    + (second.get(5, TimeUnit.SECONDS) ? 1 : 0);
+            assertThat(applied).isEqualTo(1);
+            assertThat(store.findById(eventId).orElseThrow().status())
+                    .isIn(EventStatus.PUBLISHED, EventStatus.FAILED);
+        } finally {
+            executor.shutdownNow();
         }
     }
 

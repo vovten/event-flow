@@ -4,7 +4,7 @@ package io.github.vovten.eventflow.lifecycle.store.db.dialect;
  * {@link SqlDialect} for Microsoft SQL Server 2012+.
  * <p>
  * Uses {@code OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY} for row limiting,
- * {@code NVARCHAR(MAX)} for large text columns, and {@code DATETIME2} for timestamps
+ * {@code NVARCHAR} for text columns, and {@code DATETIME2} for timestamps
  * (because SQL Server's native {@code TIMESTAMP} type is a binary row version,
  * not a date/time type).
  *
@@ -19,6 +19,12 @@ public class SqlServerDialect implements SqlDialect {
     }
 
     @Override
+    public boolean supportsCommentOn() {
+        // SQL Server has no COMMENT ON DDL; comments require extended properties.
+        return false;
+    }
+
+    @Override
     public String limitClause() {
         return "OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY";
     }
@@ -28,6 +34,19 @@ public class SqlServerDialect implements SqlDialect {
         return "NVARCHAR(MAX)";
     }
 
+    @Override
+    public String shortTextType(int length) {
+        return "NVARCHAR(" + length + ")";
+    }
+
+    /**
+     * {@inheritDoc}
+     * <p>
+     * {@code DATETIME2} carries no time zone. The JDBC driver converts
+     * {@link java.time.Instant} values with the JVM default zone, so a
+     * JVM/database session zone mismatch shifts the stored timestamps silently.
+     * Keep both zones identical (UTC is recommended).
+     */
     @Override
     public String timestampType() {
         return "DATETIME2";

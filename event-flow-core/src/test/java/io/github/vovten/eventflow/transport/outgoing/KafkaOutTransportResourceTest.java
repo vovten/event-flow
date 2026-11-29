@@ -64,7 +64,7 @@ class KafkaOutTransportResourceTest {
 
         transport.close();
 
-        verify(mockProducer).close();
+        verify(mockProducer).close(AbstractKafkaOutTransport.CLOSE_TIMEOUT);
     }
 
     @Test
@@ -79,25 +79,30 @@ class KafkaOutTransportResourceTest {
         }
 
         // Verify producer was closed via try-with-resources
-        verify(mockProducer).close();
+        verify(mockProducer).close(AbstractKafkaOutTransport.CLOSE_TIMEOUT);
     }
 
     @Test
-    @DisplayName("Should throw exception when sending after close")
-    void shouldThrowWhenSendingAfterClose() throws Exception {
+    @DisplayName("DEFECT-6.3: Should return a failed future when sending after close")
+    void shouldFailFutureWhenSendingAfterClose() throws Exception {
         TestEvent event = new TestEvent("test-1", "Test message");
 
         KafkaOutTransport transport = createTransportWithMockProducer();
         transport.close();
 
-        assertThatThrownBy(() -> transport.send(event))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessage("KafkaOutTransport is already closed");
+        var future = transport.send(event);
+
+        assertThat(future.isCompletedExceptionally())
+                .as("send() must never throw synchronously; the failure belongs to the future")
+                .isTrue();
+        assertThatThrownBy(future::join)
+                .hasCauseInstanceOf(IllegalStateException.class)
+                .hasRootCauseMessage("KafkaOutTransport is already closed");
     }
 
     private KafkaOutTransport createTransportWithMockProducer() throws Exception {
         KafkaOutTransport transport = new KafkaOutTransport("localhost:9092", "test-topic");
-        Field producerField = KafkaOutTransport.class.getDeclaredField("producer");
+        Field producerField = AbstractKafkaOutTransport.class.getDeclaredField("producer");
         producerField.setAccessible(true);
         producerField.set(transport, mockProducer);
         return transport;

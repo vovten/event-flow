@@ -7,6 +7,7 @@ import io.github.vovten.eventflow.dispatcher.EventDispatcherBuilder;
 import io.github.vovten.eventflow.lifecycle.EventLifecycleDispatcher;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.registry.EventHandlerRegistry;
+import io.github.vovten.eventflow.retry.RetryDelayScheduler;
 import io.github.vovten.eventflow.transport.InTransport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,6 +17,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.DependsOn;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -58,19 +60,27 @@ public class DispatcherConfiguration {
      * @param eventHandlerRegistry    event handler registry
      * @param inTransports            list of dispatcher transports
      * @param ackPublisher            optional publisher for lifecycle ack events
+     * @param retryDelayScheduler     non-blocking scheduler for local retry delays
      * @return event dispatcher instance
      */
     @Bean(destroyMethod = "stop")
     @ConditionalOnMissingBean
     @ConditionalOnProperty(prefix = "event-flow.dispatcher", name = "enabled", havingValue = "true")
+    @DependsOn("serializerRegistrationComplete")
     public EventDispatcher eventDispatcher(@Qualifier("dispatcherExecutor") ExecutorService dispatcherExecutor,
                                            @Qualifier("eventHandlerRegistry") EventHandlerRegistry eventHandlerRegistry,
                                            @Qualifier("dispatcherTransports") List<InTransport> inTransports,
-                                           @Autowired(required = false) EventPublisher ackPublisher) {
+                                           @Autowired(required = false) EventPublisher ackPublisher,
+                                           @Autowired(required = false) RetryDelayScheduler retryDelayScheduler) {
+        RetryDelayScheduler delayScheduler = retryDelayScheduler != null
+                ? retryDelayScheduler
+                : RetryDelayScheduler.defaultScheduler();
         EventDispatcherBuilder builder = EventDispatcherBuilder.create()
                 .executor(dispatcherExecutor)
                 .handlerRegistry(eventHandlerRegistry)
-                .transports(inTransports);
+                .transports(inTransports)
+                .retryDelayScheduler(delayScheduler)
+                .localRetryCap(properties.getDispatcher().getLifecycle().getRetry().getLocalRetryCap());
         int concurrencyLimit = properties.getDispatcher().getThreadPool().getConcurrencyLimit();
         if (concurrencyLimit > 0) {
             builder.concurrencyLimit(concurrencyLimit);
@@ -166,9 +176,10 @@ public class DispatcherConfiguration {
                         InTransportFactory::getType,
                         Function.identity(),
                         (existing, replacement) -> {
-                            log.warn("Duplicate dispatcher transport factory for type '{}', using: {}",
-                                    existing.getType(), existing.getClass().getSimpleName());
-                            return existing;
+                            throw new IllegalStateException(
+                                    "Duplicate dispatcher transport factory for type '" + existing.getType()
+                                            + "': " + existing.getClass().getName()
+                                            + " and " + replacement.getClass().getName());
                         }
                 ));
     }
