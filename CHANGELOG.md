@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - When durable retries are disabled, the ack handler now uses a dedicated `StatusOnlyLifecycleRepository` instead of an `InMemoryLifecycleRepository` wrapping the JDBC event store. The old fallback held a global monitor during JDBC status transitions, serializing all acknowledgments, and allocated an unused in-memory retry store.
+- Lifecycle acknowledgment publication failures (a full local queue, a transport error or an all-failure result) are now logged at `ERROR` with the original event id, ack type and concrete failure details. Previously a lost `SuccessAck` could leave an event `ACCEPTED` without any diagnostic.
 
 ## [1.4.0] - 2026-11-29
 

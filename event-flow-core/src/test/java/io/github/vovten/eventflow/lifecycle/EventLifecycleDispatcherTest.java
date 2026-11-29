@@ -13,9 +13,14 @@ import io.github.vovten.eventflow.retry.RetryKind;
 import io.github.vovten.eventflow.retry.RetryMetadata;
 import io.github.vovten.eventflow.transport.SendResult;
 import io.github.vovten.eventflow.transport.SendResults;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -107,6 +112,56 @@ class EventLifecycleDispatcherTest {
         assertThat(accepted.originalEventId()).isEqualTo(event.eventId());
         assertThat(accepted.attempt()).isEqualTo(1);
         assertThat(accepted.maxProcessingMs()).isZero();
+    }
+
+    @Test
+    @DisplayName("Should log ERROR when an ack publication reports an all-failure result")
+    void shouldLogAllFailureAckPublication() {
+        EventPublisher failingAckPublisher = ack -> CompletableFuture.completedFuture(
+                SendResults.of(List.of(SendResult.failure("local-queue", "Queue is full"))));
+        EventLifecycleDispatcher dispatcher = new EventLifecycleDispatcher(successDispatcher(), failingAckPublisher);
+        Logger logger = (Logger) LoggerFactory.getLogger(EventLifecycleDispatcher.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            dispatcher.dispatch(event).join();
+
+            assertThat(appender.list)
+                    .anySatisfy(entry -> {
+                        assertThat(entry.getLevel()).isEqualTo(Level.ERROR);
+                        assertThat(entry.getFormattedMessage())
+                                .contains("AcceptedAck")
+                                .contains("Queue is full");
+                    });
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    @Test
+    @DisplayName("Should log ERROR when an ack publication future fails")
+    void shouldLogFailedAckPublicationFuture() {
+        EventPublisher failingAckPublisher = ack -> CompletableFuture.failedFuture(
+                new IllegalStateException("ack transport down"));
+        EventLifecycleDispatcher dispatcher = new EventLifecycleDispatcher(successDispatcher(), failingAckPublisher);
+        Logger logger = (Logger) LoggerFactory.getLogger(EventLifecycleDispatcher.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            dispatcher.dispatch(event).join();
+
+            assertThat(appender.list)
+                    .anySatisfy(entry -> {
+                        assertThat(entry.getLevel()).isEqualTo(Level.ERROR);
+                        assertThat(entry.getFormattedMessage())
+                                .contains("AcceptedAck")
+                                .contains("ack transport down");
+                    });
+        } finally {
+            logger.detachAppender(appender);
+        }
     }
 
     @Test
