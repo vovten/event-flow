@@ -78,8 +78,8 @@ public record ResolvedRetryPolicy(
         if (localMaxRetries > totalRetries) {
             throw new IllegalArgumentException("localMaxRetries must not exceed totalRetries");
         }
-        if (initialDelay.isNegative()) {
-            throw new IllegalArgumentException("initialDelay must not be negative");
+        if (initialDelay.isNegative() || initialDelay.isZero()) {
+            throw new IllegalArgumentException("initialDelay must be positive");
         }
         if (multiplier < 1.0) {
             throw new IllegalArgumentException("multiplier must be >= 1.0");
