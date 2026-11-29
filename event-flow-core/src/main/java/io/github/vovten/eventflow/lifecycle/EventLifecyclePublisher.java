@@ -328,8 +328,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
             return;
         }
         if (result == null || result.isAllFailure()) {
-            updatePublishFailed(eventId, schedulerInitiated, null,
-                    result != null ? result.getSummary() : "null result");
+            updatePublishFailed(eventId, schedulerInitiated, null, describeAllFailure(result));
             return;
         }
         if (result.isPartialSuccess()) {
@@ -369,6 +368,25 @@ public final class EventLifecyclePublisher implements EventPublisher {
             log.debug("Ignoring late partial publish result for event {}: "
                     + "status is already newer or terminal", eventId);
         }
+    }
+
+    /**
+     * Builds failure details for an all-failure result so a persisted FAILED row
+     * keeps the concrete transport reason instead of only the {@code "All N failed"}
+     * summary. The summary alone cannot distinguish a full local queue from a
+     * network or configuration failure during incident analysis.
+     *
+     * @param result the all-failure result, may be null
+     * @return the summary plus the first destination failure details
+     */
+    private static String describeAllFailure(SendResults result) {
+        if (result == null) {
+            return "null result";
+        }
+        return result.getFirstFailure()
+                .map(failure -> result.getSummary() + ": "
+                        + failure.destination() + ": " + failure.errorDetails())
+                .orElseGet(result::getSummary);
     }
 
     private static String describePartialFailure(SendResults result) {

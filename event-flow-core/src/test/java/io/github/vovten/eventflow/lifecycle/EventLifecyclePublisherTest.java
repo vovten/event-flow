@@ -164,6 +164,7 @@ class EventLifecyclePublisherTest {
 
             StoredEvent stored = eventStore.findById(eventId).orElseThrow();
             assertThat(stored.status()).isEqualTo(EventStatus.FAILED);
+            assertThat(stored.errorDetails()).contains("timeout");
         }
 
         @Test
