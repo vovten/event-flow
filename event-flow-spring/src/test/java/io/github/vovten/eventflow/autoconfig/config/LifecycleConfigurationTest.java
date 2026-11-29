@@ -232,6 +232,25 @@ class LifecycleConfigurationTest {
     }
 
     @Test
+    @DisplayName("Should create a status-only AckHandler when durable retries are disabled")
+    void shouldCreateStatusOnlyAckHandlerWhenDurableRetriesDisabled() {
+        try (AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext()) {
+            addInlinedPropertiesToEnvironment(ctx,
+                    "event-flow.publisher.lifecycle.enabled=true",
+                    "event-flow.publisher.lifecycle.retry.delivery.enabled=false",
+                    "event-flow.publisher.lifecycle.retry.processing.enabled=false");
+            ctx.registerBean("properties", EventFlowProperties.class, LifecycleConfigurationTest::inMemoryProps);
+            ctx.registerBean("eventPublisher", EventPublisher.class, () -> event ->
+                    CompletableFuture.completedFuture(SendResults.empty()));
+            ctx.register(LifecycleConfiguration.class);
+            ctx.refresh();
+
+            assertThat(ctx.getBean(AckHandler.class)).isNotNull();
+            assertThat(ctx.getBeanNamesForType(EventRetryStore.class)).isEmpty();
+        }
+    }
+
+    @Test
     @DisplayName("Should create the processing scheduler without enabling delivery retries")
     void shouldCreateProcessingSchedulerWithoutDelivery() {
         try (AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext()) {

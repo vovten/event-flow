@@ -15,6 +15,7 @@ import io.github.vovten.eventflow.lifecycle.RetryWatchdogOptions;
 import io.github.vovten.eventflow.lifecycle.retry.EventRetryStore;
 import io.github.vovten.eventflow.lifecycle.retry.InMemoryEventRetryStore;
 import io.github.vovten.eventflow.lifecycle.store.InMemoryLifecycleRepository;
+import io.github.vovten.eventflow.lifecycle.store.StatusOnlyLifecycleRepository;
 import io.github.vovten.eventflow.lifecycle.store.db.JdbcEventRetryStore;
 import io.github.vovten.eventflow.lifecycle.store.db.JdbcLifecycleRepository;
 import io.github.vovten.eventflow.publisher.EventPublisher;
@@ -348,14 +349,13 @@ public class LifecycleConfiguration {
         // Durable retries are disabled, but acknowledgments must still follow the
         // "processing disabled" contract: a terminal FailureAck leaves the event
         // in FAILED, not DEAD, and DEAD is never produced without a retry row.
-        // An in-memory retry context keeps the same AckHandler transitions without
-        // creating durable retry rows or requiring the event_retry table.
-        log.info("Creating retry-aware AckHandler with in-memory retry context "
+        // A status-only repository keeps the same AckHandler transitions without
+        // creating durable retry rows, an in-memory retry store, or requiring the
+        // event_retry table.
+        log.info("Creating retry-aware AckHandler with status-only lifecycle repository "
                 + "(durable retries disabled)");
-        EventRetryStore inMemoryRetryStore = new InMemoryEventRetryStore();
-        LifecycleRepository inMemoryRepository =
-                new InMemoryLifecycleRepository(eventStore, inMemoryRetryStore);
-        return new AckHandler(inMemoryRepository, inMemoryRetryStore, service,
+        LifecycleRepository statusOnlyRepository = new StatusOnlyLifecycleRepository(eventStore);
+        return new AckHandler(statusOnlyRepository, service,
                 new AckHandlerOptions(processing.isEnabled(),
                         processing.getDefaultDelay(), processing.getMaxDelay(),
                         retry.getAckTimeout(), processing.getMaxAttempts()));

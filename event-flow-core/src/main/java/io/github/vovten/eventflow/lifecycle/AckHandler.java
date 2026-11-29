@@ -107,9 +107,40 @@ public final class AckHandler implements EventSubscriber {
                       EventRetryStore retryStore,
                       String serviceName,
                       AckHandlerOptions options) {
+        this(lifecycleRepository, retryStore, serviceName, options, true);
+    }
+
+    /**
+     * Creates a status-only, retry-aware handler without a retry store.
+     * <p>
+     * Used when durable retries are disabled but the ack transitions must keep the
+     * retry-aware processing-disabled semantics (for example, a terminal
+     * {@code FailureAck} leaves the event {@code FAILED} instead of {@code DEAD}).
+     * Stale-ack guards are not applied because there is no retry row to compare
+     * against; the conditional store transition remains the source of truth.
+     *
+     * @param lifecycleRepository status-only lifecycle facade
+     * @param serviceName         the local service name for ack filtering (must not be blank)
+     * @param options             ack handling options
+     */
+    public AckHandler(LifecycleRepository lifecycleRepository,
+                      String serviceName,
+                      AckHandlerOptions options) {
+        this(lifecycleRepository, null, serviceName, options, false);
+    }
+
+    private AckHandler(LifecycleRepository lifecycleRepository,
+                       EventRetryStore retryStore,
+                       String serviceName,
+                       AckHandlerOptions options,
+                       boolean requireRetryStore) {
         this.lifecycleRepository = Objects.requireNonNull(lifecycleRepository,
                 "lifecycleRepository must not be null");
-        this.retryStore = Objects.requireNonNull(retryStore, "retryStore must not be null");
+        if (requireRetryStore) {
+            this.retryStore = Objects.requireNonNull(retryStore, "retryStore must not be null");
+        } else {
+            this.retryStore = retryStore;
+        }
         this.options = Objects.requireNonNull(options, "options must not be null");
         if (serviceName == null || serviceName.isBlank()) {
             throw new IllegalArgumentException("serviceName must not be null or blank");
@@ -296,6 +327,9 @@ public final class AckHandler implements EventSubscriber {
     }
 
     private boolean isStale(UUID eventId, RetryKind retryKind, int attempt, String eventType) {
+        if (retryStore == null) {
+            return false;
+        }
         return retryStore.find(eventId, retryKind)
                 .filter(row -> attempt < row.attempt())
                 .map(row -> {
