@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- When durable retries are disabled, the ack handler now uses a dedicated `StatusOnlyLifecycleRepository` instead of an `InMemoryLifecycleRepository` wrapping the JDBC event store. The old fallback held a global monitor during JDBC status transitions, serializing all acknowledgments, and allocated an unused in-memory retry store.
 
 ## [1.4.0] - 2026-11-29
 
