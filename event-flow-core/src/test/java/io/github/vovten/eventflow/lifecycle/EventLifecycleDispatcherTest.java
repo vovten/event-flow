@@ -110,6 +110,19 @@ class EventLifecycleDispatcherTest {
     }
 
     @Test
+    @DisplayName("Should skip AcceptedAck when accepted ack publishing is disabled")
+    void shouldSkipAcceptedAckWhenDisabled() {
+        EventDispatcher origin = successDispatcher();
+        EventLifecycleDispatcher dispatcher = new EventLifecycleDispatcher(
+                origin, ackPublisher, LifecycleResolver.standard(), false);
+
+        dispatcher.dispatch(event).join();
+
+        assertThat(publishedAcks).hasSize(1);
+        assertThat(publishedAcks.get(0)).isInstanceOf(SuccessAck.class);
+    }
+
+    @Test
     @DisplayName("Should publish NoHandlerAck when no handler is resolved")
     void shouldPublishNoHandlerAckWhenNoHandlers() {
         EventDispatcher origin = new TestDispatcher(e -> CompletableFuture.completedFuture(HandlerResults.empty()));

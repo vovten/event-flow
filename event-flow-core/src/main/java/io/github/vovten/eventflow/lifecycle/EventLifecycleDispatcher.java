@@ -58,6 +58,7 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
     private final EventDispatcher origin;
     private final EventPublisher ackPublisher;
     private final LifecycleResolver lifecycleResolver;
+    private final boolean acceptedAckEnabled;
 
     /**
      * Creates a new EventLifecycleDispatcher with the standard lifecycle resolver.
@@ -78,9 +79,25 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
      */
     public EventLifecycleDispatcher(EventDispatcher origin, EventPublisher ackPublisher,
                                      LifecycleResolver lifecycleResolver) {
+        this(origin, ackPublisher, lifecycleResolver, true);
+    }
+
+    /**
+     * Creates a new EventLifecycleDispatcher with a custom lifecycle resolver and
+     * control over the synchronous {@code AcceptedAck}.
+     *
+     * @param origin             the dispatcher to delegate to
+     * @param ackPublisher       the publisher for sending acknowledgment events
+     * @param lifecycleResolver  the lifecycle resolver strategy (must not be null)
+     * @param acceptedAckEnabled whether to publish {@code AcceptedAck} before
+     *                           handler execution
+     */
+    public EventLifecycleDispatcher(EventDispatcher origin, EventPublisher ackPublisher,
+                                     LifecycleResolver lifecycleResolver, boolean acceptedAckEnabled) {
         this.origin = Objects.requireNonNull(origin, "origin must not be null");
         this.ackPublisher = Objects.requireNonNull(ackPublisher, "ackPublisher must not be null");
         this.lifecycleResolver = Objects.requireNonNull(lifecycleResolver, "lifecycleResolver must not be null");
+        this.acceptedAckEnabled = acceptedAckEnabled;
     }
 
     @Override
@@ -92,7 +109,9 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
         }
         String originalService = extractOriginalService(event);
         RetryContext retryContext = resolveRetryContext(event);
-        publishAcceptedAck(event, originalService, retryContext);
+        if (acceptedAckEnabled) {
+            publishAcceptedAck(event, originalService, retryContext);
+        }
         return origin.dispatch(event)
                 .whenComplete((results, error) ->
                         publishLifecycleAck(event, originalService, retryContext, results, error));

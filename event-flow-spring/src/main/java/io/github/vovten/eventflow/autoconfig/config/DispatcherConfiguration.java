@@ -5,6 +5,7 @@ import io.github.vovten.eventflow.autoconfig.transport.InTransportFactory;
 import io.github.vovten.eventflow.dispatcher.EventDispatcher;
 import io.github.vovten.eventflow.dispatcher.EventDispatcherBuilder;
 import io.github.vovten.eventflow.lifecycle.EventLifecycleDispatcher;
+import io.github.vovten.eventflow.lifecycle.LifecycleResolver;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.registry.EventHandlerRegistry;
 import io.github.vovten.eventflow.retry.RetryDelayScheduler;
@@ -99,8 +100,13 @@ public class DispatcherConfiguration {
 
         // Wrap with lifecycle tracking if enabled and ack publisher is available
         if (ackPublisher != null && properties.getDispatcher().getLifecycle().isEnabled()) {
-            dispatcher = new EventLifecycleDispatcher(dispatcher, ackPublisher);
-            log.info("Wrapped EventDispatcher with EventLifecycleDispatcher (ack publisher available)");
+            boolean acceptedAckEnabled = properties.getDispatcher().getLifecycle().isAcceptedAckEnabled();
+            dispatcher = new EventLifecycleDispatcher(dispatcher, ackPublisher,
+                    LifecycleResolver.standard(),
+                    acceptedAckEnabled);
+            log.info("Wrapped EventDispatcher with EventLifecycleDispatcher "
+                    + "(ack publisher available, acceptedAck={})",
+                    acceptedAckEnabled);
         } else if (properties.getDispatcher().getLifecycle().isEnabled()) {
             log.warn("Lifecycle tracking enabled but no EventPublisher available for ack events");
         }

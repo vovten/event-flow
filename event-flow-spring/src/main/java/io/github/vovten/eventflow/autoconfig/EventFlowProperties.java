@@ -721,6 +721,19 @@ public class EventFlowProperties {
      */
     public static class LifecycleConfig {
         private boolean enabled = false;
+        /**
+         * Whether the dispatcher publishes an {@code AcceptedAck} before handler
+         * execution.
+         * <p>
+         * The accepted ack confirms delivery independently of the processing
+         * outcome and is required when a delivery watchdog or delivery retry
+         * policy relies on it. It also doubles the ack traffic and the lifecycle
+         * store writes for every managed event. Disabling it is safe when the
+         * terminal {@code SuccessAck}/{@code FailureAck} is sufficient, for
+         * example when durable delivery retries and the watchdog are disabled.
+         * Defaults to {@code true} to preserve the documented lifecycle contract.
+         */
+        private boolean acceptedAckEnabled = true;
         private ProcessingRetryConfig retry = new ProcessingRetryConfig();
 
         public boolean isEnabled() {
@@ -729,6 +742,14 @@ public class EventFlowProperties {
 
         public void setEnabled(boolean enabled) {
             this.enabled = enabled;
+        }
+
+        public boolean isAcceptedAckEnabled() {
+            return acceptedAckEnabled;
+        }
+
+        public void setAcceptedAckEnabled(boolean acceptedAckEnabled) {
+            this.acceptedAckEnabled = acceptedAckEnabled;
         }
 
         public ProcessingRetryConfig getRetry() {
@@ -743,6 +764,7 @@ public class EventFlowProperties {
         public String toString() {
             return "LifecycleConfig{" +
                     "enabled=" + enabled +
+                    ", acceptedAckEnabled=" + acceptedAckEnabled +
                     ", retry=" + retry +
                     '}';
         }
