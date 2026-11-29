@@ -49,6 +49,12 @@ import java.util.stream.Collectors;
  * scheduled, because it would duplicate delivery to the destinations that already
  * received the event; an operator decides how to recover.
  * <p>
+ * When no {@link LifecycleRepository} is configured (durable delivery retries are
+ * disabled), an all-failure publish is terminal: the event is marked
+ * {@link EventStatus#FAILED} and nothing re-publishes it. With a repository, the
+ * same failure records a {@code DELIVERY} retry row and the durable scheduler owns
+ * the next attempt.
+ * <p>
  * Lifecycle-store updates after a publish complete are executed on a dedicated
  * daemon executor ({@code event-flow-store-updater-*}), so transport completion
  * threads (Kafka producer callbacks, Netty event loops) are never blocked by a

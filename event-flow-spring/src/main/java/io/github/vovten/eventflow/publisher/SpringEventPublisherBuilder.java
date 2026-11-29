@@ -38,6 +38,7 @@ import java.util.Set;
  *   <li>Base {@link ChannelEventPublisher}</li>
  *   <li>Custom decorators (applied in order added)</li>
  *   <li>{@link RetryEventPublisher} (if enabled)</li>
+ *   <li>{@link io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher} (if enabled)</li>
  *   <li>{@link LoggingEventPublisher} (if enabled)</li>
  *   <li>{@link TransactionalEventPublisher} (if enabled) — always outermost</li>
  * </ol>
