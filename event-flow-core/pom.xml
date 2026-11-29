@@ -100,6 +100,13 @@
             <artifactId>caffeine</artifactId>
         </dependency>
 
+        <!-- Micrometer (optional observability; consumers bring their own registry) -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-core</artifactId>
+            <optional>true</optional>
+        </dependency>
+
         <!-- Testing -->
         <dependency>
             <groupId>ch.qos.logback</groupId>

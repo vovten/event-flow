@@ -2,15 +2,24 @@ package io.github.vovten.eventflow.transport.outgoing;
 
 import io.github.vovten.eventflow.event.AbstractTraceableEvent;
 import io.github.vovten.eventflow.event.Event;
+import io.github.vovten.eventflow.lifecycle.AcceptedAck;
+import io.github.vovten.eventflow.metrics.MicrometerEventFlowMetrics;
 import io.github.vovten.eventflow.transport.SendResult;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.BlockingDeque;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.LinkedBlockingDeque;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -59,6 +68,66 @@ class LocalQueueOutTransportTest {
         SendResult result = future.join();
         assertFalse(result.success());
         assertTrue(result.errorDetails().contains("Queue is full"));
+    }
+
+    @Nested
+    @DisplayName("Metrics Tests")
+    class MetricsTest {
+
+        @Test
+        @DisplayName("Should count enqueued and rejected events by kind")
+        void shouldCountEnqueuedAndRejectedEvents() {
+            // Arrange
+            SimpleMeterRegistry registry = new SimpleMeterRegistry();
+            BlockingDeque<Event> queue = new LinkedBlockingDeque<>(2);
+            LocalQueueOutTransport transport = new LocalQueueOutTransport(
+                    queue, new MicrometerEventFlowMetrics(registry));
+
+            // Act
+            transport.send(new TestEvent("test1"));
+            transport.send(new TestEvent("test2"));
+            transport.send(new TestEvent("test3"));
+
+            // Assert
+            assertThat(enqueuedCounter(registry, "business").count()).isEqualTo(2.0);
+            assertThat(rejectedCounter(registry, "business").count()).isEqualTo(1.0);
+        }
+
+        @Test
+        @DisplayName("Should count ack events with kind=ack")
+        void shouldCountAckEventsWithAckKind() {
+            // Arrange
+            SimpleMeterRegistry registry = new SimpleMeterRegistry();
+            BlockingDeque<Event> queue = new LinkedBlockingDeque<>(10);
+            LocalQueueOutTransport transport = new LocalQueueOutTransport(
+                    queue, new MicrometerEventFlowMetrics(registry));
+            AcceptedAck ack = new AcceptedAck(
+                    UUID.randomUUID(), UUID.randomUUID(), "TestEvent", "test-service",
+                    1, 0L, List.of(), Instant.now());
+
+            // Act
+            transport.send(ack);
+
+            // Assert
+            assertThat(enqueuedCounter(registry, "ack").count()).isEqualTo(1.0);
+            assertThat(registry.find("event-flow.queue.rejected").counters()).isEmpty();
+        }
+
+        private static Counter enqueuedCounter(SimpleMeterRegistry registry, String kind) {
+            return registry.get("event-flow.queue.enqueued")
+                    .tag("kind", kind)
+                    .tag("side", "publisher")
+                    .tag("transport", "local-queue")
+                    .counter();
+        }
+
+        private static Counter rejectedCounter(SimpleMeterRegistry registry, String kind) {
+            return registry.get("event-flow.queue.rejected")
+                    .tag("kind", kind)
+                    .tag("side", "publisher")
+                    .tag("transport", "local-queue")
+                    .counter();
+        }
     }
 
     /**

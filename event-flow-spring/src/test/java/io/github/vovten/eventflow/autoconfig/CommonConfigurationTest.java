@@ -2,7 +2,11 @@ package io.github.vovten.eventflow.autoconfig;
 
 import io.github.vovten.eventflow.autoconfig.config.CommonConfiguration;
 import io.github.vovten.eventflow.autoconfig.config.SerializerConfiguration;
+import io.github.vovten.eventflow.metrics.EventFlowMetrics;
+import io.github.vovten.eventflow.metrics.MicrometerEventFlowMetrics;
 import io.github.vovten.eventflow.transport.DefaultLocalQueueProvider;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -46,6 +50,56 @@ class CommonConfigurationTest {
             // then
             assertThat(executor).isNotNull();
             assertThat(executor.isShutdown()).isFalse();
+        }
+    }
+
+    @Test
+    @DisplayName("Should create no-op metrics when no MeterRegistry bean exists")
+    void shouldCreateNoopMetricsWhenNoRegistryExists() {
+        // given
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            TestPropertySourceUtils.addInlinedPropertiesToEnvironment(context, "event-flow.enabled=true");
+
+            EventFlowProperties properties = new EventFlowProperties();
+            context.registerBean(EventFlowProperties.class, () -> properties);
+            context.registerBean(SerializerConfiguration.class, () -> new SerializerConfiguration(Map.of(), properties));
+            context.register(CommonConfiguration.class);
+            context.refresh();
+
+            // when
+            EventFlowMetrics metrics = context.getBean(EventFlowMetrics.class);
+
+            // then
+            assertThat(metrics).isSameAs(EventFlowMetrics.NOOP);
+        }
+    }
+
+    @Test
+    @DisplayName("Should create Micrometer metrics when a MeterRegistry bean exists")
+    void shouldCreateMicrometerMetricsWhenRegistryExists() {
+        // given
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            TestPropertySourceUtils.addInlinedPropertiesToEnvironment(context, "event-flow.enabled=true");
+
+            EventFlowProperties properties = new EventFlowProperties();
+            SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+            context.registerBean(EventFlowProperties.class, () -> properties);
+            context.registerBean(SerializerConfiguration.class, () -> new SerializerConfiguration(Map.of(), properties));
+            context.registerBean(MeterRegistry.class, () -> meterRegistry);
+            context.register(CommonConfiguration.class);
+            context.refresh();
+
+            // when
+            EventFlowMetrics metrics = context.getBean(EventFlowMetrics.class);
+            metrics.queueEnqueued(EventFlowMetrics.KIND_BUSINESS, EventFlowMetrics.SIDE_PUBLISHER, "local-queue");
+
+            // then
+            assertThat(metrics).isInstanceOf(MicrometerEventFlowMetrics.class);
+            assertThat(meterRegistry.get("event-flow.queue.enqueued")
+                    .tag("kind", "business")
+                    .tag("side", "publisher")
+                    .tag("transport", "local-queue")
+                    .counter().count()).isEqualTo(1.0);
         }
     }
 

@@ -12,16 +12,19 @@ import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.lifecycle.store.EventStatus;
 import io.github.vovten.eventflow.lifecycle.store.InMemoryEventStore;
 import io.github.vovten.eventflow.lifecycle.store.StoredEvent;
+import io.github.vovten.eventflow.metrics.MicrometerEventFlowMetrics;
 import io.github.vovten.eventflow.transport.OutTransport;
 import io.github.vovten.eventflow.transport.SendResult;
 import io.github.vovten.eventflow.transport.SendResults;
 import io.github.vovten.eventflow.util.EventUtils;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Set;
@@ -30,6 +33,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anySet;
@@ -164,6 +168,29 @@ class EventLifecyclePublisherTest {
 
             StoredEvent stored = eventStore.findById(eventId).orElseThrow();
             assertThat(stored.status()).isEqualTo(EventStatus.FAILED);
+        }
+
+        @Test
+        @DisplayName("Should count publish failure with the failing destination as transport tag")
+        void shouldCountPublishFailureWithDestinationTag() {
+            // Arrange
+            SimpleMeterRegistry registry = new SimpleMeterRegistry();
+            EventPublisher origin = e -> CompletableFuture.completedFuture(
+                    SendResults.of(List.of(SendResult.failure("local-queue", "timeout"))));
+            EventLifecyclePublisher publisher = new EventLifecyclePublisher(
+                    origin, eventStore, "test-service",
+                    LifecycleResolver.standard(), null, null,
+                    new MicrometerEventFlowMetrics(registry));
+
+            // Act
+            publisher.publish(event).join();
+
+            // Assert
+            await().atMost(Duration.ofSeconds(1)).untilAsserted(() ->
+                    assertThat(registry.get("event-flow.publish.failed")
+                            .tag("transport", "local-queue").counter().count())
+                            .isEqualTo(1.0));
+            assertThat(registry.get("event-flow.publish.failed").counters()).hasSize(1);
         }
 
         @Test

@@ -87,6 +87,13 @@
             <optional>true</optional>
         </dependency>
 
+        <!-- Micrometer (optional observability wiring; consumers bring their own registry) -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-core</artifactId>
+            <optional>true</optional>
+        </dependency>
+
         <!-- Testing -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

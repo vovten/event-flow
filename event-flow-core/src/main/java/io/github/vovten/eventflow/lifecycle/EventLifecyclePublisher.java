@@ -7,8 +7,10 @@ import io.github.vovten.eventflow.lifecycle.retry.RetryReason;
 import io.github.vovten.eventflow.lifecycle.store.EventStatus;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import io.github.vovten.eventflow.lifecycle.store.StoredEvent;
+import io.github.vovten.eventflow.metrics.EventFlowMetrics;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.retry.RetryMetadata;
+import io.github.vovten.eventflow.transport.SendResult;
 import io.github.vovten.eventflow.transport.SendResults;
 import io.github.vovten.eventflow.util.EventUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -111,6 +113,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
     private final LifecycleResolver lifecycleResolver;
     private final LifecycleRepository lifecycleRepository;
     private final EventLifecyclePublisherOptions options;
+    private final EventFlowMetrics metrics;
 
     /**
      * Creates a new EventLifecyclePublisher with the standard lifecycle resolver.
@@ -164,13 +167,35 @@ public final class EventLifecyclePublisher implements EventPublisher {
      * @param options             publisher retry options, or null for legacy mode
      */
     public EventLifecyclePublisher(EventPublisher origin, EventStore eventStore, String service,
-                                   LifecycleResolver lifecycleResolver,
-                                   LifecycleRepository lifecycleRepository,
-                                   EventLifecyclePublisherOptions options) {
+                                    LifecycleResolver lifecycleResolver,
+                                    LifecycleRepository lifecycleRepository,
+                                    EventLifecyclePublisherOptions options) {
+        this(origin, eventStore, service, lifecycleResolver, lifecycleRepository, options,
+                EventFlowMetrics.NOOP);
+    }
+
+    /**
+     * Creates a retry-aware publisher with a custom lifecycle resolver and metrics.
+     *
+     * @param origin              the underlying publisher to delegate to
+     * @param eventStore          the event store for persistence
+     * @param service             the service name for ack filtering and retry ownership
+     *                            (must not be blank when retry routing is enabled)
+     * @param lifecycleResolver   the lifecycle resolver strategy (must not be null)
+     * @param lifecycleRepository transactional lifecycle facade, or null for legacy mode
+     * @param options             publisher retry options, or null for legacy mode
+     * @param metrics             metrics facade for publish-failure counters
+     */
+    public EventLifecyclePublisher(EventPublisher origin, EventStore eventStore, String service,
+                                    LifecycleResolver lifecycleResolver,
+                                    LifecycleRepository lifecycleRepository,
+                                    EventLifecyclePublisherOptions options,
+                                    EventFlowMetrics metrics) {
         this.service = service;
         this.origin = Objects.requireNonNull(origin, "origin must not be null");
         this.eventStore = Objects.requireNonNull(eventStore, "eventStore must not be null");
         this.lifecycleResolver = Objects.requireNonNull(lifecycleResolver, "lifecycleResolver must not be null");
+        this.metrics = Objects.requireNonNull(metrics, "metrics must not be null");
         if ((lifecycleRepository == null) != (options == null)) {
             throw new IllegalArgumentException(
                     "lifecycleRepository and options must be either both set or both null");
@@ -321,18 +346,21 @@ public final class EventLifecyclePublisher implements EventPublisher {
     }
 
     private void updatePublishResult(UUID eventId, int attempt, boolean schedulerInitiated,
-                                     SendResults result, Throwable error) {
+                                      SendResults result, Throwable error) {
         if (error != null) {
+            metrics.publishFailed(EventFlowMetrics.TRANSPORT_UNKNOWN);
             updatePublishFailed(eventId, schedulerInitiated,
                     error.getClass().getName(), error.getMessage());
             return;
         }
         if (result == null || result.isAllFailure()) {
+            metrics.publishFailed(firstFailedDestination(result));
             updatePublishFailed(eventId, schedulerInitiated, null,
                     result != null ? result.getSummary() : "null result");
             return;
         }
         if (result.isPartialSuccess()) {
+            metrics.publishFailed(firstFailedDestination(result));
             markPartiallyFailed(eventId, result);
             return;
         }
@@ -341,6 +369,16 @@ public final class EventLifecyclePublisher implements EventPublisher {
         } else {
             markPublished(eventId);
         }
+    }
+
+    private static String firstFailedDestination(SendResults result) {
+        if (result == null) {
+            return EventFlowMetrics.TRANSPORT_UNKNOWN;
+        }
+        return result.getFailures().stream()
+                .findFirst()
+                .map(SendResult::destination)
+                .orElse(EventFlowMetrics.TRANSPORT_UNKNOWN);
     }
 
     /**

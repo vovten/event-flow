@@ -6,11 +6,16 @@ import io.github.vovten.eventflow.autoconfig.transport.incoming.LocalQueueInTran
 import io.github.vovten.eventflow.autoconfig.transport.outgoing.BroadcastKafkaOutTransportFactory;
 import io.github.vovten.eventflow.autoconfig.transport.outgoing.KafkaOutTransportFactory;
 import io.github.vovten.eventflow.autoconfig.transport.outgoing.LocalQueueOutTransportFactory;
+import io.github.vovten.eventflow.metrics.EventFlowMetrics;
+import io.github.vovten.eventflow.metrics.MicrometerEventFlowMetrics;
 import io.github.vovten.eventflow.serialization.EventSerializerFactory;
 import io.github.vovten.eventflow.transport.DefaultLocalQueueProvider;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.BeanFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -53,33 +58,61 @@ public class CommonConfiguration {
     }
 
     /**
+     * Creates metrics facade for event-flow internals.
+     * <p>
+     * Uses a {@link MicrometerEventFlowMetrics} when a {@code MeterRegistry}
+     * bean is available (e.g. Spring Boot Actuator), and the {@link EventFlowMetrics#NOOP}
+     * facade otherwise, so applications without Micrometer are unaffected.
+     * The {@code @ConditionalOnClass} guard keeps this method from being
+     * resolved when Micrometer is not on the classpath.
+     *
+     * @param meterRegistry provider of the optional Micrometer registry
+     * @return metrics facade, never null
+     */
+    @Bean
+    @ConditionalOnClass(name = "io.micrometer.core.instrument.MeterRegistry")
+    public EventFlowMetrics eventFlowMetrics(ObjectProvider<MeterRegistry> meterRegistry) {
+        MeterRegistry registry = meterRegistry.getIfAvailable();
+        if (registry == null) {
+            log.info("No MeterRegistry bean found, event-flow metrics are disabled");
+            return EventFlowMetrics.NOOP;
+        }
+        log.info("Wiring event-flow metrics to MeterRegistry");
+        return new MicrometerEventFlowMetrics(registry);
+    }
+
+    /**
      * Creates queue provider for local-queue transports with configured capacity.
      * Uses capacity from first configured transport or default value.
      * Always created to support local-queue transports even when event-flow is disabled.
      *
+     * @param metrics optional metrics facade; when the metrics bean is absent
+     *                (no Micrometer on the classpath), the no-op facade is used
      * @return queue provider for local-queue transports
      */
     @Bean
     @ConditionalOnMissingBean
-    public DefaultLocalQueueProvider queueProvider() {
+    public DefaultLocalQueueProvider queueProvider(ObjectProvider<EventFlowMetrics> metrics) {
         int capacity = properties.getDispatcher().getTransports().stream()
                 .filter(config -> "local-queue".equalsIgnoreCase(config.getName()))
                 .findFirst()
                 .map(EventFlowProperties.TransportConfig::getCapacity)
                 .orElse(1000);
         log.info("Creating QueueProvider with capacity: {}", capacity);
-        return new DefaultLocalQueueProvider(capacity);
+        return new DefaultLocalQueueProvider(capacity, metrics.getIfAvailable(() -> EventFlowMetrics.NOOP));
     }
 
     /**
      * Creates factory for local-queue publisher transports.
      *
      * @param queueProvider queue provider for local-queue transports
+     * @param metrics       optional metrics facade; falls back to the no-op facade
      * @return local-queue publisher transport factory
      */
     @Bean
-    public LocalQueueOutTransportFactory localQueuePublisherTransportFactory(DefaultLocalQueueProvider queueProvider) {
-        return new LocalQueueOutTransportFactory(queueProvider);
+    public LocalQueueOutTransportFactory localQueuePublisherTransportFactory(
+            DefaultLocalQueueProvider queueProvider, ObjectProvider<EventFlowMetrics> metrics) {
+        return new LocalQueueOutTransportFactory(queueProvider, metrics.getIfAvailable(() -> EventFlowMetrics.NOOP));
     }
 
     /**
