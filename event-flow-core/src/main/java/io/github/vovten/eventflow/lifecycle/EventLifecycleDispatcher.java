@@ -8,6 +8,7 @@ import io.github.vovten.eventflow.event.TraceableEvent;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.retry.RetryKind;
 import io.github.vovten.eventflow.transport.AsyncEventConsumer;
+import io.github.vovten.eventflow.transport.SendResults;
 import io.github.vovten.eventflow.retry.RetryMetadata;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
@@ -119,7 +120,7 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
                     event.channels(),
                     Instant.now()
             );
-            ackPublisher.publish(accepted);
+            observeAckPublish("AcceptedAck", eventId, ackPublisher.publish(accepted));
             log.debug("Published AcceptedAck for event: {} ({})", eventId, event.type().getSimpleName());
         } catch (Exception e) {
             log.error("Failed to publish AcceptedAck for {}", eventId, e);
@@ -257,11 +258,53 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
                     retryContext.retryKind(),
                     retryContext.attempt()
             );
-            ackPublisher.publish(handled);
+            observeAckPublish("SuccessAck", eventId, ackPublisher.publish(handled));
             log.debug("Published SuccessAck for event: {} ({})", eventId, event.type().getSimpleName());
         } catch (Exception e) {
             log.error("Failed to publish SuccessAck for {}", eventId, e);
         }
+    }
+
+    /**
+     * Observes the asynchronous result of an acknowledgment publication.
+     * <p>
+     * Acks are fire-and-forget: a full local queue or a transport failure returned
+     * as an all-failure result would otherwise disappear without any diagnostic.
+     * This logs the concrete first failure so a lost {@code SuccessAck} that leaves
+     * an event {@code ACCEPTED} can be traced back to its cause.
+     *
+     * @param ackType ack event type for the diagnostic
+     * @param eventId original event identifier
+     * @param future  publication future, may be null from a misbehaving publisher
+     */
+    private void observeAckPublish(String ackType, UUID eventId,
+                                   CompletableFuture<SendResults> future) {
+        if (future == null) {
+            log.error("Failed to publish {} for event {}: publisher returned a null future",
+                    ackType, eventId);
+            return;
+        }
+        future.whenComplete((results, error) -> {
+            if (error != null) {
+                log.error("Failed to publish {} for event {}: {}", ackType, eventId,
+                        error.getMessage(), error);
+                return;
+            }
+            if (results == null || results.isAllFailure()) {
+                log.error("Failed to publish {} for event {}: {}", ackType, eventId,
+                        describeAckFailure(results));
+            }
+        });
+    }
+
+    private static String describeAckFailure(SendResults results) {
+        if (results == null) {
+            return "publisher returned a null result";
+        }
+        return results.getFirstFailure()
+                .map(failure -> results.getSummary() + ": "
+                        + failure.destination() + ": " + failure.errorDetails())
+                .orElseGet(results::getSummary);
     }
 
     private void publishFailedAck(Event event, String originalService, RetryContext retryContext,
@@ -286,7 +329,7 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
                     retryAfterMs,
                     policyName
             );
-            ackPublisher.publish(failed);
+            observeAckPublish("FailureAck", eventId, ackPublisher.publish(failed));
             String eventName = event.type().getSimpleName();
             log.warn("Published FailureAck for event: {} ({}) — {}", eventId, eventName, errorMessage);
         } catch (Exception e) {
@@ -306,7 +349,7 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
                     event.channels(),
                     Instant.now()
             );
-            ackPublisher.publish(noHandler);
+            observeAckPublish("NoHandlerAck", eventId, ackPublisher.publish(noHandler));
             log.warn("Published NoHandlerAck for event: {} ({})", eventId, event.type().getSimpleName());
         } catch (Exception e) {
             log.error("Failed to publish NoHandlerAck for {}", eventId, e);
