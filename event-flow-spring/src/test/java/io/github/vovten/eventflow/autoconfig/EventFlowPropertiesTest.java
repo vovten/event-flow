@@ -41,6 +41,8 @@ class EventFlowPropertiesTest {
         assertThat(eventFlowProperties.getPublisher().getRetry().getJitter()).isEqualTo(0.15);
         assertThat(eventFlowProperties.getPublisher().getChannels()).isEmpty();
         assertThat(eventFlowProperties.getDispatcher().isEnabled()).isFalse();
+        assertThat(eventFlowProperties.getDispatcher().getThreadPool().getExecutorType())
+                .isEqualTo("virtual");
         assertThat(eventFlowProperties.getDispatcher().getThreadPool().getCoreSize()).isEqualTo(4);
         assertThat(eventFlowProperties.getDispatcher().getThreadPool().getMaxSize()).isEqualTo(16);
         assertThat(eventFlowProperties.getDispatcher().getThreadPool().getQueueCapacity()).isEqualTo(100);

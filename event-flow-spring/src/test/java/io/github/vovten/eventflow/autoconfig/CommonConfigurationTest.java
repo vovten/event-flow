@@ -30,6 +30,7 @@ class CommonConfigurationTest {
             TestPropertySourceUtils.addInlinedPropertiesToEnvironment(context, "event-flow.enabled=true");
 
             EventFlowProperties properties = new EventFlowProperties();
+            properties.getDispatcher().getThreadPool().setExecutorType("platform");
             properties.getDispatcher().getThreadPool().setCoreSize(2);
             properties.getDispatcher().getThreadPool().setMaxSize(8);
             properties.getDispatcher().getThreadPool().setQueueCapacity(50);

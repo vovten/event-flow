@@ -800,10 +800,27 @@ public class EventFlowProperties {
      * Thread pool configuration for dispatcher.
      */
     public static class ThreadPoolConfig {
-        private int coreSize = 4;
-        private int maxSize = 16;
-        private int queueCapacity = 100;
-        private int keepAliveSeconds = 60;
+        public static final int DEFAULT_CORE_SIZE = 4;
+        public static final int DEFAULT_MAX_SIZE = 16;
+        public static final int DEFAULT_QUEUE_CAPACITY = 100;
+        public static final int DEFAULT_KEEP_ALIVE_SECONDS = 60;
+
+        /**
+         * Dispatcher executor implementation: {@code virtual} (default) or
+         * {@code platform}.
+         * <p>
+         * Virtual threads are the default and use {@link #getConcurrencyLimit()}
+         * for backpressure. The platform executor uses {@link #getCoreSize()},
+         * {@link #getMaxSize()}, {@link #getQueueCapacity()} and
+         * {@link #getKeepAliveSeconds()}. Setting platform-only fields while
+         * {@code executor-type=virtual} (or vice versa) fails at startup instead
+         * of being silently ignored.
+         */
+        private String executorType = "virtual";
+        private int coreSize = DEFAULT_CORE_SIZE;
+        private int maxSize = DEFAULT_MAX_SIZE;
+        private int queueCapacity = DEFAULT_QUEUE_CAPACITY;
+        private int keepAliveSeconds = DEFAULT_KEEP_ALIVE_SECONDS;
         /**
          * Maximum number of concurrent handler executions.
          * Provides backpressure when using virtual thread executors.
@@ -817,6 +834,14 @@ public class EventFlowProperties {
          * </ul>
          */
         private int concurrencyLimit = 0;
+
+        public String getExecutorType() {
+            return executorType;
+        }
+
+        public void setExecutorType(String executorType) {
+            this.executorType = executorType;
+        }
 
         public int getCoreSize() {
             return coreSize;

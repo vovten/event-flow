@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-_Nothing yet._
+### Added
+
+- `event-flow.dispatcher.thread-pool.executor-type` (`virtual` by default, or `platform`). The platform executor honors `core-size`, `max-size`, `queue-capacity` (0 uses `SynchronousQueue`) and `keep-alive-seconds`; virtual threads keep using `concurrency-limit` for backpressure.
+
+### Changed
+
+- `event-flow.dispatcher.thread-pool.core-size`, `max-size`, `queue-capacity` and `keep-alive-seconds` are no longer silently ignored in virtual mode. Incompatible combinations (platform-only fields with `executor-type=virtual`, or `concurrency-limit` with `executor-type=platform`) fail at startup with an explicit message.
 
 ## [1.4.0] - 2026-11-29
 

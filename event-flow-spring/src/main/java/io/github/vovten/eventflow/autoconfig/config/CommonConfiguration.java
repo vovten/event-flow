@@ -1,6 +1,7 @@
 package io.github.vovten.eventflow.autoconfig.config;
 
 import io.github.vovten.eventflow.autoconfig.EventFlowProperties;
+import io.github.vovten.eventflow.autoconfig.EventFlowProperties.ThreadPoolConfig;
 import io.github.vovten.eventflow.autoconfig.transport.incoming.KafkaInTransportFactory;
 import io.github.vovten.eventflow.autoconfig.transport.incoming.LocalQueueInTransportFactory;
 import io.github.vovten.eventflow.autoconfig.transport.outgoing.BroadcastKafkaOutTransportFactory;
@@ -18,7 +19,6 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.DependsOn;
 
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * Auto-configuration for common components: executor service and local-queue transports.
@@ -42,14 +42,21 @@ public class CommonConfiguration {
     /**
      * Creates executor service for async event delivery.
      * <p>
-     * Uses virtual threads by default for optimal I/O-bound performance.
+     * Virtual threads are the default. Set
+     * {@code event-flow.dispatcher.thread-pool.executor-type=platform} to use a
+     * bounded platform-thread pool with the configured core/max/queue values.
+     * Incompatible combinations fail at startup instead of being ignored.
      *
      * @return executor service for dispatcher
      */
     @Bean("dispatcherExecutor")
     public ExecutorService dispatcherExecutor() {
-        log.info("Creating dispatcher executor with virtual threads");
-        return Executors.newVirtualThreadPerTaskExecutor();
+        ThreadPoolConfig config = properties.getDispatcher().getThreadPool();
+        log.info("Creating dispatcher executor: type={}, core={}, max={}, queue={}, keepAlive={}s, concurrencyLimit={}",
+                config.getExecutorType(), config.getCoreSize(), config.getMaxSize(),
+                config.getQueueCapacity(), config.getKeepAliveSeconds(),
+                config.getConcurrencyLimit());
+        return DispatcherExecutorFactory.create(config);
     }
 
     /**

@@ -222,20 +222,21 @@ event-flow:
 
     # Thread pool configuration for async event delivery
     thread-pool:
-      # Core pool size (minimum number of threads)
-      # Note: When using virtual threads (default), this setting is ignored
+      # Executor implementation: virtual (default) or platform.
+      # virtual uses concurrency-limit for backpressure.
+      # platform uses core-size/max-size/queue-capacity/keep-alive-seconds.
+      # Incompatible combinations fail at startup instead of being ignored.
+      executor-type: virtual
+      # Platform only: core pool size (minimum number of threads)
       core-size: 4
-      # Maximum pool size (maximum number of threads)
-      # Note: When using virtual threads (default), this setting is ignored
+      # Platform only: maximum pool size (maximum number of threads)
       max-size: 16
-      # Task queue capacity (max events waiting to be processed)
-      # Note: When using virtual threads (default), this setting is ignored
+      # Platform only: task queue capacity (0 = SynchronousQueue)
       queue-capacity: 100
-      # Keep-alive time for idle threads in seconds
-      # Note: When using virtual threads (default), this setting is ignored
+      # Platform only: keep-alive time for idle threads in seconds
       keep-alive-seconds: 60
       # Maximum number of concurrent handler executions.
-      # Provides backpressure when using virtual thread executors.
+      # Virtual only: provides backpressure for the virtual-thread executor.
       # When 0 (default), no limit is applied.
       #
       # Recommended values:

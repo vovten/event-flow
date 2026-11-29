@@ -92,11 +92,12 @@ See [`event-flow.yml`](src/main/resources/event-flow.yml) for all available opti
 | `event-flow.publisher.retry.max-attempts` | `3` | Maximum retry attempts |
 | `event-flow.publisher.retry.initial-delay` | `100ms` | Initial delay between retries |
 | `event-flow.publisher.retry.multiplier` | `2.0` | Exponential backoff multiplier |
-| `event-flow.dispatcher.thread-pool.core-size` | `4` | Thread pool core size (ignored with virtual threads) |
-| `event-flow.dispatcher.thread-pool.max-size` | `16` | Thread pool max size (ignored with virtual threads) |
-| `event-flow.dispatcher.thread-pool.queue-capacity` | `100` | Event queue capacity (ignored with virtual threads) |
-| `event-flow.dispatcher.thread-pool.keep-alive-seconds` | `60` | Keep-alive time for idle threads (ignored with virtual threads) |
-| `event-flow.dispatcher.thread-pool.concurrency-limit` | `0` | Max concurrent handler executions (0 = no limit, backpressure for virtual threads) |
+| `event-flow.dispatcher.thread-pool.executor-type` | `virtual` | Dispatcher executor: `virtual` or `platform` |
+| `event-flow.dispatcher.thread-pool.core-size` | `4` | Platform only: thread pool core size |
+| `event-flow.dispatcher.thread-pool.max-size` | `16` | Platform only: thread pool max size |
+| `event-flow.dispatcher.thread-pool.queue-capacity` | `100` | Platform only: event queue capacity (0 = `SynchronousQueue`) |
+| `event-flow.dispatcher.thread-pool.keep-alive-seconds` | `60` | Platform only: keep-alive time for idle threads |
+| `event-flow.dispatcher.thread-pool.concurrency-limit` | `0` | Virtual only: max concurrent handler executions (0 = no limit) |
 | `event-flow.dispatcher.deserialization.allowed-event-packages` | `["io.github.vovten.eventflow"]` | Allowed packages for secure deserialization |
 | `event-flow.dispatcher.idempotent.enabled` | `false` | Enable idempotent event processing (deduplication by UID) |
 | `event-flow.dispatcher.idempotent.ttl` | `10m` | Time-to-live for cached event UIDs |
@@ -159,6 +160,7 @@ event-flow:
   dispatcher:
     enabled: true
     thread-pool:
+      executor-type: platform
       core-size: 8
       max-size: 32
       queue-capacity: 500
@@ -248,6 +250,7 @@ event-flow:
   dispatcher:
     enabled: true
     thread-pool:
+      executor-type: platform
       core-size: 2
       max-size: 4
       queue-capacity: 500
