@@ -43,19 +43,21 @@ public class LocalQueueInTransport implements InTransport {
 
     private final BlockingDeque<Event> eventQueue;
     private final ExecutorService executorService;
+    private final int consumerCount;
     private final AtomicBoolean running = new AtomicBoolean(false);
 
     /**
-     * Create local-queue transport with existing queue and newSingleThreadExecutor service.
+     * Create local-queue transport with existing queue and a virtual-thread executor.
      * <p>
-     * Uses a virtual thread for the consumer loop, which is optimal for I/O-bound
-     * event processing as it doesn't block a platform thread.
+     * The number of consumer loops can be tuned with the system property
+     * {@code event-flow.local-queue.consumers} (default {@code 1}).
      *
      * @param eventQueue        the event queue to listen to
      */
     public LocalQueueInTransport(BlockingDeque<Event> eventQueue) {
-        this.eventQueue = eventQueue;
-        this.executorService = Executors.newVirtualThreadPerTaskExecutor();
+        this(eventQueue,
+                Executors.newVirtualThreadPerTaskExecutor(),
+                Integer.getInteger("event-flow.local-queue.consumers", 1));
     }
 
     /**
@@ -65,8 +67,21 @@ public class LocalQueueInTransport implements InTransport {
      * @param executorService   executor service for running the consumer loop
      */
     public LocalQueueInTransport(BlockingDeque<Event> eventQueue, ExecutorService executorService) {
+        this(eventQueue, executorService, 1);
+    }
+
+    /**
+     * Create local-queue transport with existing queue, executor service and consumer count.
+     *
+     * @param eventQueue        the event queue to listen to
+     * @param executorService   executor service for running the consumer loops
+     * @param consumerCount     number of concurrent consumer loops (at least 1)
+     */
+    public LocalQueueInTransport(BlockingDeque<Event> eventQueue, ExecutorService executorService,
+                                 int consumerCount) {
         this.eventQueue = eventQueue;
         this.executorService = executorService;
+        this.consumerCount = Math.max(1, consumerCount);
     }
 
     @Override
@@ -77,8 +92,10 @@ public class LocalQueueInTransport implements InTransport {
     @Override
     public void start(AsyncEventConsumer eventConsumer) {
         if (running.compareAndSet(false, true)) {
-            executorService.execute(() -> consumeLoop(eventConsumer));
-            log.debug("LocalQueueDispatcherTransport started");
+            for (int i = 0; i < consumerCount; i++) {
+                executorService.execute(() -> consumeLoop(eventConsumer));
+            }
+            log.debug("LocalQueueDispatcherTransport started with {} consumer(s)", consumerCount);
         } else {
             log.warn("LocalQueueDispatcherTransport is already running");
         }
