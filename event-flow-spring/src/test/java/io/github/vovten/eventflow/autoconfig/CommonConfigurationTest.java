@@ -9,6 +9,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.BeanCreationException;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
@@ -19,6 +20,7 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Unit tests for {@link CommonConfiguration}.
@@ -100,6 +102,65 @@ class CommonConfigurationTest {
                     .tag("side", "publisher")
                     .tag("transport", "local-queue")
                     .counter().count()).isEqualTo(1.0);
+        }
+    }
+
+    @Test
+    @DisplayName("Should fail fast when the dispatcher declares no local-queue for a publisher channel")
+    void shouldFailFastWhenDispatcherHasNoLocalQueueTransport() {
+        // given
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            TestPropertySourceUtils.addInlinedPropertiesToEnvironment(context, "event-flow.enabled=true");
+
+            EventFlowProperties properties = new EventFlowProperties();
+            EventFlowProperties.TransportConfig publisherTransport = new EventFlowProperties.TransportConfig();
+            publisherTransport.setName("local-queue");
+            publisherTransport.setCapacity(100);
+            EventFlowProperties.ChannelConfig channel = new EventFlowProperties.ChannelConfig();
+            channel.setName("internal");
+            channel.getTransports().add(publisherTransport);
+            properties.getPublisher().getChannels().add(channel);
+
+            context.registerBean(EventFlowProperties.class, () -> properties);
+            context.registerBean(SerializerConfiguration.class, () -> new SerializerConfiguration(Map.of(), properties));
+            context.register(CommonConfiguration.class);
+
+            // when & then
+            assertThatThrownBy(context::refresh)
+                    .isInstanceOf(BeanCreationException.class)
+                    .hasMessageContaining("local-queue")
+                    .hasMessageContaining("never be consumed");
+        }
+    }
+
+    @Test
+    @DisplayName("Should not fail when publisher and dispatcher local-queue names and capacities match")
+    void shouldNotFailWhenConsistent() {
+        // given
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            TestPropertySourceUtils.addInlinedPropertiesToEnvironment(context, "event-flow.enabled=true");
+
+            EventFlowProperties properties = new EventFlowProperties();
+            EventFlowProperties.TransportConfig publisherTransport = new EventFlowProperties.TransportConfig();
+            publisherTransport.setName("local-queue");
+            publisherTransport.setCapacity(100);
+            EventFlowProperties.ChannelConfig channel = new EventFlowProperties.ChannelConfig();
+            channel.setName("internal");
+            channel.getTransports().add(publisherTransport);
+            properties.getPublisher().getChannels().add(channel);
+
+            EventFlowProperties.TransportConfig dispatcherTransport = new EventFlowProperties.TransportConfig();
+            dispatcherTransport.setName("local-queue");
+            dispatcherTransport.setCapacity(100);
+            properties.getDispatcher().getTransports().add(dispatcherTransport);
+
+            context.registerBean(EventFlowProperties.class, () -> properties);
+            context.registerBean(SerializerConfiguration.class, () -> new SerializerConfiguration(Map.of(), properties));
+            context.register(CommonConfiguration.class);
+            context.refresh();
+
+            // when & then
+            assertThat(context.getBean(DefaultLocalQueueProvider.class)).isNotNull();
         }
     }
 

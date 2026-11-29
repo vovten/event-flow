@@ -22,8 +22,11 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.DependsOn;
 
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Auto-configuration for common components: executor service and local-queue transports.
@@ -85,6 +88,12 @@ public class CommonConfiguration {
      * Creates queue provider for local-queue transports with configured capacity.
      * Uses capacity from first configured transport or default value.
      * Always created to support local-queue transports even when event-flow is disabled.
+     * <p>
+     * Validates first that every local-queue publisher transport has a
+     * dispatcher transport with the same name. Publisher and dispatcher sides
+     * are matched by name through the queue provider; a publisher side without
+     * a dispatcher consumer means events are enqueued forever and never
+     * delivered, which fails fast here instead.
      *
      * @param metrics optional metrics facade; when the metrics bean is absent
      *                (no Micrometer on the classpath), the no-op facade is used
@@ -93,6 +102,7 @@ public class CommonConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public DefaultLocalQueueProvider queueProvider(ObjectProvider<EventFlowMetrics> metrics) {
+        validateLocalQueueHasConsumer();
         int capacity = properties.getDispatcher().getTransports().stream()
                 .filter(config -> "local-queue".equalsIgnoreCase(config.getName()))
                 .findFirst()
@@ -100,6 +110,36 @@ public class CommonConfiguration {
                 .orElse(1000);
         log.info("Creating QueueProvider with capacity: {}", capacity);
         return new DefaultLocalQueueProvider(capacity, metrics.getIfAvailable(() -> EventFlowMetrics.NOOP));
+    }
+
+    /**
+     * Validates that every local-queue publisher transport name has a matching
+     * dispatcher transport. Capacity equality is validated separately when
+     * publisher transports are created (see {@code ChannelConfiguration}).
+     */
+    private void validateLocalQueueHasConsumer() {
+        Set<String> dispatcherNames = localQueueTransportNames(
+                properties.getDispatcher().getTransports().stream());
+        Set<String> publisherNames = localQueueTransportNames(
+                properties.getPublisher().getChannels().stream()
+                        .flatMap(channel -> channel.getTransports().stream()));
+        publisherNames.forEach(name -> {
+            if (!dispatcherNames.contains(name)) {
+                throw new IllegalStateException(
+                        "Publisher channel declares local-queue transport '" + name
+                                + "' but the dispatcher declares no local-queue transport with this name; "
+                                + "events published to it would never be consumed. "
+                                + "Add a matching dispatcher local-queue transport "
+                                + "or remove the publisher transport.");
+            }
+        });
+    }
+
+    private Set<String> localQueueTransportNames(Stream<EventFlowProperties.TransportConfig> transports) {
+        return transports
+                .map(EventFlowProperties.TransportConfig::getName)
+                .filter(name -> "local-queue".equalsIgnoreCase(name))
+                .collect(Collectors.toSet());
     }
 
     /**

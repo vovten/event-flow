@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Optional Micrometer metrics for local queues and publish failures, exposed via the `EventFlowMetrics` facade (`event-flow-core`, package `io.github.vovten.eventflow.metrics`). When a `MeterRegistry` bean is present (e.g. Spring Boot Actuator), the auto-configuration wires `MicrometerEventFlowMetrics`; otherwise a no-op facade is used, so applications without Micrometer are unaffected. Metrics: `event-flow.queue.size` gauge (per shared local-queue deque, tag `transport`), `event-flow.queue.enqueued` / `event-flow.queue.rejected` counters (tags `kind=business|ack`, `side=publisher|dispatcher`, `transport`), `event-flow.publish.failed` and `event-flow.ack.publish.failed` counters (tag `transport`). A `kind=ack` rejection means a lifecycle acknowledgment was lost (e.g. full local queue).
+- Startup validation for local-queue consistency: when a publisher channel declares a `local-queue` transport but the dispatcher declares no local-queue transport with the same name, the application fails to start with an explicit message instead of enqueueing events that are never consumed. Publisher/dispatcher capacity equality was already validated when publisher transports are created (`ChannelConfiguration`).
 
 ## [1.4.0] - 2026-11-29
 
