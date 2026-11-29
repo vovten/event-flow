@@ -258,6 +258,22 @@ kafkaProps.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9092");
 InTransport kafkaIn = new KafkaInTransport(kafkaProps, "events", "event-dispatcher");
 ```
 
+The incoming transport bounds memory and commit latency:
+
+```java
+KafkaInTransport tuned = new KafkaInTransport(
+    "localhost:9092", "events", "event-dispatcher",
+    new EventSerializerFactory(),
+    5000,                     // max in-flight records per partition
+    10000,                    // buffer cap per partition (must be >= in-flight)
+    Duration.ofSeconds(5)     // offset-commit timeout
+);
+```
+
+The commit timeout is applied to every `commitSync` call, so a slow broker cannot block the
+consume loop long enough to trigger a rebalance storm. A partition blocked by a processing
+failure can be released with `tuned.unblock(partition)` after the root cause is fixed.
+
 ### Full Example: Internal + External
 
 ```java
@@ -324,6 +340,11 @@ EventPublisher publisher = EventPublisherBuilder.create(channel)
     )
     .build();
 ```
+
+Retry attempts are classified. The default `DefaultRetryClassifier` does not retry
+configuration/programmer errors (`EventPublisherConfigException`,
+`IllegalArgumentException`, NPE), serialization failures or oversized records; supply a
+custom `RetryClassifier` through the `RetryEventPublisher` constructor to change the policy.
 
 ---
 
@@ -434,6 +455,11 @@ Serialization interface with magic byte prefix:
 ```java
 EventSerializerFactory.getInstance().register(new MyCustomSerializer());
 ```
+
+Registration is atomic. A conflict with an existing name or code fails fast; use
+`register(serializer, true)` to replace a built-in serializer deliberately. `getJson()`,
+`getMsgPack()` and `getDefault()` throw `EventSerializationException` when the serializer
+is not registered.
 
 ### Custom Serializer Example
 

@@ -28,8 +28,9 @@
 - **Idempotency** — Event deduplication based on UID
 - **Transactional Publishing** — Send events after transaction commit
 - **Structured Logging** — Decorators for publisher and dispatcher with machine-parseable JSON output
-- **Retry Mechanism** — Exponential backoff with configurable parameters
-- **Lifecycle Tracking** — End-to-end event lifecycle with persistent storage, status tracking, automatic retry of failed events, and acknowledgment-based monitoring
+- **Two-Domain Durable Retry** — delivery and processing retries with lease-based claims, exponential backoff, jitter and hard caps; deterministic failures do not spend the retry budget
+- **Lifecycle Tracking** — end-to-end event lifecycle with persistent storage, status tracking, acknowledgment-based monitoring and recovery of lost acks
+- **Bounded Kafka Resources** — configurable in-flight/buffer limits and a bounded offset-commit timeout
 - **Extensible Serialization** — JSON and MessagePack with support for custom formats
 
 ## 🏗 Architecture
@@ -184,8 +185,8 @@ Add the dependency to your `pom.xml`:
 ```xml
 <dependency>
     <groupId>io.github.vovten</groupId>
-    <artifactId>event-flow</artifactId>
-    <version>1.3.1</version>
+    <artifactId>event-flow-core</artifactId>
+    <version>1.4.0</version>
 </dependency>
 ```
 
@@ -195,16 +196,16 @@ For Spring Boot integration:
 <dependency>
     <groupId>io.github.vovten</groupId>
     <artifactId>event-flow-spring</artifactId>
-    <version>1.3.1</version>
+    <version>1.4.0</version>
 </dependency>
 ```
 
 ### Gradle
 
 ```groovy
-implementation 'io.github.vovten:event-flow:1.3.1'
+implementation 'io.github.vovten:event-flow-core:1.4.0'
 // For Spring Boot:
-implementation 'io.github.vovten:event-flow-spring:1.3.1'
+implementation 'io.github.vovten:event-flow-spring:1.4.0'
 ```
 
 ### Requirements
@@ -591,6 +592,12 @@ dispatcher.start(dispatcher::dispatch);
 EventSerializerFactory.getInstance().register(new MyCustomSerializer());
 ```
 
+Registration is atomic. A name/code conflict with a built-in serializer fails fast; replace
+it explicitly with `register(serializer, true)`, or set
+`event-flow.serialization.overwrite-builtins=true` in Spring Boot. `getJson()`,
+`getMsgPack()` and `getDefault()` throw `EventSerializationException` when the requested
+serializer is not registered.
+
 **EventTypeRegistry** — security whitelist for allowed event classes:
 
 ```java
@@ -699,6 +706,7 @@ event-flow:
         ack-timeout: 5m
         batch-size: 100
         table-name: event_retry
+        payload-retry-threshold: 3 # transient unreadable payloads before DEAD
         delivery:                  # DELIVERY domain
           enabled: true
           max-retries: 3
@@ -730,6 +738,12 @@ event-flow:
 
 The `service-name` is mandatory — it identifies this service instance so that `AckHandler` only processes acknowledgments meant for it (multiple services can share the same ack channel without interference).
 
+A publish that reaches only some destinations is recorded as `FAILED` with the failed
+destinations in `errorDetails`; it is not retried automatically, because a retry would
+duplicate delivery to the destinations that already received the event.
+`payload-retry-threshold` (default `3`) bounds transient unreadable-payload retries before
+the event is dead-lettered.
+
 ### Retry mechanism
 
 The legacy `EventRetryScheduler` is no longer auto-configured. Retries are handled by
@@ -740,7 +754,14 @@ acks; it never reschedules an existing row, so a backoff delay scheduled from an
 preserved.
 
 The `EventRetryScheduler` class remains available for manual wiring, but it is not part
-of the Spring auto-configuration.
+of the Spring auto-configuration. When it is constructed with an `EventRetryStore`, it
+skips events that already have a `DELIVERY` or `PROCESSING` row, so the legacy and
+two-domain mechanisms cannot retry the same event twice.
+
+`RetryEventPublisher` classifies failures before retrying. The default
+`DefaultRetryClassifier` refuses configuration/programmer errors, serialization failures
+and oversized records; supply a custom classifier through the constructor when a
+different policy is required.
 
 Both durable schedulers are **opt-in** (`event-flow.publisher.lifecycle.retry.delivery.enabled`
 and `...processing.enabled`, default `false`). When disabled, `FAILED`/`ACCEPTED` rows are
@@ -1213,7 +1234,24 @@ InTransport kafkaIn = new KafkaInTransport(
     "events",          // topics (comma-separated)
     "event-dispatcher" // group.id
 );
+```
 
+Incoming Kafka resource limits and the offset-commit timeout are configurable:
+
+```yaml
+event-flow:
+  dispatcher:
+    transports:
+      - name: kafka
+        servers: localhost:9092
+        topics: events
+        consumer-group: event-dispatcher
+        commit-timeout: 5s                      # bounds every commitSync call
+        max-in-flight-records-per-partition: 5000
+        max-buffered-records-per-partition: 10000 # must be >= max-in-flight
+```
+
+```java
 // Dispatcher with Kafka transport
 EventDispatcher dispatcher = EventDispatcherBuilder.create()
     .executor(Executors.newVirtualThreadPerTaskExecutor())
@@ -1223,6 +1261,10 @@ EventDispatcher dispatcher = EventDispatcherBuilder.create()
 
 dispatcher.start(dispatcher::dispatch);
 ```
+
+A partition blocked by a processing failure can be released with
+`KafkaInTransport.unblock(partition)` after the root cause is fixed; a restart or a
+rebalance also re-delivers the blocked offset.
 
 #### Kafka Partition Keys
 

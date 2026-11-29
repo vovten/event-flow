@@ -17,7 +17,7 @@
 <dependency>
     <groupId>io.github.vovten</groupId>
     <artifactId>event-flow-spring</artifactId>
-    <version>1.3.1</version>
+    <version>1.4.0</version>
 </dependency>
 ```
 
@@ -102,6 +102,10 @@ See [`event-flow.yml`](src/main/resources/event-flow.yml) for all available opti
 | `event-flow.dispatcher.idempotent.ttl` | `10m` | Time-to-live for cached event UIDs |
 | `event-flow.dispatcher.idempotent.max-size` | `10000` | Maximum entries in the idempotency cache |
 | `event-flow.dispatcher.idempotent.warn-on-duplicate` | `true` | Log warnings when duplicate events are received |
+| `event-flow.serialization.overwrite-builtins` | `false` | Allow a custom serializer bean to replace a built-in serializer |
+| `event-flow.dispatcher.transports[].commit-timeout` | `5s` | Upper bound for a single Kafka offset commit |
+| `event-flow.dispatcher.transports[].max-in-flight-records-per-partition` | `5000` | Per-partition in-flight limit before pausing |
+| `event-flow.dispatcher.transports[].max-buffered-records-per-partition` | `10000` | Per-partition buffer cap (must be >= in-flight) |
 
 ---
 
@@ -165,6 +169,9 @@ event-flow:
         topic: events
         servers: kafka:9092
         consumerGroup: my-service-group
+        commit-timeout: 5s
+        max-in-flight-records-per-partition: 5000
+        max-buffered-records-per-partition: 10000
 ```
 
 > **Kafka partition key (`key`)** — optional, applies to outgoing `kafka` transports.

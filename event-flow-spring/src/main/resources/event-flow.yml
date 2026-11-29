@@ -16,6 +16,15 @@ event-flow:
   enabled: false
 
   # ---------------------------------------------------------------------------
+  # Serializer registration
+  # ---------------------------------------------------------------------------
+  serialization:
+    # Allow a custom EventSerializer bean to replace a built-in serializer
+    # (JSON 0x01 / MessagePack 0x02). When false, a name/code conflict fails
+    # fast at startup; set true to replace a built-in serializer deliberately.
+    overwrite-builtins: false
+
+  # ---------------------------------------------------------------------------
   # Event Publisher Configuration
   # ---------------------------------------------------------------------------
   publisher:
@@ -112,6 +121,8 @@ event-flow:
         batch-size: 100
         # Name of the durable retry table shared by both retry domains.
         table-name: event_retry
+        # Transient unreadable-payload attempts before the event is dead-lettered.
+        payload-retry-threshold: 3
 
         # Delivery retry configuration.
         delivery:
@@ -241,6 +252,11 @@ event-flow:
         servers: localhost:9092
         topics: events
         consumerGroup: event-flow-group
+        # Upper bound for a single offset commit (default 5s).
+        commit-timeout: 5s
+        # Per-partition backpressure limits (defaults 5000 / 10000).
+        max-in-flight-records-per-partition: 5000
+        max-buffered-records-per-partition: 10000
 
     # Idempotent event processing configuration
     # Prevents duplicate event processing using a Caffeine cache

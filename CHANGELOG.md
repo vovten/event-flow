@@ -5,7 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] (target 1.4.0)
+## [Unreleased]
+
+_Nothing yet._
+
+## [1.4.0] - 2026-11-29
 
 ### Added
 
@@ -30,6 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Spring properties split by ownership: publisher-side `event-flow.publisher.lifecycle.retry.delivery.*` / `.processing.*` (shared interval, ack-timeout, batch-size, table) and dispatcher-side `event-flow.dispatcher.lifecycle.retry.*` (processing policy). The publisher no longer reads the dispatcher policy; it enforces its own `processing.max-attempts` safety cap.
 - Manual resurrection of `DEAD` events via `markForRetry(eventId)`, which resets the retry row to `PENDING` and the event to `NEW` atomically.
 - Retry-aware cleanup: events with `PENDING`/`IN_PROGRESS` retry rows are never deleted, and dead-lettered events use a separate `dead-letter-max-age` retention.
+- `RetryClassifier` extension point and `DefaultRetryClassifier`: deterministic publish failures (configuration/programmer errors, serialization failures and oversized records) no longer spend the retry budget.
+- `payloadRetryThreshold` for unreadable-payload retries in the delivery and processing schedulers (default `3`): a transient deserialization failure is rescheduled, a permanently malformed payload is dead-lettered.
+- Incoming Kafka: configurable `commit-timeout` (default `5s`), `max-in-flight-records-per-partition` (default `5000`) and `max-buffered-records-per-partition` (default `10000`).
+- `event-flow.serialization.overwrite-builtins` (default `false`) for deliberately replacing a built-in serializer; conflicts fail fast at startup.
+- Partial publish handling: an event delivered to only some destinations becomes `FAILED` with the failed destinations in `errorDetails`, and `LifecycleRepository.onDeliveryAbandoned` clears its delivery retry without scheduling another attempt.
 
 ### Changed
 
@@ -44,6 +53,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The legacy `EventRetryScheduler` is no longer auto-configured; the two-domain durable schedulers replace it.
 - `EventCleanupScheduler` accepts an optional `EventRetryStore` and honours dead-letter retention; the legacy constructor is retained.
 - SQL Server timestamps use `DATETIME2`, which carries no zone. The JDBC driver converts `Instant` values with the JVM default zone, so a JVM/database session zone mismatch shifts `created_at` and `updated_at` silently. Keep both zones identical (UTC is recommended).
+- `EventSerializerFactory` publishes an immutable registry snapshot, so concurrent registrations are atomic; `getJson()`, `getMsgPack()` and `getDefault()` fail fast on an empty factory instead of returning `null`.
+- Schema initialization resolves indexes in the table's own schema and ensures missing indexes when the table already exists, including the concurrent/recovery path.
+- `BroadcastKafkaOutTransport` drops the cached partition metadata after a failed broadcast, so a recreated topic is re-read before the TTL expires.
+- The legacy `EventRetryScheduler` skips events already owned by `event_retry`, preventing a double retry when both mechanisms are wired.
+- `EventPublisher.publish` documents that lifecycle-store updates are applied asynchronously after the delivery future completes.
 
 ### Fixed
 
@@ -61,6 +75,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `DeliveryRetryOptions` rejects a `maxRetryDelay` shorter than `retryDelay`; `EventCleanupScheduler` rejects unsafe retention settings (`max-age` / `dead-letter-max-age` must be positive, `dead-letter-max-age` must exceed `max-age`).
 - Acks for unknown or terminal events are ignored (logged at info/debug) instead of failing; a duplicate manual `markForRetry` reset is rejected and reported.
 - Cleanup now also deletes terminal events whose retry rows are already `DEAD`, so dead-lettered events no longer block retention.
+- `TransactionalEventPublisher` returns a failed future when the transaction is active but synchronization is unavailable, instead of throwing from `publish()`; synchronous, asynchronous and rollback failures are reported as `EventPublisherException`.
+- `AbstractEventChannel` converts a synchronous transport throw or a `null` future into a failed `SendResult` instead of leaking the exception to the caller.
+- `AckHandler` no longer masks `NoSuchElementException` from the store as an "unknown event"; real store failures are logged at ERROR.
+- `DefaultEventBuilder.withMetadata(Map)` validates a snapshot of the caller's map, closing a validation/copy race.
+- `JsonBuilder` rejects a null field name instead of emitting an empty key.
+- `EventLifecycleDispatcher` keeps the root cause in the error-chain message when the cause chain is truncated.
+- A lifecycle-store update failure is logged without failing an otherwise successful publish future.
+- `ResolvedRetryPolicy` rejects a non-positive `initialDelay`, so a zero-delay policy fails fast at startup.
+- `KafkaOffsetCommitter` bounds every `commitSync` call by the configured commit timeout; a timed-out commit is retried on the next loop iteration.
 
 ## [1.3.1] - 2026-10-19
 
@@ -144,6 +167,7 @@ ALTER TABLE event_store ADD channels NVARCHAR(MAX) NULL;
 - Structured logging, retry mechanism, transports, serialization
 - Spring Boot auto-configuration and transactional publishing
 
+[1.4.0]: https://github.com/vovten/event-flow/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/vovten/event-flow/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/vovten/event-flow/compare/v1.2.3...v1.3.0
 [1.2.3]: https://github.com/vovten/event-flow/compare/v1.2.2...v1.2.3
