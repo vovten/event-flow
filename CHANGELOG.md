@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- Lifecycle acknowledgment publication failures (a full local queue, a transport error or an all-failure result) are now logged at `ERROR` with the original event id, ack type and concrete failure details. Previously a lost `SuccessAck` could leave an event `ACCEPTED` without any diagnostic.
 
 ## [1.4.0] - 2026-11-29
 
