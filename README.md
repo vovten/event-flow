@@ -730,15 +730,15 @@ event-flow:
   dispatcher:
     lifecycle:
       enabled: true                # Enable ack generation on the dispatcher side
-      retry:                       # PROCESSING policy
-        enabled: true
-        local-retry-cap: 10
-        total-retries: 15         # total retries after the first attempt
-        local-max-retries: 3      # 3 local, then 12 durable
-        initial-delay: 3s
-        multiplier: 2.0
-        max-delay: 10m
-        jitter: 0.5
+    processing-retry:              # PROCESSING policy
+      enabled: true
+      local-retry-cap: 10
+      total-retries: 15           # total retries after the first attempt
+      local-max-retries: 3        # 3 local, then 12 durable
+      initial-delay: 3s
+      multiplier: 2.0
+      max-delay: 10m
+      jitter: 0.5
 ```
 
 The `service-name` is mandatory — it identifies this service instance so that `AckHandler` only processes acknowledgments meant for it (multiple services can share the same ack channel without interference).
@@ -878,16 +878,15 @@ event-flow:
           jitter: 0.5
           max-delay: 10m
   dispatcher:
-    lifecycle:
-      retry:                      # PROCESSING policy
-        enabled: true
-        local-retry-cap: 10
-        total-retries: 15
-        local-max-retries: 3      # 3 local, then 12 durable
-        initial-delay: 3s
-        multiplier: 2.0
-        max-delay: 10m
-        jitter: 0.5
+    processing-retry:             # PROCESSING policy
+      enabled: true
+      local-retry-cap: 10
+      total-retries: 15
+      local-max-retries: 3        # 3 local, then 12 durable
+      initial-delay: 3s
+      multiplier: 2.0
+      max-delay: 10m
+      jitter: 0.5
 ```
 
 The dispatcher and the publisher are configured independently. The dispatcher
@@ -928,7 +927,7 @@ The legacy `EventRetryScheduler` is no longer auto-configured.
 3. During a mixed-version fleet, keep `require-accepted-ack=false` so old
    consumers without `AcceptedAck` do not trigger delivery retries. Switch to
    `true` once all consumers are upgraded.
-4. Enable `event-flow.publisher.lifecycle.retry.processing.enabled=true` and `event-flow.dispatcher.lifecycle.retry.enabled=true` with `local-max-retries` below `total-retries`.
+4. Enable `event-flow.publisher.lifecycle.retry.processing.enabled=true` and `event-flow.dispatcher.processing-retry.enabled=true` with `local-max-retries` below `total-retries`.
 5. Old `FAILED` rows without `event_retry` rows can be backfilled as
    `PROCESSING` rows or recovered with `markForRetry(eventId)`.
 
@@ -974,22 +973,21 @@ Listeners without a declaration or reference use the configured default policy:
 ```yaml
 event-flow:
   dispatcher:
-    lifecycle:
-      retry:
-        enabled: true
-        local-retry-cap: 10
-        total-retries: 15
-        local-max-retries: 3      # 3 local, then 12 durable
-        initial-delay: 3s
-        multiplier: 2.0
-        max-delay: 10m
-        jitter: 0.5
-        retry-on: []
-        no-retry-on: []
-        policies:
-          payment:
-            total-retries: 7
-            local-max-retries: 1
+    processing-retry:
+      enabled: true
+      local-retry-cap: 10
+      total-retries: 15
+      local-max-retries: 3        # 3 local, then 12 durable
+      initial-delay: 3s
+      multiplier: 2.0
+      max-delay: 10m
+      jitter: 0.5
+      retry-on: []
+      no-retry-on: []
+      policies:
+        payment:
+          total-retries: 7
+          local-max-retries: 1
 ```
 
 Processing retries are opt-in (`enabled: false` by default). When enabled, the
@@ -1360,14 +1358,14 @@ For detailed configuration examples, see:
 | `event-flow.publisher.lifecycle.retry.processing.jitter` | `0.5` | Symmetric jitter fraction in `[0, 1]` applied to processing backoff |
 | `event-flow.publisher.lifecycle.retry.processing.max-delay` | `10m` | Upper clamp for `retryAfterMs` |
 | `event-flow.dispatcher.lifecycle.enabled` | `false` | Enable ack-based lifecycle tracking on dispatcher |
-| `event-flow.dispatcher.lifecycle.retry.enabled` | `false` | Enable processing retries |
-| `event-flow.dispatcher.lifecycle.retry.local-retry-cap` | `10` | Absolute local retry cap |
-| `event-flow.dispatcher.lifecycle.retry.total-retries` | `15` | Total retries after the first attempt |
-| `event-flow.dispatcher.lifecycle.retry.local-max-retries` | `3` | Local retries before durable hand-off |
-| `event-flow.dispatcher.lifecycle.retry.initial-delay` | `3s` | Delay before the first retry |
-| `event-flow.dispatcher.lifecycle.retry.multiplier` | `2.0` | Exponential backoff multiplier |
-| `event-flow.dispatcher.lifecycle.retry.max-delay` | `10m` | Backoff upper bound |
-| `event-flow.dispatcher.lifecycle.retry.jitter` | `0.5` | Jitter fraction |
+| `event-flow.dispatcher.processing-retry.enabled` | `false` | Enable processing retries |
+| `event-flow.dispatcher.processing-retry.local-retry-cap` | `10` | Absolute local retry cap |
+| `event-flow.dispatcher.processing-retry.total-retries` | `15` | Total retries after the first attempt |
+| `event-flow.dispatcher.processing-retry.local-max-retries` | `3` | Local retries before durable hand-off |
+| `event-flow.dispatcher.processing-retry.initial-delay` | `3s` | Delay before the first retry |
+| `event-flow.dispatcher.processing-retry.multiplier` | `2.0` | Exponential backoff multiplier |
+| `event-flow.dispatcher.processing-retry.max-delay` | `10m` | Backoff upper bound |
+| `event-flow.dispatcher.processing-retry.jitter` | `0.5` | Jitter fraction |
 
 ### LocalQueue
 

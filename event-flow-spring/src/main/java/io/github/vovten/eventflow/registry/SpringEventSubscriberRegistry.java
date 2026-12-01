@@ -1,9 +1,9 @@
 package io.github.vovten.eventflow.registry;
 
 import io.github.vovten.eventflow.EventSubscriber;
-import io.github.vovten.eventflow.retry.ListenerRetryPolicyResolver;
-import io.github.vovten.eventflow.retry.ResolvedRetryPolicy;
-import io.github.vovten.eventflow.retry.RetryPolicyRegistry;
+import io.github.vovten.eventflow.retry.policy.ListenerRetryPolicyResolver;
+import io.github.vovten.eventflow.retry.policy.ResolvedRetryPolicy;
+import io.github.vovten.eventflow.retry.policy.RetryPolicyRegistry;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.ApplicationListener;
 import org.springframework.context.event.ContextRefreshedEvent;

@@ -6,9 +6,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import io.github.vovten.eventflow.EventHandler;
 import io.github.vovten.eventflow.EventListener;
-import io.github.vovten.eventflow.retry.ListenerRetryPolicyResolver;
-import io.github.vovten.eventflow.retry.ResolvedRetryPolicy;
-import io.github.vovten.eventflow.retry.RetryPolicyRegistry;
+import io.github.vovten.eventflow.retry.policy.ListenerRetryPolicyResolver;
+import io.github.vovten.eventflow.retry.policy.ResolvedRetryPolicy;
+import io.github.vovten.eventflow.retry.policy.RetryPolicyRegistry;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;

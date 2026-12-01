@@ -1,7 +1,7 @@
 package io.github.vovten.eventflow;
 
 import io.github.vovten.eventflow.event.Event;
-import io.github.vovten.eventflow.retry.ResolvedRetryPolicy;
+import io.github.vovten.eventflow.retry.policy.ResolvedRetryPolicy;
 
 /**
  * Handler for events occurring in the application.
@@ -66,7 +66,7 @@ public interface EventHandler {
      * value means the handler has no explicitly resolved policy and the
      * dispatcher's default policy applies.
      * <p>
-     * Named policies are declared with {@link io.github.vovten.eventflow.retry.RetryPolicy}
+     * Named policies are declared with {@link io.github.vovten.eventflow.retry.policy.RetryPolicy}
      * and referenced with {@code @EventListener(retryPolicy = "...")} or
      * {@link EventSubscriber#retryPolicy()}.
      *

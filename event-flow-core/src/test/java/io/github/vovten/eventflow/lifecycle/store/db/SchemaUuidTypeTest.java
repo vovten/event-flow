@@ -1,5 +1,6 @@
 package io.github.vovten.eventflow.lifecycle.store.db;
 
+import io.github.vovten.eventflow.lifecycle.retry.store.jdbc.RetrySchemaInitializer;
 import io.github.vovten.eventflow.lifecycle.store.db.dialect.DatabaseDialect;
 import io.github.vovten.eventflow.lifecycle.store.db.dialect.OracleDialect;
 import io.github.vovten.eventflow.lifecycle.store.db.dialect.SqlDialect;

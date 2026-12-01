@@ -301,44 +301,44 @@ event-flow:
       # Enable or disable ack-based lifecycle tracking
       enabled: false
 
-      # Processing retry policy (listener-side).
-      # The top-level settings are the default policy; named policies override
-      # only the fields they specify. A policy splits its budget between the
-      # local and durable layers: local-max-retries run in-process, the rest
-      # are executed by the publisher when
-      # event-flow.publisher.lifecycle.retry.processing.enabled=true.
-      retry:
-        # Enable processing retries (local and durable).
-        enabled: false
-        # Absolute cap for local retry attempts, independent of listener policies.
-        local-retry-cap: 10
-        # Retries performed locally before durable re-publication.
-        # 0 = durable-only; total-retries = local-only.
-        # A value below total-retries makes the remaining attempts durable.
-        local-max-retries: 3
-        # Total retries after the first attempt (local + durable).
-        total-retries: 15
-        # Delay before the first retry.
-        initial-delay: 3s
-        # Exponential backoff multiplier applied to each subsequent retry.
-        multiplier: 2.0
-        # Upper bound for the computed backoff delay.
-        max-delay: 10m
-        # Jitter fraction in [0, 1]; 1.0 means full jitter.
-        jitter: 0.5
-        # Empty means retry any exception. Class names must be Throwable types.
-        retry-on: []
-        no-retry-on: []
-        # Named policy overrides. Only specified fields are overridden.
-        policies:
-          # payment:
-          #   total-retries: 7
-          #   local-max-retries: 1
-          #   initial-delay: 2s
-          #   multiplier: 2.0
-          #   max-delay: 30s
-          #   jitter: 0.25
-          #   retry-on:
-          #     - io.example.PaymentUnavailableException
-          #   no-retry-on:
-          #     - io.example.PaymentRejectedException
+    # Processing retry policy (listener-side).
+    # The top-level settings are the default policy; named policies override
+    # only the fields they specify. A policy splits its budget between the
+    # local and durable layers: local-max-retries run in-process, the rest
+    # are executed by the publisher when
+    # event-flow.publisher.lifecycle.retry.processing.enabled=true.
+    processing-retry:
+      # Enable processing retries (local and durable).
+      enabled: false
+      # Absolute cap for local retry attempts, independent of listener policies.
+      local-retry-cap: 10
+      # Retries performed locally before durable re-publication.
+      # 0 = durable-only; total-retries = local-only.
+      # A value below total-retries makes the remaining attempts durable.
+      local-max-retries: 3
+      # Total retries after the first attempt (local + durable).
+      total-retries: 15
+      # Delay before the first retry.
+      initial-delay: 3s
+      # Exponential backoff multiplier applied to each subsequent retry.
+      multiplier: 2.0
+      # Upper bound for the computed backoff delay.
+      max-delay: 10m
+      # Jitter fraction in [0, 1]; 1.0 means full jitter.
+      jitter: 0.5
+      # Empty means retry any exception. Class names must be Throwable types.
+      retry-on: []
+      no-retry-on: []
+      # Named policy overrides. Only specified fields are overridden.
+      policies:
+        # payment:
+        #   total-retries: 7
+        #   local-max-retries: 1
+        #   initial-delay: 2s
+        #   multiplier: 2.0
+        #   max-delay: 30s
+        #   jitter: 0.25
+        #   retry-on:
+        #     - io.example.PaymentUnavailableException
+        #   no-retry-on:
+        #     - io.example.PaymentRejectedException

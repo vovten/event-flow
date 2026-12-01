@@ -7,7 +7,7 @@ import io.github.vovten.eventflow.dispatcher.EventDispatcherBuilder;
 import io.github.vovten.eventflow.lifecycle.EventLifecycleDispatcher;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.registry.EventHandlerRegistry;
-import io.github.vovten.eventflow.retry.RetryDelayScheduler;
+import io.github.vovten.eventflow.retry.local.RetryDelayScheduler;
 import io.github.vovten.eventflow.transport.InTransport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -80,7 +80,7 @@ public class DispatcherConfiguration {
                 .handlerRegistry(eventHandlerRegistry)
                 .transports(inTransports)
                 .retryDelayScheduler(delayScheduler)
-                .localRetryCap(properties.getDispatcher().getLifecycle().getRetry().getLocalRetryCap());
+                .localRetryCap(properties.getDispatcher().getProcessingRetry().getLocalRetryCap());
         int concurrencyLimit = properties.getDispatcher().getThreadPool().getConcurrencyLimit();
         if (concurrencyLimit > 0) {
             builder.concurrencyLimit(concurrencyLimit);

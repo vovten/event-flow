@@ -3,10 +3,10 @@ package io.github.vovten.eventflow.autoconfig.config;
 import io.github.vovten.eventflow.autoconfig.EventFlowProperties;
 import io.github.vovten.eventflow.autoconfig.EventFlowProperties.ProcessingRetryConfig;
 import io.github.vovten.eventflow.autoconfig.EventFlowProperties.RetryPolicyOverrideConfig;
-import io.github.vovten.eventflow.retry.ListenerRetryPolicyResolver;
-import io.github.vovten.eventflow.retry.ResolvedRetryPolicy;
-import io.github.vovten.eventflow.retry.RetryPolicy;
-import io.github.vovten.eventflow.retry.RetryPolicyRegistry;
+import io.github.vovten.eventflow.retry.policy.ListenerRetryPolicyResolver;
+import io.github.vovten.eventflow.retry.policy.ResolvedRetryPolicy;
+import io.github.vovten.eventflow.retry.policy.RetryPolicy;
+import io.github.vovten.eventflow.retry.policy.RetryPolicyRegistry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -26,7 +26,7 @@ class RetryPolicyConfigurationTest {
     @DisplayName("Should build the default policy from properties")
     void shouldBuildDefaultPolicyFromProperties() {
         EventFlowProperties properties = properties();
-        ProcessingRetryConfig config = properties.getDispatcher().getLifecycle().getRetry();
+        ProcessingRetryConfig config = properties.getDispatcher().getProcessingRetry();
         config.setTotalRetries(5);
         config.setLocalMaxRetries(2);
         config.setInitialDelay(Duration.ofSeconds(1));
@@ -54,7 +54,7 @@ class RetryPolicyConfigurationTest {
         RetryPolicyOverrideConfig override = new RetryPolicyOverrideConfig();
         override.setTotalRetries(7);
         override.setLocalMaxRetries(1);
-        properties.getDispatcher().getLifecycle().getRetry().getPolicies().put("payment", override);
+        properties.getDispatcher().getProcessingRetry().getPolicies().put("payment", override);
 
         RetryPolicyRegistry registry = configuration.retryPolicyRegistry();
         ResolvedRetryPolicy defaultPolicy = configuration.defaultRetryPolicy(properties);
@@ -73,7 +73,7 @@ class RetryPolicyConfigurationTest {
     @DisplayName("Should disable processing retries when processing is disabled")
     void shouldDisableLocalRetriesWhenProcessingDisabled() {
         EventFlowProperties properties = properties();
-        ProcessingRetryConfig processing = properties.getDispatcher().getLifecycle().getRetry();
+        ProcessingRetryConfig processing = properties.getDispatcher().getProcessingRetry();
         processing.setEnabled(false);
         processing.setLocalMaxRetries(5);
 
@@ -87,7 +87,7 @@ class RetryPolicyConfigurationTest {
     @DisplayName("Should reject an unknown exception class")
     void shouldRejectUnknownExceptionClass() {
         EventFlowProperties properties = properties();
-        properties.getDispatcher().getLifecycle().getRetry()
+        properties.getDispatcher().getProcessingRetry()
                 .setRetryOn(List.of("com.example.MissingException"));
 
         assertThatThrownBy(() -> configuration.defaultRetryPolicy(properties))
@@ -103,7 +103,7 @@ class RetryPolicyConfigurationTest {
 
     private static EventFlowProperties properties() {
         EventFlowProperties properties = new EventFlowProperties();
-        properties.getDispatcher().getLifecycle().getRetry().setEnabled(true);
+        properties.getDispatcher().getProcessingRetry().setEnabled(true);
         return properties;
     }
 

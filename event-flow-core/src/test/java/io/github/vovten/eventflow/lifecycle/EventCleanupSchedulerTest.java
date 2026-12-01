@@ -1,9 +1,9 @@
 package io.github.vovten.eventflow.lifecycle;
 
-import io.github.vovten.eventflow.lifecycle.retry.InMemoryEventRetryStore;
-import io.github.vovten.eventflow.lifecycle.retry.RetryReason;
-import io.github.vovten.eventflow.lifecycle.retry.RetryState;
-import io.github.vovten.eventflow.lifecycle.retry.RetryTask;
+import io.github.vovten.eventflow.lifecycle.retry.store.InMemoryEventRetryStore;
+import io.github.vovten.eventflow.lifecycle.retry.store.RetryReason;
+import io.github.vovten.eventflow.lifecycle.retry.store.RetryState;
+import io.github.vovten.eventflow.lifecycle.retry.store.RetryTask;
 import io.github.vovten.eventflow.lifecycle.store.EventStatus;
 import io.github.vovten.eventflow.lifecycle.store.InMemoryEventStore;
 import io.github.vovten.eventflow.lifecycle.store.StoredEvent;

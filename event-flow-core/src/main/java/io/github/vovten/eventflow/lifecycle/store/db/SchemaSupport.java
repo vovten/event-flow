@@ -23,7 +23,7 @@ import java.util.Locale;
  * @author Vladimir Aleshkov
  * @since 1.4.0
  */
-final class SchemaSupport {
+public final class SchemaSupport {
 
     private SchemaSupport() {
         // Utility class
@@ -47,7 +47,7 @@ final class SchemaSupport {
      * @return true when the table exists
      * @throws SQLException if metadata cannot be read
      */
-    static boolean tableExists(Connection conn, String tableName, boolean schemaAsCatalog)
+    public static boolean tableExists(Connection conn, String tableName, boolean schemaAsCatalog)
             throws SQLException {
         String schema = schemaPart(tableName);
         if (schema == null) {
@@ -80,7 +80,7 @@ final class SchemaSupport {
      * @param fullName the table name
      * @return the base name
      */
-    static String tableBase(String fullName) {
+    public static String tableBase(String fullName) {
         int dot = fullName.indexOf('.');
         return dot > 0 ? fullName.substring(dot + 1) : fullName;
     }
@@ -158,7 +158,7 @@ final class SchemaSupport {
      * @throws SQLException if the DDL fails for a reason other than a concurrent
      *                      initialization
      */
-    static void executeDdl(Connection conn, String tableName, String createTableSql,
+    public static void executeDdl(Connection conn, String tableName, String createTableSql,
                            List<IndexStatement> indexStatements, boolean schemaAsCatalog,
                            Logger log) throws SQLException {
         try (Statement stmt = conn.createStatement()) {
@@ -193,7 +193,7 @@ final class SchemaSupport {
      * @throws SQLException if an index cannot be created for a reason other than
      *                      an already-existing object
      */
-    static void ensureIndexes(Connection conn, String tableName, List<IndexStatement> indexStatements,
+    public static void ensureIndexes(Connection conn, String tableName, List<IndexStatement> indexStatements,
                               boolean schemaAsCatalog, Logger log) throws SQLException {
         List<IndexStatement> missing = new ArrayList<>();
         for (IndexStatement index : indexStatements) {
@@ -292,7 +292,7 @@ final class SchemaSupport {
      * @return true when the index exists in the table's schema
      * @throws SQLException if metadata cannot be read
      */
-    static boolean indexExists(Connection conn, String tableName, String indexName,
+    public static boolean indexExists(Connection conn, String tableName, String indexName,
                                boolean schemaAsCatalog) throws SQLException {
         DatabaseMetaData meta = conn.getMetaData();
         String schema = schemaPart(tableName);
@@ -365,7 +365,7 @@ final class SchemaSupport {
      * @param e the SQL exception
      * @return true for duplicate-object errors of the supported databases
      */
-    static boolean isDuplicateObject(SQLException e) {
+    public static boolean isDuplicateObject(SQLException e) {
         String state = e.getSQLState();
         int code = e.getErrorCode();
         return "42P07".equals(state)      // PostgreSQL: relation already exists
@@ -385,6 +385,6 @@ final class SchemaSupport {
      * @param sql  the CREATE INDEX statement
      * @param name the index name used for the existence check
      */
-    record IndexStatement(String sql, String name) {
+    public record IndexStatement(String sql, String name) {
     }
 }

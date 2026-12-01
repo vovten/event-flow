@@ -55,18 +55,18 @@ class EventFlowPropertiesTest {
     @DisplayName("Should bind processing retry properties")
     void shouldBindProcessingRetryProperties() {
         Map<String, String> properties = Map.ofEntries(
-                Map.entry("event-flow.dispatcher.lifecycle.retry.enabled", "false"),
-                Map.entry("event-flow.dispatcher.lifecycle.retry.local-retry-cap", "7"),
-                Map.entry("event-flow.dispatcher.lifecycle.retry.total-retries", "5"),
-                Map.entry("event-flow.dispatcher.lifecycle.retry.local-max-retries", "2"),
-                Map.entry("event-flow.dispatcher.lifecycle.retry.initial-delay", "1s"),
-                Map.entry("event-flow.dispatcher.lifecycle.retry.multiplier", "3.0"),
-                Map.entry("event-flow.dispatcher.lifecycle.retry.max-delay", "10s"),
-                Map.entry("event-flow.dispatcher.lifecycle.retry.jitter", "0.25"),
-                Map.entry("event-flow.dispatcher.lifecycle.retry.retry-on[0]",
+                Map.entry("event-flow.dispatcher.processing-retry.enabled", "false"),
+                Map.entry("event-flow.dispatcher.processing-retry.local-retry-cap", "7"),
+                Map.entry("event-flow.dispatcher.processing-retry.total-retries", "5"),
+                Map.entry("event-flow.dispatcher.processing-retry.local-max-retries", "2"),
+                Map.entry("event-flow.dispatcher.processing-retry.initial-delay", "1s"),
+                Map.entry("event-flow.dispatcher.processing-retry.multiplier", "3.0"),
+                Map.entry("event-flow.dispatcher.processing-retry.max-delay", "10s"),
+                Map.entry("event-flow.dispatcher.processing-retry.jitter", "0.25"),
+                Map.entry("event-flow.dispatcher.processing-retry.retry-on[0]",
                         "java.util.concurrent.TimeoutException"),
-                Map.entry("event-flow.dispatcher.lifecycle.retry.policies.payment.total-retries", "7"),
-                Map.entry("event-flow.dispatcher.lifecycle.retry.policies.payment.local-max-retries", "1")
+                Map.entry("event-flow.dispatcher.processing-retry.policies.payment.total-retries", "7"),
+                Map.entry("event-flow.dispatcher.processing-retry.policies.payment.local-max-retries", "1")
         );
         ConfigurationPropertySource source = new MapConfigurationPropertySource(properties);
         Binder binder = new Binder(source);
@@ -74,7 +74,7 @@ class EventFlowPropertiesTest {
         EventFlowProperties eventFlowProperties = binder.bind("event-flow", EventFlowProperties.class)
                 .orElseGet(EventFlowProperties::new);
 
-        var processing = eventFlowProperties.getDispatcher().getLifecycle().getRetry();
+        var processing = eventFlowProperties.getDispatcher().getProcessingRetry();
         assertThat(processing.isEnabled()).isFalse();
         assertThat(processing.getLocalRetryCap()).isEqualTo(7);
         assertThat(processing.getTotalRetries()).isEqualTo(5);

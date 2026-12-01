@@ -1,7 +1,7 @@
 package io.github.vovten.eventflow.dispatcher;
 
 import io.github.vovten.eventflow.registry.EventHandlerRegistry;
-import io.github.vovten.eventflow.retry.RetryDelayScheduler;
+import io.github.vovten.eventflow.retry.local.RetryDelayScheduler;
 import io.github.vovten.eventflow.transport.InTransport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;

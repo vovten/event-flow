@@ -646,6 +646,10 @@ public class EventFlowProperties {
         private LoggingConfig logging = new LoggingConfig();
         private DeserializationConfig deserialization = new DeserializationConfig();
         private LifecycleConfig lifecycle = new LifecycleConfig();
+        /**
+         * Processing-retry policy: local and durable budget, backoff and named policies.
+         */
+        private ProcessingRetryConfig processingRetry = new ProcessingRetryConfig();
 
         public boolean isEnabled() {
             return enabled;
@@ -710,6 +714,14 @@ public class EventFlowProperties {
         public void setLifecycle(LifecycleConfig lifecycle) {
             this.lifecycle = lifecycle;
         }
+
+        public ProcessingRetryConfig getProcessingRetry() {
+            return processingRetry;
+        }
+
+        public void setProcessingRetry(ProcessingRetryConfig processingRetry) {
+            this.processingRetry = processingRetry;
+        }
     }
 
     /**
@@ -718,10 +730,12 @@ public class EventFlowProperties {
      * When enabled, the dispatcher publishes {@code SuccessAck} or
      * {@code FailureAck} acknowledgment events back to the source channels
      * after handler execution, enabling the publisher to track event lifecycle.
+     * <p>
+     * Processing retries are configured separately under
+     * {@code event-flow.dispatcher.processing-retry}.
      */
     public static class LifecycleConfig {
         private boolean enabled = false;
-        private ProcessingRetryConfig retry = new ProcessingRetryConfig();
 
         public boolean isEnabled() {
             return enabled;
@@ -731,19 +745,10 @@ public class EventFlowProperties {
             this.enabled = enabled;
         }
 
-        public ProcessingRetryConfig getRetry() {
-            return retry;
-        }
-
-        public void setRetry(ProcessingRetryConfig retry) {
-            this.retry = retry;
-        }
-
         @Override
         public String toString() {
             return "LifecycleConfig{" +
                     "enabled=" + enabled +
-                    ", retry=" + retry +
                     '}';
         }
     }

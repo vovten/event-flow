@@ -5,7 +5,7 @@ import io.github.vovten.eventflow.registry.CompositeEventHandlerRegistry;
 import io.github.vovten.eventflow.registry.EventHandlerRegistry;
 import io.github.vovten.eventflow.registry.SpringEventListenerRegistry;
 import io.github.vovten.eventflow.registry.SpringEventSubscriberRegistry;
-import io.github.vovten.eventflow.retry.ListenerRetryPolicyResolver;
+import io.github.vovten.eventflow.retry.policy.ListenerRetryPolicyResolver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;

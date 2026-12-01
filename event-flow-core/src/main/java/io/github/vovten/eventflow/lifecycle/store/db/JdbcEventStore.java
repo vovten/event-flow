@@ -213,7 +213,7 @@ public class JdbcEventStore implements EventStore {
      * @throws SQLException            on JDBC error
      * @throws NoSuchElementException when the event does not exist
      */
-    void markForRetry(Connection conn, UUID eventId) throws SQLException {
+    public void markForRetry(Connection conn, UUID eventId) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(markForRetrySql)) {
             mapper.setMarkForRetryParameters(ps, eventId);
             int affected = ps.executeUpdate();
@@ -279,7 +279,7 @@ public class JdbcEventStore implements EventStore {
      * @return true if the row was updated
      * @throws SQLException on JDBC error
      */
-    boolean transitionStatus(Connection conn, UUID eventId, Set<EventStatus> allowedSources,
+    public boolean transitionStatus(Connection conn, UUID eventId, Set<EventStatus> allowedSources,
                              EventStatus target, String errorDetails) throws SQLException {
         Objects.requireNonNull(eventId, "eventId must not be null");
         Objects.requireNonNull(allowedSources, "allowedSources must not be null");
@@ -329,7 +329,7 @@ public class JdbcEventStore implements EventStore {
      * @return {@code true} if the row was updated
      * @throws SQLException on JDBC error
      */
-    boolean transitionFromManualRetryFlag(Connection conn, UUID eventId,
+    public boolean transitionFromManualRetryFlag(Connection conn, UUID eventId,
                                           Set<EventStatus> allowedSources,
                                           String errorDetails) throws SQLException {
         Objects.requireNonNull(eventId, "eventId must not be null");
@@ -539,7 +539,7 @@ public class JdbcEventStore implements EventStore {
      * @return the stored event, or empty when it does not exist
      * @throws SQLException on JDBC error
      */
-    Optional<StoredEvent> findById(Connection conn, UUID eventId) throws SQLException {
+    public Optional<StoredEvent> findById(Connection conn, UUID eventId) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(selectByIdSql)) {
             mapper.setUuid(ps, 1, eventId);
             return mapSingleResult(ps);
