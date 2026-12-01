@@ -197,8 +197,10 @@ public final class JdbcEventRetryStore implements EventRetryStore {
      * Creates or revives a manual retry row using an existing transaction connection.
      * <p>
      * The conditional update never touches an {@code IN_PROGRESS} row. When the
-     * row is absent, the insert races safely with a concurrent insert: a
-     * duplicate-key failure means the other instance already created it.
+     * row already exists, no insert is attempted: on PostgreSQL a duplicate-key
+     * error would abort the whole transaction and roll back the event transition.
+     * When the row is absent, the insert races safely with a concurrent insert:
+     * a duplicate-key failure means the other instance already created it.
      *
      * @param conn          existing connection
      * @param eventId       event identifier
@@ -210,8 +212,8 @@ public final class JdbcEventRetryStore implements EventRetryStore {
      */
     boolean ensureManualRetry(Connection conn, UUID eventId, String service, RetryKind retryKind,
                               Instant nextAttemptAt) throws SQLException {
-        if (revive(conn, eventId, service, retryKind, nextAttemptAt)) {
-            return true;
+        if (find(conn, eventId, retryKind).isPresent()) {
+            return revive(conn, eventId, service, retryKind, nextAttemptAt);
         }
         RetryTask task = RetryTask.pending(eventId, service, retryKind, 1,
                 RetryReason.HANDLER_FAILED, nextAttemptAt, null);

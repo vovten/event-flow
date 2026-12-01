@@ -227,6 +227,9 @@ class InMemoryLifecycleRepositoryTest {
                 eventId, SERVICE, RetryKind.PROCESSING);
 
         assertThat(bridged).isFalse();
+        assertThat(eventStore.findById(eventId).orElseThrow().status())
+                .as("the event transition must survive the in-progress guard")
+                .isEqualTo(EventStatus.NEW);
         RetryTask task = retryStore.find(eventId, RetryKind.PROCESSING).orElseThrow();
         assertThat(task.state()).isEqualTo(RetryState.IN_PROGRESS);
         assertThat(task.attempt()).isEqualTo(4);

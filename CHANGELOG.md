@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ManualRetryFlagBridge` no longer rolls back the event transition when the target retry row is already `IN_PROGRESS` on PostgreSQL. The bridge now checks for an existing row before inserting, so a duplicate-key error cannot abort the transaction that moves the event to `NEW`.
 - Lifecycle acknowledgment publication failures (a full local queue, a transport error or an all-failure result) are now logged at `ERROR` with the original event id, ack type and concrete failure details. Previously a lost `SuccessAck` could leave an event `ACCEPTED` without any diagnostic.
 
 ## [1.4.0] - 2026-11-29
