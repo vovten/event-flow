@@ -252,12 +252,17 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
     public boolean tryMarkForRetry(UUID eventId, String service) {
         AtomicBoolean applied = new AtomicBoolean(false);
         inTransaction(conn -> {
-            boolean updated = eventStore.transitionStatus(
-                    conn, eventId, MANUAL_RETRY_SOURCES, EventStatus.NEW, null);
-            applied.set(updated);
-            if (!updated) {
+            Optional<StoredEvent> current = eventStore.findById(conn, eventId);
+            if (current.isEmpty()
+                    || !MANUAL_RETRY_SOURCES.contains(current.get().status())) {
                 return;
             }
+            eventStore.markForRetry(conn, eventId);
+            if (!eventStore.transitionStatus(
+                    conn, eventId, MANUAL_RETRY_SOURCES, EventStatus.NEW, null)) {
+                return;
+            }
+            applied.set(true);
             RetryKind kind = resolveKind(conn, eventId);
             Optional<RetryTask> existing = retryStore.find(conn, eventId, kind);
             String policyName = existing.map(RetryTask::policyName).orElse(null);
@@ -265,6 +270,20 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
                     RetryReason.HANDLER_FAILED, Instant.now(), policyName, null, null);
         });
         return applied.get();
+    }
+
+    @Override
+    public boolean ensureManualRetryFromFlag(UUID eventId, String service, RetryKind retryKind) {
+        AtomicBoolean bridged = new AtomicBoolean(false);
+        inTransaction(conn -> {
+            if (!eventStore.transitionFromManualRetryFlag(
+                    conn, eventId, MANUAL_RETRY_SOURCES, null)) {
+                return;
+            }
+            bridged.set(retryStore.ensureManualRetry(
+                    conn, eventId, service, resolveKind(conn, eventId, retryKind), Instant.now()));
+        });
+        return bridged.get();
     }
 
     private void schedule(Connection conn, UUID eventId, String service, RetryKind kind,
@@ -290,13 +309,18 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
     }
 
     private RetryKind resolveKind(Connection conn, UUID eventId) throws SQLException {
+        return resolveKind(conn, eventId, RetryKind.PROCESSING);
+    }
+
+    private RetryKind resolveKind(Connection conn, UUID eventId, RetryKind fallback)
+            throws SQLException {
         if (retryStore.find(conn, eventId, RetryKind.PROCESSING).isPresent()) {
             return RetryKind.PROCESSING;
         }
         if (retryStore.find(conn, eventId, RetryKind.DELIVERY).isPresent()) {
             return RetryKind.DELIVERY;
         }
-        return RetryKind.PROCESSING;
+        return fallback;
     }
 
     private void inTransaction(TransactionWork work) {

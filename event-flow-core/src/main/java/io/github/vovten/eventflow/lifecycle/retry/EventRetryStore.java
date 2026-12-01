@@ -27,6 +27,41 @@ public interface EventRetryStore {
     void schedule(RetryTask task);
 
     /**
+     * Creates or revives a retry row for an explicit manual retry.
+     * <p>
+     * A missing row is inserted. An existing row is reset to
+     * {@link RetryState#PENDING} with {@code attempt = 1} and a fresh
+     * {@code nextAttemptAt}, preserving its policy name. An
+     * {@link RetryState#IN_PROGRESS} row is left untouched so a manual retry
+     * cannot duplicate work already claimed by a scheduler.
+     * <p>
+     * The default implementation reads the row and delegates to
+     * {@link #schedule(RetryTask)}. Built-in stores override it with an atomic
+     * conditional update to stay safe under concurrent bridge cycles.
+     *
+     * @param eventId       event identifier
+     * @param service       owning service
+     * @param retryKind     delivery or processing
+     * @param nextAttemptAt earliest eligible time
+     * @return {@code true} if a row was created or revived,
+     *         {@code false} if it is currently {@code IN_PROGRESS}
+     * @since 1.4.0
+     */
+    default boolean ensureManualRetry(UUID eventId, String service, RetryKind retryKind,
+                                      Instant nextAttemptAt) {
+        Optional<RetryTask> existing = find(eventId, retryKind);
+        if (existing.isPresent() && existing.get().state() == RetryState.IN_PROGRESS) {
+            return false;
+        }
+        RetryTask task = existing
+                .map(row -> row.withNextAttempt(1, RetryReason.HANDLER_FAILED, nextAttemptAt, null, null))
+                .orElseGet(() -> RetryTask.pending(
+                        eventId, service, retryKind, 1, RetryReason.HANDLER_FAILED, nextAttemptAt, null));
+        schedule(task);
+        return true;
+    }
+
+    /**
      * Finds retry rows that are due for the given kind and service.
      * <p>
      * Implementations should include pending rows whose {@code nextAttemptAt}

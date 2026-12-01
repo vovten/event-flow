@@ -234,15 +234,85 @@ class JdbcLifecycleRepositoryTest {
         repository.onProcessingFailed(eventId, SERVICE, 1, false,
                 Instant.now(), "payment", "Type", "error");
         assertThat(status()).isEqualTo(EventStatus.DEAD);
+        int retryCount = eventStore.findById(eventId).orElseThrow().retryCount();
 
         assertThat(repository.tryMarkForRetry(eventId, SERVICE)).isTrue();
         assertThat(status()).isEqualTo(EventStatus.NEW);
+        assertThat(eventStore.findById(eventId).orElseThrow().retryCount()).isEqualTo(retryCount);
         assertThat(repository.tryMarkForRetry(eventId, SERVICE))
                 .as("manual retry must not be applied twice while the event is NEW")
                 .isFalse();
         assertThat(repository.tryMarkForRetry(UUID.randomUUID(), SERVICE))
                 .as("manual retry must report an unknown event")
                 .isFalse();
+    }
+
+    @Test
+    @DisplayName("Should bridge a manual retry flag into a pending retry row")
+    void shouldBridgeManualRetryFlag() {
+        eventStore.transitionStatus(eventId, Set.of(EventStatus.NEW),
+                EventStatus.FAILED, "error");
+        eventStore.markForRetry(eventId);
+        int retryCount = eventStore.findById(eventId).orElseThrow().retryCount();
+
+        boolean bridged = repository.ensureManualRetryFromFlag(
+                eventId, SERVICE, RetryKind.PROCESSING);
+
+        assertThat(bridged).isTrue();
+        StoredEvent event = eventStore.findById(eventId).orElseThrow();
+        assertThat(event.status()).isEqualTo(EventStatus.NEW);
+        assertThat(event.retryCount()).isEqualTo(retryCount);
+        RetryTask task = retryStore.find(eventId, RetryKind.PROCESSING).orElseThrow();
+        assertThat(task.state()).isEqualTo(RetryState.PENDING);
+        assertThat(task.attempt()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Should not touch an in-progress retry row when bridging a manual flag")
+    void shouldNotTouchInProgressRowWhenBridging() {
+        Instant deadline = Instant.now().plusSeconds(60);
+        retryStore.schedule(RetryTask.pending(eventId, SERVICE, RetryKind.PROCESSING, 4,
+                RetryReason.HANDLER_FAILED, Instant.now(), null));
+        assertThat(retryStore.claim(eventId, RetryKind.PROCESSING, "worker", deadline)).isTrue();
+        eventStore.updateStatus(eventId, EventStatus.FAILED, "error");
+        eventStore.markForRetry(eventId);
+
+        boolean bridged = repository.ensureManualRetryFromFlag(
+                eventId, SERVICE, RetryKind.PROCESSING);
+
+        assertThat(bridged).isFalse();
+        RetryTask task = retryStore.find(eventId, RetryKind.PROCESSING).orElseThrow();
+        assertThat(task.state()).isEqualTo(RetryState.IN_PROGRESS);
+        assertThat(task.attempt()).isEqualTo(4);
+        assertThat(task.claimedBy()).isEqualTo("worker");
+    }
+
+    @Test
+    @DisplayName("Should keep an existing retry domain when bridging a manual flag")
+    void shouldKeepExistingRetryDomainWhenBridging() {
+        retryStore.schedule(RetryTask.pending(eventId, SERVICE, RetryKind.DELIVERY, 2,
+                RetryReason.PUBLISH_FAILED, Instant.now(), "delivery"));
+        eventStore.updateStatus(eventId, EventStatus.FAILED, "error");
+        eventStore.markForRetry(eventId);
+
+        assertThat(repository.ensureManualRetryFromFlag(
+                eventId, SERVICE, RetryKind.PROCESSING)).isTrue();
+
+        RetryTask task = retryStore.find(eventId, RetryKind.DELIVERY).orElseThrow();
+        assertThat(task.state()).isEqualTo(RetryState.PENDING);
+        assertThat(task.attempt()).isEqualTo(1);
+        assertThat(retryStore.find(eventId, RetryKind.PROCESSING)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Should not bridge an event whose flag was already cleared")
+    void shouldNotBridgeWithoutFlag() {
+        eventStore.transitionStatus(eventId, Set.of(EventStatus.NEW),
+                EventStatus.FAILED, "error");
+
+        assertThat(repository.ensureManualRetryFromFlag(
+                eventId, SERVICE, RetryKind.PROCESSING)).isFalse();
+        assertThat(retryStore.find(eventId, RetryKind.PROCESSING)).isEmpty();
     }
 
     @Test

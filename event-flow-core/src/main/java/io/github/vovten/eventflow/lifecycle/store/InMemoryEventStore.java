@@ -98,6 +98,35 @@ public class InMemoryEventStore implements EventStore {
         return applied.get();
     }
 
+    /**
+     * Moves a manually flagged event to {@code NEW} without incrementing the
+     * retry counter.
+     * <p>
+     * The transition is rejected unless the event is both flagged and in one of
+     * the allowed source statuses, mirroring the conditional JDBC update.
+     *
+     * @param eventId        event identifier
+     * @param allowedSources statuses from which the transition is allowed
+     * @return {@code true} if the event was transitioned
+     */
+    @Override
+    public boolean transitionFromManualRetryFlag(UUID eventId, Set<EventStatus> allowedSources) {
+        Objects.requireNonNull(eventId, "eventId must not be null");
+        Objects.requireNonNull(allowedSources, "allowedSources must not be null");
+        if (allowedSources.isEmpty()) {
+            return false;
+        }
+        AtomicBoolean applied = new AtomicBoolean(false);
+        store.computeIfPresent(eventId, (id, event) -> {
+            if (!event.retry() || !allowedSources.contains(event.status())) {
+                return event;
+            }
+            applied.set(true);
+            return event.withStatus(EventStatus.NEW, null);
+        });
+        return applied.get();
+    }
+
     @Override
     public List<StoredEvent> findByStatus(EventStatus status, Instant before) {
         return store.values().stream()
@@ -155,6 +184,19 @@ public class InMemoryEventStore implements EventStore {
         return store.values().stream()
                 .filter(e -> (statusSet.contains(e.status()) && e.updatedAt().isBefore(before)) || e.retry())
                 .filter(e -> service.equals(e.service()))
+                .limit(batchSize)
+                .collect(toList());
+    }
+
+    @Override
+    public List<StoredEvent> findManualRetryFlagged(String service, int batchSize) {
+        Objects.requireNonNull(service, "service must not be null");
+        if (batchSize <= 0) {
+            return List.of();
+        }
+        return store.values().stream()
+                .filter(e -> e.retry() && service.equals(e.service()))
+                .sorted(Comparator.comparing(StoredEvent::updatedAt))
                 .limit(batchSize)
                 .collect(toList());
     }

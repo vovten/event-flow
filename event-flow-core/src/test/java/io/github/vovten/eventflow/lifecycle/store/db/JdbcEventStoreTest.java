@@ -367,6 +367,23 @@ class JdbcEventStoreTest {
     }
 
     @Test
+    @DisplayName("Should find manually flagged events of a service with a limit")
+    void shouldFindManualRetryFlagged() {
+        JdbcEventStore store = new JdbcEventStore(dataSource);
+        UUID ownId = UUID.randomUUID();
+        UUID foreignId = UUID.randomUUID();
+        store.save(StoredEvent.newEvent(ownId, "test.A", "svc-a", "{}", null));
+        store.save(StoredEvent.newEvent(foreignId, "test.B", "svc-b", "{}", null));
+        store.markForRetry(ownId);
+        store.markForRetry(foreignId);
+
+        List<StoredEvent> results = store.findManualRetryFlagged("svc-a", 10);
+
+        assertThat(results).extracting(StoredEvent::eventId).containsExactly(ownId);
+        assertThat(store.findManualRetryFlagged("svc-a", 0)).isEmpty();
+    }
+
+    @Test
     @DisplayName("Should throw NullPointerException when service is null")
     void shouldRejectNullService() {
         JdbcEventStore store = new JdbcEventStore(dataSource);

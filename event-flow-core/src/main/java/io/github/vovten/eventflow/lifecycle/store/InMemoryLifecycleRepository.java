@@ -207,9 +207,14 @@ public final class InMemoryLifecycleRepository implements LifecycleRepository {
 
     @Override
     public synchronized boolean tryMarkForRetry(UUID eventId, String service) {
-        boolean applied = eventStore.transitionStatus(
-                eventId, MANUAL_RETRY_SOURCES, EventStatus.NEW, null);
-        if (!applied) {
+        Optional<StoredEvent> current = eventStore.findById(eventId);
+        if (current.isEmpty()
+                || !MANUAL_RETRY_SOURCES.contains(current.get().status())) {
+            return false;
+        }
+        eventStore.markForRetry(eventId);
+        if (!eventStore.transitionStatus(
+                eventId, MANUAL_RETRY_SOURCES, EventStatus.NEW, null)) {
             return false;
         }
         RetryKind kind = resolveKind(eventId);
@@ -218,6 +223,16 @@ public final class InMemoryLifecycleRepository implements LifecycleRepository {
         schedule(eventId, service, kind, 1, RetryReason.HANDLER_FAILED,
                 Instant.now(), policyName, null, null);
         return true;
+    }
+
+    @Override
+    public synchronized boolean ensureManualRetryFromFlag(UUID eventId, String service,
+                                                          RetryKind retryKind) {
+        if (!eventStore.transitionFromManualRetryFlag(eventId, MANUAL_RETRY_SOURCES)) {
+            return false;
+        }
+        return retryStore.ensureManualRetry(
+                eventId, service, resolveKind(eventId, retryKind), Instant.now());
     }
 
     private void schedule(UUID eventId, String service, RetryKind kind, int attempt,
@@ -243,12 +258,16 @@ public final class InMemoryLifecycleRepository implements LifecycleRepository {
     }
 
     private RetryKind resolveKind(UUID eventId) {
+        return resolveKind(eventId, RetryKind.PROCESSING);
+    }
+
+    private RetryKind resolveKind(UUID eventId, RetryKind fallback) {
         if (retryStore.find(eventId, RetryKind.PROCESSING).isPresent()) {
             return RetryKind.PROCESSING;
         }
         if (retryStore.find(eventId, RetryKind.DELIVERY).isPresent()) {
             return RetryKind.DELIVERY;
         }
-        return RetryKind.PROCESSING;
+        return fallback;
     }
 }

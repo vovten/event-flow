@@ -265,4 +265,39 @@ public interface LifecycleRepository {
         markForRetry(eventId, service);
         return true;
     }
+
+    /**
+     * Transfers the legacy manual retry flag into the durable retry machinery.
+     * <p>
+     * When the event still has {@code retry = TRUE} and no {@code IN_PROGRESS}
+     * row for the resolved domain, the event is moved to {@code NEW} without
+     * consuming {@code retry_count} and an {@code event_retry} row is created or
+     * revived as {@code PENDING} with {@code attempt = 1}. The flag itself is
+     * left set: the first lifecycle transition to a non-{@code NEW} status
+     * clears it.
+     * <p>
+     * The default implementation picks the {@code PROCESSING} domain. Use the
+     * overload to pass a domain resolved from the configured retry domains.
+     *
+     * @param eventId event identifier
+     * @param service owning service
+     * @return {@code true} when the flag was bridged into a retry row
+     * @since 1.4.0
+     */
+    default boolean ensureManualRetryFromFlag(UUID eventId, String service) {
+        return ensureManualRetryFromFlag(eventId, service, RetryKind.PROCESSING);
+    }
+
+    /**
+     * Transfers the legacy manual retry flag into the given retry domain.
+     *
+     * @param eventId   event identifier
+     * @param service   owning service
+     * @param retryKind delivery or processing
+     * @return {@code true} when the flag was bridged into a retry row
+     * @since 1.4.0
+     */
+    default boolean ensureManualRetryFromFlag(UUID eventId, String service, RetryKind retryKind) {
+        return tryMarkForRetry(eventId, service);
+    }
 }

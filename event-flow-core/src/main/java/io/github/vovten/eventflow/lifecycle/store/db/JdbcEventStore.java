@@ -68,12 +68,14 @@ public class JdbcEventStore implements EventStore {
     private final String updateStatusWithRetrySql;
     private final String recordRetryFailureSql;
     private final String markForRetrySql;
+    private final String selectManualRetryFlaggedSql;
     private final Map<Set<EventStatus>, String> selectByStatusesCache = new ConcurrentHashMap<>();
     private final Map<Set<EventStatus>, String> selectByStatusesAndServiceCache = new ConcurrentHashMap<>();
     private final Map<Set<EventStatus>, String> selectRetryableEventsCache = new ConcurrentHashMap<>();
     private final Map<Set<EventStatus>, String> deleteByStatusesCache = new ConcurrentHashMap<>();
     private final Map<Set<EventStatus>, String> transitionStatusSqlCache = new ConcurrentHashMap<>();
     private final Map<Set<EventStatus>, String> transitionToNewSqlCache = new ConcurrentHashMap<>();
+    private final Map<Set<EventStatus>, String> transitionFromManualRetryFlagSqlCache = new ConcurrentHashMap<>();
 
     /**
      * Creates a new JdbcEventStore with the default table name {@value #DEFAULT_TABLE_NAME}
@@ -159,6 +161,7 @@ public class JdbcEventStore implements EventStore {
         this.updateStatusWithRetrySql = sqlDialect.updateStatusWithRetryStatement().formatted(tableName);
         this.recordRetryFailureSql = sqlDialect.recordRetryFailureStatement().formatted(tableName);
         this.markForRetrySql = sqlDialect.markForRetryStatement().formatted(tableName);
+        this.selectManualRetryFlaggedSql = sqlDialect.selectManualRetryFlaggedStatement().formatted(tableName);
         var schemaInitializer = new SchemaInitializer(dataSource, tableName, sqlDialect, uuidType);
         if (autoInitSchema) {
             schemaInitializer.ensureSchema();
@@ -193,15 +196,30 @@ public class JdbcEventStore implements EventStore {
 
     @Override
     public void markForRetry(UUID eventId) {
-        try (Connection conn = dataSource.getConnection();
-                PreparedStatement ps = conn.prepareStatement(markForRetrySql)) {
+        try (Connection conn = dataSource.getConnection()) {
+            markForRetry(conn, eventId);
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to mark event for retry: " + eventId, e);
+        }
+    }
+
+    /**
+     * Marks an event for manual retry using an existing transaction connection.
+     * <p>
+     * Package-private helper for the transactional lifecycle repository.
+     *
+     * @param conn    existing JDBC connection
+     * @param eventId the event to mark for retry
+     * @throws SQLException            on JDBC error
+     * @throws NoSuchElementException when the event does not exist
+     */
+    void markForRetry(Connection conn, UUID eventId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(markForRetrySql)) {
             mapper.setMarkForRetryParameters(ps, eventId);
             int affected = ps.executeUpdate();
             if (affected == 0) {
                 throw new NoSuchElementException("Event not found: " + eventId);
             }
-        } catch (SQLException e) {
-            throw new RuntimeException("Failed to mark event for retry: " + eventId, e);
         }
     }
 
@@ -295,6 +313,54 @@ public class JdbcEventStore implements EventStore {
         return transitionStatusSqlCache.computeIfAbsent(sources, s -> buildTransitionSql(target, s));
     }
 
+    /**
+     * Moves a manually flagged event to {@code NEW} using an existing
+     * transaction connection.
+     * <p>
+     * The update is conditional on {@code retry = TRUE} so that a concurrent
+     * lifecycle transition which already consumed the flag is not overwritten.
+     * The retry counter is preserved because the flag is still set when the
+     * transition runs.
+     *
+     * @param conn           existing JDBC connection
+     * @param eventId        the event to reset
+     * @param allowedSources current statuses from which the transition is allowed
+     * @param errorDetails   optional error details
+     * @return {@code true} if the row was updated
+     * @throws SQLException on JDBC error
+     */
+    boolean transitionFromManualRetryFlag(Connection conn, UUID eventId,
+                                          Set<EventStatus> allowedSources,
+                                          String errorDetails) throws SQLException {
+        Objects.requireNonNull(eventId, "eventId must not be null");
+        Objects.requireNonNull(allowedSources, "allowedSources must not be null");
+        if (allowedSources.isEmpty()) {
+            return false;
+        }
+        Set<EventStatus> sources = EnumSet.copyOf(allowedSources);
+        String sql = transitionFromManualRetryFlagSqlCache.computeIfAbsent(
+                sources, this::buildManualRetryFlagTransitionSql);
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            mapper.setUpdateParameters(ps, eventId, EventStatus.NEW, errorDetails);
+            int index = 5;
+            for (EventStatus source : sources) {
+                ps.setString(index++, String.valueOf(source.getCode()));
+            }
+            return ps.executeUpdate() > 0;
+        }
+    }
+
+    private String buildManualRetryFlagTransitionSql(Set<EventStatus> sources) {
+        return "UPDATE " + tableName
+                + " SET status = ?, error_details = ?, updated_at = ?"
+                + ", retry_count = CASE WHEN " + sqlDialect.booleanPredicate("retry")
+                + " THEN retry_count ELSE retry_count + 1 END"
+                + " WHERE event_id = ? AND retry = " + sqlDialect.booleanLiteral(true)
+                + " AND status IN ("
+                + String.join(", ", Collections.nCopies(sources.size(), "?"))
+                + ")";
+    }
+
     private String buildTransitionSql(EventStatus target, Set<EventStatus> sources) {
         StringBuilder sql = new StringBuilder("UPDATE ")
                 .append(tableName)
@@ -381,6 +447,23 @@ public class JdbcEventStore implements EventStore {
             return mapResultList(ps);
         } catch (SQLException e) {
             throw new RuntimeException("Failed to find events eligible for retry for service: " + service, e);
+        }
+    }
+
+    @Override
+    public List<StoredEvent> findManualRetryFlagged(String service, int batchSize) {
+        Objects.requireNonNull(service, "service must not be null");
+        if (batchSize <= 0) {
+            return List.of();
+        }
+        try (Connection conn = dataSource.getConnection();
+                PreparedStatement ps = conn.prepareStatement(selectManualRetryFlaggedSql)) {
+            ps.setString(1, service);
+            ps.setInt(2, batchSize);
+            return mapResultList(ps);
+        } catch (SQLException e) {
+            throw new RuntimeException(
+                    "Failed to find manually flagged events for service: " + service, e);
         }
     }
 

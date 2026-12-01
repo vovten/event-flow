@@ -1051,6 +1051,7 @@ public class EventFlowProperties {
 
         private DeliveryConfig delivery = new DeliveryConfig();
         private ProcessingConfig processing = new ProcessingConfig();
+        private ManualFlagConfig manualFlag = new ManualFlagConfig();
 
         public Duration getInterval() {
             return interval;
@@ -1106,6 +1107,64 @@ public class EventFlowProperties {
 
         public void setProcessing(ProcessingConfig processing) {
             this.processing = processing;
+        }
+
+        public ManualFlagConfig getManualFlag() {
+            return manualFlag;
+        }
+
+        public void setManualFlag(ManualFlagConfig manualFlag) {
+            this.manualFlag = manualFlag;
+        }
+    }
+
+    /**
+     * Bridge from the legacy manual retry flag to durable retry rows.
+     * <p>
+     * The bridge scans {@code event_store.retry = TRUE} events and creates or
+     * revives the matching {@code event_retry} row. It is active when at least
+     * one retry domain is enabled.
+     */
+    public static class ManualFlagConfig {
+
+        /**
+         * Enable the bridge.
+         */
+        private boolean enabled = true;
+
+        /**
+         * Delay between bridge cycles. Defaults to {@code retry.interval}.
+         */
+        private Duration interval;
+
+        /**
+         * Maximum number of flagged events handled per cycle.
+         * Defaults to {@code retry.batch-size}.
+         */
+        private Integer batchSize;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public Duration getInterval() {
+            return interval;
+        }
+
+        public void setInterval(Duration interval) {
+            this.interval = interval;
+        }
+
+        public Integer getBatchSize() {
+            return batchSize;
+        }
+
+        public void setBatchSize(Integer batchSize) {
+            this.batchSize = batchSize;
         }
     }
 

@@ -8,6 +8,7 @@ import io.github.vovten.eventflow.lifecycle.EventRetryScheduler;
 import io.github.vovten.eventflow.lifecycle.FailureAck;
 import io.github.vovten.eventflow.retry.RetryKind;
 import io.github.vovten.eventflow.lifecycle.LifecycleRepository;
+import io.github.vovten.eventflow.lifecycle.ManualRetryFlagBridge;
 import io.github.vovten.eventflow.lifecycle.ProcessingRetryScheduler;
 import io.github.vovten.eventflow.lifecycle.RetrySchedulerSupport;
 import io.github.vovten.eventflow.lifecycle.RetryWatchdog;
@@ -281,7 +282,30 @@ class LifecycleConfigurationTest {
             assertThat(ctx.getBean(DeliveryRetryScheduler.class)).isNotNull();
             assertThat(ctx.getBean(ProcessingRetryScheduler.class)).isNotNull();
             assertThat(ctx.getBean(RetryWatchdog.class)).isNotNull();
+            assertThat(ctx.getBean(ManualRetryFlagBridge.class)).isNotNull();
             assertThat(ctx.getBean(AckHandler.class)).isNotNull();
+        }
+    }
+
+    @Test
+    @DisplayName("Should not create the manual flag bridge when it is disabled")
+    void shouldNotCreateManualFlagBridgeWhenDisabled() {
+        try (AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext()) {
+            addInlinedPropertiesToEnvironment(ctx,
+                    "event-flow.publisher.lifecycle.enabled=true",
+                    "event-flow.publisher.lifecycle.retry.delivery.enabled=true",
+                    "event-flow.publisher.lifecycle.retry.manual-flag.enabled=false");
+            ctx.registerBean("properties", EventFlowProperties.class, () -> {
+                EventFlowProperties props = inMemoryProps();
+                props.getPublisher().getLifecycle().getRetry().getDelivery().setEnabled(true);
+                return props;
+            });
+            ctx.registerBean("eventPublisher", EventPublisher.class, () -> event ->
+                    CompletableFuture.completedFuture(SendResults.empty()));
+            ctx.register(LifecycleConfiguration.class);
+            ctx.refresh();
+
+            assertThat(ctx.getBeanNamesForType(ManualRetryFlagBridge.class)).isEmpty();
         }
     }
 

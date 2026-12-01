@@ -172,8 +172,9 @@ public interface EventStore {
      * <p>
      * Sets the {@code retry} flag to {@code true} and clears error details.
      * Does NOT change the event status or retry count — the existing
-     * lifecycle status is preserved. The retry scheduler picks up events
-     * by the {@code retry} flag regardless of their status.
+     * lifecycle status is preserved. The flag is a durable trigger:
+     * {@code ManualRetryFlagBridge} transfers it into an {@code event_retry}
+     * row, which the active durable schedulers then process.
      * <p>
      * Manual retries do not increment the retry count: the counter reflects
      * only automatic retry attempts and is left untouched when the event is
@@ -208,6 +209,71 @@ public interface EventStore {
      * @since 1.2.0
      */
     List<StoredEvent> findRetryableEvents(List<EventStatus> statuses, Instant before, int batchSize, String service);
+
+    /**
+     * Moves a manually flagged event to {@code NEW} without incrementing its
+     * retry counter.
+     * <p>
+     * The transition is applied only when the event still has
+     * {@code retry = TRUE} and its current status is in {@code allowedSources}.
+     * This guard prevents a bridge cycle from overwriting a concurrent
+     * lifecycle transition that already consumed the flag.
+     * <p>
+     * The default implementation checks the flag, then delegates to
+     * {@link #transitionStatus(UUID, Set, EventStatus, String)}. Stores with
+     * atomic transitions should override it.
+     *
+     * @param eventId        event identifier
+     * @param allowedSources statuses from which the transition is allowed
+     * @return {@code true} if the event was transitioned
+     * @since 1.4.0
+     */
+    default boolean transitionFromManualRetryFlag(UUID eventId, Set<EventStatus> allowedSources) {
+        Objects.requireNonNull(eventId, "eventId must not be null");
+        Objects.requireNonNull(allowedSources, "allowedSources must not be null");
+        boolean flagged = findById(eventId)
+                .filter(StoredEvent::retry)
+                .filter(event -> allowedSources.contains(event.status()))
+                .isPresent();
+        if (!flagged) {
+            return false;
+        }
+        return transitionStatus(eventId, allowedSources, EventStatus.NEW, null);
+    }
+
+    /**
+     * Finds events of the given service whose legacy manual retry flag is set
+     * ({@code retry = TRUE}), limited to {@code batchSize} results.
+     * <p>
+     * The trigger is independent of the lifecycle status and of the updated-at
+     * cutoff: an operator may flag any event, including a terminal one. The
+     * {@code service} filter is mandatory so a shared store cannot leak foreign
+     * events into the batch.
+     * <p>
+     * {@code ManualRetryFlagBridge} uses this query to transfer the flag into an
+     * {@code event_retry} row. The flag itself is not cleared here; it is
+     * cleared by the first lifecycle transition to a non-{@code NEW} status.
+     * <p>
+     * The default implementation filters the result of
+     * {@link #findRetryableEvents(List, Instant, int, String)} by
+     * {@link StoredEvent#retry()} for custom stores. Override it to push the
+     * flag filter and limit down to the underlying store.
+     *
+     * @param service   the originating service to filter by (must not be null)
+     * @param batchSize maximum number of events to return
+     * @return matching events, at most {@code batchSize} (never null)
+     * @throws NullPointerException if service is null
+     * @since 1.4.0
+     */
+    default List<StoredEvent> findManualRetryFlagged(String service, int batchSize) {
+        Objects.requireNonNull(service, "service must not be null");
+        if (batchSize <= 0) {
+            return List.of();
+        }
+        return findRetryableEvents(List.of(EventStatus.values()), Instant.now(), batchSize, service).stream()
+                .filter(StoredEvent::retry)
+                .toList();
+    }
 
     /**
      * Deletes events by their identifiers.

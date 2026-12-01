@@ -48,6 +48,7 @@ public final class JdbcEventRetryStore implements EventRetryStore {
     private final RetryTaskMapper mapper;
     private final String insertSql;
     private final String updateSql;
+    private final String reviveManualRetrySql;
     private final String selectDueSql;
     private final String claimSql;
     private final String claimNextAttemptSql;
@@ -120,6 +121,7 @@ public final class JdbcEventRetryStore implements EventRetryStore {
         this.mapper = new RetryTaskMapper(Objects.requireNonNull(uuidType, "uuidType must not be null"));
         this.insertSql = sqlDialect.insertRetryStatement().formatted(tableName);
         this.updateSql = sqlDialect.updateRetryStatement().formatted(tableName);
+        this.reviveManualRetrySql = sqlDialect.reviveManualRetryStatement().formatted(tableName);
         this.selectDueSql = sqlDialect.selectDueRetriesStatement().formatted(tableName);
         this.claimSql = sqlDialect.claimRetryStatement().formatted(tableName);
         this.claimNextAttemptSql = sqlDialect.claimNextAttemptRetryStatement().formatted(tableName);
@@ -174,6 +176,67 @@ public final class JdbcEventRetryStore implements EventRetryStore {
                 mapper.setInsertParameters(ps, task);
                 ps.executeUpdate();
             }
+        }
+    }
+
+    @Override
+    public boolean ensureManualRetry(UUID eventId, String service, RetryKind retryKind,
+                                     Instant nextAttemptAt) {
+        Objects.requireNonNull(eventId, "eventId must not be null");
+        Objects.requireNonNull(service, "service must not be null");
+        Objects.requireNonNull(retryKind, "retryKind must not be null");
+        Objects.requireNonNull(nextAttemptAt, "nextAttemptAt must not be null");
+        try (Connection conn = dataSource.getConnection()) {
+            return ensureManualRetry(conn, eventId, service, retryKind, nextAttemptAt);
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to ensure manual retry for event: " + eventId, e);
+        }
+    }
+
+    /**
+     * Creates or revives a manual retry row using an existing transaction connection.
+     * <p>
+     * The conditional update never touches an {@code IN_PROGRESS} row. When the
+     * row is absent, the insert races safely with a concurrent insert: a
+     * duplicate-key failure means the other instance already created it.
+     *
+     * @param conn          existing connection
+     * @param eventId       event identifier
+     * @param service       owning service
+     * @param retryKind     delivery or processing
+     * @param nextAttemptAt earliest eligible time
+     * @return {@code true} if a row was created or revived
+     * @throws SQLException on JDBC error
+     */
+    boolean ensureManualRetry(Connection conn, UUID eventId, String service, RetryKind retryKind,
+                              Instant nextAttemptAt) throws SQLException {
+        if (revive(conn, eventId, service, retryKind, nextAttemptAt)) {
+            return true;
+        }
+        RetryTask task = RetryTask.pending(eventId, service, retryKind, 1,
+                RetryReason.HANDLER_FAILED, nextAttemptAt, null);
+        try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
+            mapper.setInsertParameters(ps, task);
+            ps.executeUpdate();
+            return true;
+        } catch (SQLException e) {
+            if (StoredEventMapper.isDuplicateKey(e)) {
+                return false;
+            }
+            throw e;
+        }
+    }
+
+    private boolean revive(Connection conn, UUID eventId, String service, RetryKind retryKind,
+                           Instant nextAttemptAt) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(reviveManualRetrySql)) {
+            ps.setString(1, service);
+            ps.setString(2, RetryReason.HANDLER_FAILED.name());
+            mapper.setTimestamp(ps, 3, nextAttemptAt);
+            mapper.setTimestamp(ps, 4, Instant.now());
+            mapper.setUuid(ps, 5, eventId);
+            ps.setString(6, retryKind.name());
+            return ps.executeUpdate() > 0;
         }
     }
 

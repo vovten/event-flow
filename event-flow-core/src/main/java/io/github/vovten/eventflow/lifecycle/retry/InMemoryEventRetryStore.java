@@ -34,6 +34,28 @@ public final class InMemoryEventRetryStore implements EventRetryStore {
     }
 
     @Override
+    public synchronized boolean ensureManualRetry(UUID eventId, String service, RetryKind retryKind,
+                                                  Instant nextAttemptAt) {
+        Objects.requireNonNull(eventId, "eventId must not be null");
+        Objects.requireNonNull(service, "service must not be null");
+        Objects.requireNonNull(retryKind, "retryKind must not be null");
+        Objects.requireNonNull(nextAttemptAt, "nextAttemptAt must not be null");
+        RetryKey key = new RetryKey(eventId, retryKind);
+        RetryTask existing = tasks.get(key);
+        if (existing == null) {
+            tasks.put(key, RetryTask.pending(eventId, service, retryKind, 1,
+                    RetryReason.HANDLER_FAILED, nextAttemptAt, null));
+            return true;
+        }
+        if (existing.state() == RetryState.IN_PROGRESS) {
+            return false;
+        }
+        tasks.put(key, existing.withNextAttempt(
+                1, RetryReason.HANDLER_FAILED, nextAttemptAt, null, null));
+        return true;
+    }
+
+    @Override
     public synchronized List<RetryTask> findDue(RetryKind retryKind, String service,
                                                 Instant now, int batchSize) {
         Objects.requireNonNull(retryKind, "retryKind must not be null");
