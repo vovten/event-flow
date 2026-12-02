@@ -646,6 +646,10 @@ public class EventFlowProperties {
         private LoggingConfig logging = new LoggingConfig();
         private DeserializationConfig deserialization = new DeserializationConfig();
         private LifecycleConfig lifecycle = new LifecycleConfig();
+        /**
+         * Processing-retry policy: local and durable budget, backoff and named policies.
+         */
+        private ProcessingRetryConfig processingRetry = new ProcessingRetryConfig();
 
         public boolean isEnabled() {
             return enabled;
@@ -710,6 +714,14 @@ public class EventFlowProperties {
         public void setLifecycle(LifecycleConfig lifecycle) {
             this.lifecycle = lifecycle;
         }
+
+        public ProcessingRetryConfig getProcessingRetry() {
+            return processingRetry;
+        }
+
+        public void setProcessingRetry(ProcessingRetryConfig processingRetry) {
+            this.processingRetry = processingRetry;
+        }
     }
 
     /**
@@ -718,10 +730,12 @@ public class EventFlowProperties {
      * When enabled, the dispatcher publishes {@code SuccessAck} or
      * {@code FailureAck} acknowledgment events back to the source channels
      * after handler execution, enabling the publisher to track event lifecycle.
+     * <p>
+     * Processing retries are configured separately under
+     * {@code event-flow.dispatcher.processing-retry}.
      */
     public static class LifecycleConfig {
         private boolean enabled = false;
-        private ProcessingRetryConfig retry = new ProcessingRetryConfig();
 
         public boolean isEnabled() {
             return enabled;
@@ -731,19 +745,10 @@ public class EventFlowProperties {
             this.enabled = enabled;
         }
 
-        public ProcessingRetryConfig getRetry() {
-            return retry;
-        }
-
-        public void setRetry(ProcessingRetryConfig retry) {
-            this.retry = retry;
-        }
-
         @Override
         public String toString() {
             return "LifecycleConfig{" +
                     "enabled=" + enabled +
-                    ", retry=" + retry +
                     '}';
         }
     }
@@ -1051,6 +1056,7 @@ public class EventFlowProperties {
 
         private DeliveryConfig delivery = new DeliveryConfig();
         private ProcessingConfig processing = new ProcessingConfig();
+        private ManualFlagConfig manualFlag = new ManualFlagConfig();
 
         public Duration getInterval() {
             return interval;
@@ -1106,6 +1112,64 @@ public class EventFlowProperties {
 
         public void setProcessing(ProcessingConfig processing) {
             this.processing = processing;
+        }
+
+        public ManualFlagConfig getManualFlag() {
+            return manualFlag;
+        }
+
+        public void setManualFlag(ManualFlagConfig manualFlag) {
+            this.manualFlag = manualFlag;
+        }
+    }
+
+    /**
+     * Bridge from the legacy manual retry flag to durable retry rows.
+     * <p>
+     * The bridge scans {@code event_store.retry = TRUE} events and creates or
+     * revives the matching {@code event_retry} row. It is active when at least
+     * one retry domain is enabled.
+     */
+    public static class ManualFlagConfig {
+
+        /**
+         * Enable the bridge.
+         */
+        private boolean enabled = true;
+
+        /**
+         * Delay between bridge cycles. Defaults to {@code retry.interval}.
+         */
+        private Duration interval;
+
+        /**
+         * Maximum number of flagged events handled per cycle.
+         * Defaults to {@code retry.batch-size}.
+         */
+        private Integer batchSize;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public Duration getInterval() {
+            return interval;
+        }
+
+        public void setInterval(Duration interval) {
+            this.interval = interval;
+        }
+
+        public Integer getBatchSize() {
+            return batchSize;
+        }
+
+        public void setBatchSize(Integer batchSize) {
+            this.batchSize = batchSize;
         }
     }
 

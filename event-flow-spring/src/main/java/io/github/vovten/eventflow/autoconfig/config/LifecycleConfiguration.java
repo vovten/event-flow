@@ -2,21 +2,23 @@ package io.github.vovten.eventflow.autoconfig.config;
 
 import io.github.vovten.eventflow.autoconfig.EventFlowProperties;
 import io.github.vovten.eventflow.autoconfig.EventFlowProperties.LifecyclePublisherConfig;
-import io.github.vovten.eventflow.lifecycle.AckHandler;
-import io.github.vovten.eventflow.lifecycle.AckHandlerOptions;
-import io.github.vovten.eventflow.lifecycle.DeliveryRetryOptions;
-import io.github.vovten.eventflow.lifecycle.DeliveryRetryScheduler;
-import io.github.vovten.eventflow.lifecycle.LifecycleRepository;
-import io.github.vovten.eventflow.lifecycle.ProcessingRetryOptions;
-import io.github.vovten.eventflow.lifecycle.ProcessingRetryScheduler;
-import io.github.vovten.eventflow.lifecycle.RetrySchedulerSupport;
-import io.github.vovten.eventflow.lifecycle.RetryWatchdog;
-import io.github.vovten.eventflow.lifecycle.RetryWatchdogOptions;
-import io.github.vovten.eventflow.lifecycle.retry.EventRetryStore;
-import io.github.vovten.eventflow.lifecycle.retry.InMemoryEventRetryStore;
-import io.github.vovten.eventflow.lifecycle.store.InMemoryLifecycleRepository;
-import io.github.vovten.eventflow.lifecycle.store.db.JdbcEventRetryStore;
-import io.github.vovten.eventflow.lifecycle.store.db.JdbcLifecycleRepository;
+import io.github.vovten.eventflow.lifecycle.ack.AckHandler;
+import io.github.vovten.eventflow.lifecycle.ack.AckHandlerOptions;
+import io.github.vovten.eventflow.lifecycle.retry.DeliveryRetryOptions;
+import io.github.vovten.eventflow.lifecycle.retry.DeliveryRetryScheduler;
+import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
+import io.github.vovten.eventflow.lifecycle.retry.ManualRetryFlagBridge;
+import io.github.vovten.eventflow.lifecycle.retry.ManualRetryFlagOptions;
+import io.github.vovten.eventflow.lifecycle.retry.ProcessingRetryOptions;
+import io.github.vovten.eventflow.lifecycle.retry.ProcessingRetryScheduler;
+import io.github.vovten.eventflow.lifecycle.retry.RetrySchedulerSupport;
+import io.github.vovten.eventflow.lifecycle.retry.RetryWatchdog;
+import io.github.vovten.eventflow.lifecycle.retry.RetryWatchdogOptions;
+import io.github.vovten.eventflow.lifecycle.retry.store.EventRetryStore;
+import io.github.vovten.eventflow.lifecycle.retry.store.InMemoryEventRetryStore;
+import io.github.vovten.eventflow.lifecycle.retry.repository.memory.InMemoryLifecycleRepository;
+import io.github.vovten.eventflow.lifecycle.retry.store.jdbc.JdbcEventRetryStore;
+import io.github.vovten.eventflow.lifecycle.retry.repository.jdbc.JdbcLifecycleRepository;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.lifecycle.EventCleanupScheduler;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
@@ -35,6 +37,7 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
 
 import javax.sql.DataSource;
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 
@@ -312,6 +315,42 @@ public class LifecycleConfiguration {
                         retry.getAckTimeout(), retry.getAckTimeout(),
                         retry.getBatchSize(), retry.getDelivery().isEnabled(),
                         retry.getProcessing().isEnabled()));
+    }
+
+    /**
+     * Creates the bridge that turns the legacy manual retry flag into durable
+     * retry rows.
+     * <p>
+     * The bridge is active when at least one retry domain is enabled. It is a
+     * no-op when both domains are disabled, matching the "manual retry is
+     * inspected, not scheduled" contract of that mode.
+     *
+     * @param eventStore the event store to scan
+     * @param repository the transactional lifecycle facade
+     * @return the manual retry flag bridge
+     */
+    @Bean(initMethod = "start", destroyMethod = "close")
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "event-flow.publisher.lifecycle.retry.manual-flag",
+            name = "enabled", havingValue = "true", matchIfMissing = true)
+    @ConditionalOnExpression("${event-flow.publisher.lifecycle.retry.delivery.enabled:false} "
+            + "or ${event-flow.publisher.lifecycle.retry.processing.enabled:false}")
+    public ManualRetryFlagBridge manualRetryFlagBridge(EventStore eventStore,
+                                                       LifecycleRepository repository) {
+        EventFlowProperties.PublisherRetryConfig retry =
+                properties.getPublisher().getLifecycle().getRetry();
+        EventFlowProperties.ManualFlagConfig manualFlag = retry.getManualFlag();
+        Duration interval = manualFlag.getInterval() != null
+                ? manualFlag.getInterval() : retry.getInterval();
+        int batchSize = manualFlag.getBatchSize() != null
+                ? manualFlag.getBatchSize() : retry.getBatchSize();
+        log.info("Creating ManualRetryFlagBridge: interval={}, batchSize={}, "
+                        + "deliveryEnabled={}, processingEnabled={}",
+                interval, batchSize, retry.getDelivery().isEnabled(),
+                retry.getProcessing().isEnabled());
+        return new ManualRetryFlagBridge(eventStore, repository,
+                new ManualRetryFlagOptions(requireService(), interval, batchSize,
+                        retry.getDelivery().isEnabled(), retry.getProcessing().isEnabled()));
     }
 
     /**

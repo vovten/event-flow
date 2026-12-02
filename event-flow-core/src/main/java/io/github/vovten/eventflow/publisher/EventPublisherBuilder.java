@@ -3,7 +3,7 @@ package io.github.vovten.eventflow.publisher;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisherOptions;
-import io.github.vovten.eventflow.lifecycle.LifecycleRepository;
+import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -181,8 +181,8 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
      *   <li>{@code MANAGED} — saved with NEW status, full lifecycle tracking</li>
      * </ul>
      * Failed events are eligible for a durable retry executed by
-     * {@link io.github.vovten.eventflow.lifecycle.DeliveryRetryScheduler} or
-     * {@link io.github.vovten.eventflow.lifecycle.ProcessingRetryScheduler} when
+     * {@link io.github.vovten.eventflow.lifecycle.retry.DeliveryRetryScheduler} or
+     * {@link io.github.vovten.eventflow.lifecycle.retry.ProcessingRetryScheduler} when
      * retry routing is configured.
      *
      * @param eventStore the event store for persistence

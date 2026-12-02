@@ -315,6 +315,50 @@ public interface SqlDialect {
     }
 
     /**
+     * SELECT for events whose legacy manual retry flag is set, filtered by
+     * service and limited to a batch.
+     * <p>
+     * The flag bypasses the updated-at cutoff so a manual retry takes effect
+     * on the next bridge cycle. The service filter is mandatory.
+     *
+     * @return SELECT SQL with placeholders for service and limit
+     * @since 1.4.0
+     */
+    default String selectManualRetryFlaggedStatement() {
+        String template = """
+                SELECT event_id, event_type, service, payload, channels, process_id,
+                       status, retry_count, retry, created_at, updated_at, error_details
+                FROM %%s
+                WHERE retry = %s AND service = ?
+                ORDER BY updated_at ASC
+                %s
+                """;
+        return String.format(template, booleanLiteral(true), limitClause());
+    }
+
+    /**
+     * UPDATE that creates or revives a durable retry row for a manual retry.
+     * <p>
+     * The row is reset to {@code PENDING} with {@code attempt = 1} and a fresh
+     * {@code next_attempt_at}. An {@code IN_PROGRESS} row is never touched: the
+     * guard avoids a double processing with a scheduler that already claimed it.
+     * A missing row is inserted by the caller.
+     *
+     * @return UPDATE SQL with placeholders for service, reason, next attempt,
+     *         now, event id, and kind
+     * @since 1.4.0
+     */
+    default String reviveManualRetryStatement() {
+        return """
+                UPDATE %s
+                SET service = ?, state = 'PENDING', attempt = 1, reason = ?, next_attempt_at = ?,
+                    last_error_type = NULL, last_error = NULL,
+                    claimed_by = NULL, claimed_until = NULL, updated_at = ?
+                WHERE event_id = ? AND retry_kind = ? AND state <> 'IN_PROGRESS'
+                """;
+    }
+
+    /**
      * UPDATE to mark an event for manual retry.
      * <p>
      * Sets {@code retry = TRUE}, clears error details, and updates the timestamp.

@@ -12,7 +12,7 @@
 > component that owns the domain. The publisher owns durable execution:
 > `event-flow.publisher.lifecycle.retry.delivery.*` and
 > `event-flow.publisher.lifecycle.retry.processing.*`; the dispatcher owns the
-> processing policy: `event-flow.dispatcher.lifecycle.retry.*`. The former root
+> processing policy: `event-flow.dispatcher.processing-retry.*`. The former root
 > `event-flow.retry.*` block, the legacy `EventRetryScheduler` auto-configuration
 > and the cross-domain `RetryConfigurationValidator` were removed.
 
@@ -244,13 +244,13 @@ Policy semantics:
 - Every declared policy — whether declared on a listener method or on a type — is a named policy and may be overridden by configuration using its name:
 
 ```properties
-event-flow.dispatcher.lifecycle.retry.policies.payment.total-retries=10
-event-flow.dispatcher.lifecycle.retry.policies.payment.local-max-retries=2
-event-flow.dispatcher.lifecycle.retry.policies.payment.initial-delay=2s
-event-flow.dispatcher.lifecycle.retry.policies.payment.multiplier=2.0
-event-flow.dispatcher.lifecycle.retry.policies.payment.max-delay=30s
-event-flow.dispatcher.lifecycle.retry.policies.payment.retry-on[0]=io.example.PaymentUnavailableException
-event-flow.dispatcher.lifecycle.retry.policies.payment.no-retry-on[0]=io.example.PaymentRejectedException
+event-flow.dispatcher.processing-retry.policies.payment.total-retries=10
+event-flow.dispatcher.processing-retry.policies.payment.local-max-retries=2
+event-flow.dispatcher.processing-retry.policies.payment.initial-delay=2s
+event-flow.dispatcher.processing-retry.policies.payment.multiplier=2.0
+event-flow.dispatcher.processing-retry.policies.payment.max-delay=30s
+event-flow.dispatcher.processing-retry.policies.payment.retry-on[0]=io.example.PaymentUnavailableException
+event-flow.dispatcher.processing-retry.policies.payment.no-retry-on[0]=io.example.PaymentRejectedException
 ```
 
 Implementation notes:
@@ -589,7 +589,7 @@ Publisher                                      Dispatcher
 | `EventRetryScheduler` | no longer auto-configured; the two durable schedulers replace it |
 | `EventCleanupScheduler` | exclude events with pending `event_retry`; separate `DEAD` retention |
 | `IdempotentEventDispatcher` | invalidate cache on any handler failure |
-| `EventFlowProperties` | publisher-owned `...retry.delivery.*` / `...retry.processing.*`; dispatcher-owned processing policy under `...dispatcher.lifecycle.retry.*`; legacy scheduler properties removed |
+| `EventFlowProperties` | publisher-owned `...retry.delivery.*` / `...retry.processing.*`; dispatcher-owned processing policy under `...dispatcher.processing-retry.*`; legacy scheduler properties removed |
 | `RetryEventPublisher` | unchanged: immediate in-memory transport retry |
 | `TransactionalEventPublisher` | unchanged |
 

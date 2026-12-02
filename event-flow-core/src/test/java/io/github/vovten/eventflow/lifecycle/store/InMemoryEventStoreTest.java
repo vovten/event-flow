@@ -498,4 +498,42 @@ class InMemoryEventStoreTest {
         assertThat(store.findById(eventId)).isEmpty();
         assertThat(store.findById(eventId2)).isPresent();
     }
+
+    @Test
+    @DisplayName("Should find only flagged events of the given service")
+    void shouldFindManualRetryFlaggedByService() {
+        UUID ownFlagged = UUID.randomUUID();
+        UUID ownNotFlagged = UUID.randomUUID();
+        UUID foreignFlagged = UUID.randomUUID();
+        store.save(StoredEvent.newEvent(ownFlagged, "test.T", SERVICE, "{}", null));
+        store.save(StoredEvent.newEvent(ownNotFlagged, "test.T", SERVICE, "{}", null));
+        store.save(StoredEvent.newEvent(foreignFlagged, "test.T", "other-service", "{}", null));
+        store.markForRetry(ownFlagged);
+        store.markForRetry(foreignFlagged);
+
+        List<StoredEvent> results = store.findManualRetryFlagged(SERVICE, 10);
+
+        assertThat(results).extracting(StoredEvent::eventId).containsExactly(ownFlagged);
+    }
+
+    @Test
+    @DisplayName("Should limit manually flagged events")
+    void shouldLimitManualRetryFlagged() {
+        for (int i = 0; i < 3; i++) {
+            UUID id = UUID.randomUUID();
+            store.save(StoredEvent.newEvent(id, "test.T", SERVICE, "{}", null));
+            store.markForRetry(id);
+        }
+
+        assertThat(store.findManualRetryFlagged(SERVICE, 2)).hasSize(2);
+        assertThat(store.findManualRetryFlagged(SERVICE, 0)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Should require a service when finding manually flagged events")
+    void shouldRequireServiceWhenFindingManualRetryFlagged() {
+        assertThatThrownBy(() -> store.findManualRetryFlagged(null, 10))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessage("service must not be null");
+    }
 }

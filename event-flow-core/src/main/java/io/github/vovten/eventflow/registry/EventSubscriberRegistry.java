@@ -4,9 +4,9 @@ import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.EventHandler;
 import io.github.vovten.eventflow.EventSubscriber;
-import io.github.vovten.eventflow.retry.ListenerRetryPolicyResolver;
-import io.github.vovten.eventflow.retry.ResolvedRetryPolicy;
-import io.github.vovten.eventflow.retry.RetryPolicyRegistry;
+import io.github.vovten.eventflow.retry.policy.ListenerRetryPolicyResolver;
+import io.github.vovten.eventflow.retry.policy.ResolvedRetryPolicy;
+import io.github.vovten.eventflow.retry.policy.RetryPolicyRegistry;
 
 import java.util.ArrayList;
 import java.util.List;

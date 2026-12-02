@@ -267,7 +267,7 @@ public final class StoredEventMapper {
      * @param e the SQL exception
      * @return true only for unique-constraint violations
      */
-    static boolean isDuplicateKey(SQLException e) {
+    public static boolean isDuplicateKey(SQLException e) {
         String sqlState = e.getSQLState();
         int errorCode = e.getErrorCode();
         return "23505".equals(sqlState)

@@ -187,13 +187,13 @@ public class RetryEventPublisher implements EventPublisher {
         if (initialDelay.isNegative() || initialDelay.isZero()) {
             throw new IllegalArgumentException("Initial delay must be positive");
         }
-        if (multiplier < 1.0) {
+        if (!Double.isFinite(multiplier) || multiplier < 1.0) {
             throw new IllegalArgumentException("Multiplier must be >= 1.0");
         }
         if (maxDelay.isNegative() || maxDelay.isZero()) {
             throw new IllegalArgumentException("Max delay must be positive");
         }
-        if (jitter < 0.0 || jitter > 1.0) {
+        if (!Double.isFinite(jitter) || jitter < 0.0 || jitter > 1.0) {
             throw new IllegalArgumentException("Jitter must be between 0 and 1");
         }
         this.origin = origin;

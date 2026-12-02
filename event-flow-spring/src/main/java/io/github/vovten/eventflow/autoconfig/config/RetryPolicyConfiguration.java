@@ -3,11 +3,11 @@ package io.github.vovten.eventflow.autoconfig.config;
 import io.github.vovten.eventflow.autoconfig.EventFlowProperties;
 import io.github.vovten.eventflow.autoconfig.EventFlowProperties.ProcessingRetryConfig;
 import io.github.vovten.eventflow.autoconfig.EventFlowProperties.RetryPolicyOverrideConfig;
-import io.github.vovten.eventflow.retry.ListenerRetryPolicyResolver;
-import io.github.vovten.eventflow.retry.ResolvedRetryPolicy;
-import io.github.vovten.eventflow.retry.RetryDelayScheduler;
-import io.github.vovten.eventflow.retry.RetryPolicyOverride;
-import io.github.vovten.eventflow.retry.RetryPolicyRegistry;
+import io.github.vovten.eventflow.retry.policy.ListenerRetryPolicyResolver;
+import io.github.vovten.eventflow.retry.policy.ResolvedRetryPolicy;
+import io.github.vovten.eventflow.retry.local.RetryDelayScheduler;
+import io.github.vovten.eventflow.retry.policy.RetryPolicyOverride;
+import io.github.vovten.eventflow.retry.policy.RetryPolicyRegistry;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -54,7 +54,7 @@ public class RetryPolicyConfiguration {
     @Bean("defaultRetryPolicy")
     @ConditionalOnMissingBean(name = "defaultRetryPolicy")
     public ResolvedRetryPolicy defaultRetryPolicy(EventFlowProperties properties) {
-        ProcessingRetryConfig processing = properties.getDispatcher().getLifecycle().getRetry();
+        ProcessingRetryConfig processing = properties.getDispatcher().getProcessingRetry();
         return toResolvedPolicy(processing, processing.isEnabled());
     }
 
@@ -72,7 +72,7 @@ public class RetryPolicyConfiguration {
             RetryPolicyRegistry registry,
             @Qualifier("defaultRetryPolicy") ResolvedRetryPolicy defaultPolicy,
             EventFlowProperties properties) {
-        ProcessingRetryConfig processing = properties.getDispatcher().getLifecycle().getRetry();
+        ProcessingRetryConfig processing = properties.getDispatcher().getProcessingRetry();
         Map<String, RetryPolicyOverride> overrides =
                 toOverrides(processing.getPolicies(), processing.isEnabled());
         return new ListenerRetryPolicyResolver(registry, defaultPolicy, overrides);
