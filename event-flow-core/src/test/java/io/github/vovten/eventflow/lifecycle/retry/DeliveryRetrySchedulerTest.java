@@ -441,6 +441,22 @@ class DeliveryRetrySchedulerTest {
         }
 
         @Test
+        @DisplayName("should reject non-finite multiplier and jitter")
+        void rejectsNonFiniteBackoffValues() {
+            assertThatThrownBy(() -> new DeliveryRetryOptions(
+                    SERVICE, Duration.ofMinutes(1), Duration.ofSeconds(30),
+                    Duration.ofSeconds(5), Double.NaN, 0.0, Duration.ofMinutes(1), 3, 100))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("multiplier must be >= 1.0");
+
+            assertThatThrownBy(() -> new DeliveryRetryOptions(
+                    SERVICE, Duration.ofMinutes(1), Duration.ofSeconds(30),
+                    Duration.ofSeconds(5), 2.0, Double.NaN, Duration.ofMinutes(1), 3, 100))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("jitter must be between 0 and 1");
+        }
+
+        @Test
         @DisplayName("should reject a maximum delay shorter than the base delay")
         void rejectsInvalidMaxDelay() {
             assertThatThrownBy(() -> new DeliveryRetryOptions(

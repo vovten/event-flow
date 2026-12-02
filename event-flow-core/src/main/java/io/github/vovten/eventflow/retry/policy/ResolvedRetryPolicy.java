@@ -81,7 +81,7 @@ public record ResolvedRetryPolicy(
         if (initialDelay.isNegative() || initialDelay.isZero()) {
             throw new IllegalArgumentException("initialDelay must be positive");
         }
-        if (multiplier < 1.0) {
+        if (!Double.isFinite(multiplier) || multiplier < 1.0) {
             throw new IllegalArgumentException("multiplier must be >= 1.0");
         }
         if (maxDelay.isNegative()) {
@@ -90,7 +90,7 @@ public record ResolvedRetryPolicy(
         if (maxDelay.compareTo(initialDelay) < 0) {
             throw new IllegalArgumentException("maxDelay must be >= initialDelay");
         }
-        if (jitter < 0.0 || jitter > 1.0) {
+        if (!Double.isFinite(jitter) || jitter < 0.0 || jitter > 1.0) {
             throw new IllegalArgumentException("jitter must be in [0, 1]");
         }
         retryOn = Set.copyOf(retryOn);

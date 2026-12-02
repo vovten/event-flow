@@ -41,6 +41,18 @@ class ResolvedRetryPolicyTest {
     }
 
     @Test
+    @DisplayName("Should reject non-finite multiplier and jitter")
+    void shouldRejectNonFiniteBackoffValues() {
+        assertThatThrownBy(() -> policy(3, 0, Duration.ofMillis(1), Double.NaN, Duration.ofSeconds(1), 0.0))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("multiplier");
+
+        assertThatThrownBy(() -> policy(3, 0, Duration.ofMillis(1), 2.0, Duration.ofSeconds(1), Double.NaN))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("jitter");
+    }
+
+    @Test
     @DisplayName("Should reject invalid configuration")
     void shouldRejectInvalidConfiguration() {
         assertThatThrownBy(() -> policy(-1, 0, Duration.ofMillis(1), 2.0, Duration.ofSeconds(1), 0.0))

@@ -71,10 +71,10 @@ public record DeliveryRetryOptions(
         if (retryDelay.isNegative()) {
             throw new IllegalArgumentException("retryDelay must not be negative");
         }
-        if (multiplier < 1.0) {
+        if (!Double.isFinite(multiplier) || multiplier < 1.0) {
             throw new IllegalArgumentException("multiplier must be >= 1.0");
         }
-        if (jitter < 0.0 || jitter > 1.0) {
+        if (!Double.isFinite(jitter) || jitter < 0.0 || jitter > 1.0) {
             throw new IllegalArgumentException("jitter must be between 0 and 1");
         }
         if (maxRetryDelay.compareTo(retryDelay) < 0) {

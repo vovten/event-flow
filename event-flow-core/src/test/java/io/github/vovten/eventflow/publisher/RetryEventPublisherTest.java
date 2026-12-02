@@ -117,6 +117,22 @@ class RetryEventPublisherTest {
     }
 
     @Test
+    @DisplayName("Should throw exception when multiplier or jitter is not finite")
+    void shouldThrowExceptionWhenBackoffValueIsNotFinite() {
+        assertThatThrownBy(() ->
+                new RetryEventPublisher(e -> CompletableFuture.completedFuture(SendResults.empty()),
+                        3, Duration.ofMillis(100), Double.NaN, Duration.ofSeconds(1), 0.0))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Multiplier must be >= 1.0");
+
+        assertThatThrownBy(() ->
+                new RetryEventPublisher(e -> CompletableFuture.completedFuture(SendResults.empty()),
+                        3, Duration.ofMillis(100), 2.0, Duration.ofSeconds(1), Double.NaN))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Jitter must be between 0 and 1");
+    }
+
+    @Test
     @DisplayName("Should cap delay at maxDelay")
     void shouldCapDelayAtMaxDelay() {
         // Arrange
