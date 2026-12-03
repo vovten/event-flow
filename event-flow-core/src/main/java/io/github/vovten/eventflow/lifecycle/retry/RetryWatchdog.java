@@ -73,7 +73,7 @@ public final class RetryWatchdog implements AutoCloseable {
      */
     public void start() {
         scheduler.scheduleWithFixedDelay(
-                this::watchdogCycle,
+                SchedulerGuard.guard("retry-watchdog", this::watchdogCycle),
                 options.interval().toMillis(),
                 options.interval().toMillis(),
                 TimeUnit.MILLISECONDS

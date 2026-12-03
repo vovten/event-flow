@@ -112,7 +112,7 @@ public final class ProcessingRetryScheduler implements AutoCloseable {
      */
     public void start() {
         scheduler.scheduleWithFixedDelay(
-                this::retryCycle,
+                SchedulerGuard.guard("processing-retry-scheduler", this::retryCycle),
                 options.interval().toMillis(),
                 options.interval().toMillis(),
                 TimeUnit.MILLISECONDS

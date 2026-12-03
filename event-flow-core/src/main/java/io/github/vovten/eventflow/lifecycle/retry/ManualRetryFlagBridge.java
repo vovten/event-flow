@@ -72,7 +72,7 @@ public final class ManualRetryFlagBridge implements AutoCloseable {
      */
     public void start() {
         scheduler.scheduleWithFixedDelay(
-                this::bridgeCycle,
+                SchedulerGuard.guard("manual-retry-flag-bridge", this::bridgeCycle),
                 options.interval().toMillis(),
                 options.interval().toMillis(),
                 TimeUnit.MILLISECONDS

@@ -111,7 +111,7 @@ public final class DeliveryRetryScheduler implements AutoCloseable {
      */
     public void start() {
         scheduler.scheduleWithFixedDelay(
-                this::retryCycle,
+                SchedulerGuard.guard("delivery-retry-scheduler", this::retryCycle),
                 options.interval().toMillis(),
                 options.interval().toMillis(),
                 TimeUnit.MILLISECONDS
