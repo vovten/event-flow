@@ -17,7 +17,7 @@
 <dependency>
     <groupId>io.github.vovten</groupId>
     <artifactId>event-flow-spring</artifactId>
-    <version>1.4.0</version>
+    <version>2.0.0</version>
 </dependency>
 ```
 
@@ -343,6 +343,21 @@ public class ProtobufEventSerializer implements EventSerializer {
 The serializer will be automatically discovered and registered when `event-flow.enabled=true`.
 
 ---
+
+## Migration from 1.3.x to 2.0.0
+
+Version 2.0.0 includes breaking changes (package reorganization, ACK protocol expansion, Spring config rename). See [CHANGELOG.md](../CHANGELOG.md#200---unreleased) for the full list.
+
+**Minimum required changes:**
+
+1. Update dependency version to `2.0.0`.
+2. Replace moved imports:
+   - `io.github.vovten.eventflow.retry.*` → `io.github.vovten.eventflow.retry.policy.*` / `retry.local.*`
+   - `io.github.vovten.eventflow.lifecycle.*Ack* / AckHandler / AckHandlerOptions` → `io.github.vovten.eventflow.lifecycle.ack.*`
+   - Durable retry/store/repository classes → `io.github.vovten.eventflow.lifecycle.retry.*`
+3. Rename Spring config: `event-flow.dispatcher.lifecycle.retry.*` → `event-flow.dispatcher.processing-retry.*`.
+4. If you consume lifecycle acks, handle `AcceptedAck` and `NoHandlerAck` and new ack fields (`retryKind`, `attempt`, etc.).
+5. If you implement `EventStore`/`EventDispatcher`/`EventHandler`/`EventHandlerRegistry`, review new default methods and contracts.
 
 ## Features
 
