@@ -41,10 +41,8 @@ class EventFlowPropertiesTest {
         assertThat(eventFlowProperties.getPublisher().getRetry().getJitter()).isEqualTo(0.15);
         assertThat(eventFlowProperties.getPublisher().getChannels()).isEmpty();
         assertThat(eventFlowProperties.getDispatcher().isEnabled()).isFalse();
-        assertThat(eventFlowProperties.getDispatcher().getThreadPool().getCoreSize()).isEqualTo(4);
-        assertThat(eventFlowProperties.getDispatcher().getThreadPool().getMaxSize()).isEqualTo(16);
-        assertThat(eventFlowProperties.getDispatcher().getThreadPool().getQueueCapacity()).isEqualTo(100);
-        assertThat(eventFlowProperties.getDispatcher().getThreadPool().getKeepAliveSeconds()).isEqualTo(60);
+        assertThat(eventFlowProperties.getDispatcher().getThreadPool().getConcurrencyLimit()).isZero();
+        assertThat(eventFlowProperties.getDispatcher().getThreadPool().getOverloadPolicy()).isEqualTo("block");
         assertThat(eventFlowProperties.getDispatcher().getTransports()).isEmpty();
         assertThat(eventFlowProperties.getDispatcher().getIdempotent().isWarnOnDuplicate())
                 .as("DEFECT-5.5: the Spring default must match the core builder default")
@@ -188,10 +186,8 @@ class EventFlowPropertiesTest {
         // given
         Map<String, String> properties = Map.of(
                 "event-flow.dispatcher.enabled", "false",
-                "event-flow.dispatcher.thread-pool.core-size", "8",
-                "event-flow.dispatcher.thread-pool.max-size", "32",
-                "event-flow.dispatcher.thread-pool.queue-capacity", "200",
-                "event-flow.dispatcher.thread-pool.keep-alive-seconds", "120"
+                "event-flow.dispatcher.thread-pool.concurrency-limit", "8",
+                "event-flow.dispatcher.thread-pool.overload-policy", "reject"
         );
         ConfigurationPropertySource source = new MapConfigurationPropertySource(properties);
         Binder binder = new Binder(source);
@@ -202,10 +198,8 @@ class EventFlowPropertiesTest {
 
         // then
         assertThat(eventFlowProperties.getDispatcher().isEnabled()).isFalse();
-        assertThat(eventFlowProperties.getDispatcher().getThreadPool().getCoreSize()).isEqualTo(8);
-        assertThat(eventFlowProperties.getDispatcher().getThreadPool().getMaxSize()).isEqualTo(32);
-        assertThat(eventFlowProperties.getDispatcher().getThreadPool().getQueueCapacity()).isEqualTo(200);
-        assertThat(eventFlowProperties.getDispatcher().getThreadPool().getKeepAliveSeconds()).isEqualTo(120);
+        assertThat(eventFlowProperties.getDispatcher().getThreadPool().getConcurrencyLimit()).isEqualTo(8);
+        assertThat(eventFlowProperties.getDispatcher().getThreadPool().getOverloadPolicy()).isEqualTo("reject");
     }
 
     @Test
@@ -401,8 +395,6 @@ class EventFlowPropertiesTest {
                 Map.entry("event-flow.publisher.channels[0].name", "internal"),
                 Map.entry("event-flow.publisher.channels[0].transports[0].name", "local-queue"),
                 Map.entry("event-flow.dispatcher.enabled", "true"),
-                Map.entry("event-flow.dispatcher.thread-pool.core-size", "4"),
-                Map.entry("event-flow.dispatcher.thread-pool.max-size", "16"),
                 Map.entry("event-flow.dispatcher.transports[0].name", "local-queue"),
                 Map.entry("event-flow.dispatcher.transports[0].capacity", "1000")
         );
@@ -421,7 +413,6 @@ class EventFlowPropertiesTest {
         assertThat(eventFlowProperties.getPublisher().getRetry().isEnabled()).isTrue();
         assertThat(eventFlowProperties.getPublisher().getChannels()).hasSize(1);
         assertThat(eventFlowProperties.getDispatcher().isEnabled()).isTrue();
-        assertThat(eventFlowProperties.getDispatcher().getThreadPool().getCoreSize()).isEqualTo(4);
         assertThat(eventFlowProperties.getDispatcher().getTransports()).hasSize(1);
     }
 }

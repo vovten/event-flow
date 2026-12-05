@@ -95,10 +95,6 @@ See [`event-flow.yml`](src/main/resources/event-flow.yml) for all available opti
 | `event-flow.publisher.retry.multiplier` | `2.0` | Exponential backoff multiplier |
 | `event-flow.publisher.lifecycle.retry.new-event-timeout` | `60s` | Watchdog timeout for stale `NEW` events (crash window after commit) |
 | `event-flow.publisher.lifecycle.store.insert-strategy` | `auto` | `auto` uses atomic insert-or-ignore when supported (PostgreSQL; H2 `MODE=PostgreSQL`); `select-first` forces the legacy find-first path |
-| `event-flow.dispatcher.thread-pool.core-size` | `4` | Thread pool core size (ignored with virtual threads) |
-| `event-flow.dispatcher.thread-pool.max-size` | `16` | Thread pool max size (ignored with virtual threads) |
-| `event-flow.dispatcher.thread-pool.queue-capacity` | `100` | Event queue capacity (ignored with virtual threads) |
-| `event-flow.dispatcher.thread-pool.keep-alive-seconds` | `60` | Keep-alive time for idle threads (ignored with virtual threads) |
 | `event-flow.dispatcher.thread-pool.concurrency-limit` | `0` | Max concurrent handler executions (0 = no limit, backpressure for virtual threads) |
 | `event-flow.dispatcher.thread-pool.overload-policy` | `block` | `block` — the transport poll loop waits for a slot (zero loss); `reject` — never blocks the poller, a rejected event goes to durable retry (requires `concurrency-limit > 0` + a managed-lifecycle event); recommended `reject` for Kafka. The policy is per dispatcher: with mixed transports prefer `reject` + lifecycle tracking with managed events |
 | `event-flow.dispatcher.deserialization.allowed-event-packages` | `["io.github.vovten.eventflow"]` | Allowed packages for secure deserialization |
@@ -107,9 +103,10 @@ See [`event-flow.yml`](src/main/resources/event-flow.yml) for all available opti
 | `event-flow.dispatcher.idempotent.max-size` | `10000` | Maximum entries in the idempotency cache |
 | `event-flow.dispatcher.idempotent.warn-on-duplicate` | `true` | Log warnings when duplicate events are received |
 | `event-flow.serialization.overwrite-builtins` | `false` | Allow a custom serializer bean to replace a built-in serializer |
-| `event-flow.dispatcher.transports[].commit-timeout` | `5s` | Upper bound for a single Kafka offset commit |
-| `event-flow.dispatcher.transports[].max-in-flight-records-per-partition` | `5000` | Per-partition in-flight limit before pausing |
-| `event-flow.dispatcher.transports[].max-buffered-records-per-partition` | `10000` | Per-partition buffer cap (must be >= in-flight) |
+| `event-flow.dispatcher.transports[].consumer-group` | `event-flow-group` | Kafka consumer group id; consumers in one group split partitions (competing consumers), so use a distinct group per logical service |
+| `event-flow.dispatcher.transports[].commit-timeout` | `5s` | Upper bound for a single `commitSync`; keep below `max.poll.interval.ms`, a timed-out commit is retried later and records may be re-delivered |
+| `event-flow.dispatcher.transports[].max-in-flight-records-per-partition` | `5000` | Per-partition in-flight limit (records whose processing future has not completed); the partition is paused at this count |
+| `event-flow.dispatcher.transports[].max-buffered-records-per-partition` | `10000` | Per-partition buffer cap (in-flight + completed-but-uncommitted records); must be >= in-flight; bounds per-partition memory |
 
 ---
 
@@ -163,9 +160,8 @@ event-flow:
   dispatcher:
     enabled: true
     thread-pool:
-      core-size: 8
-      max-size: 32
-      queue-capacity: 500
+      concurrency-limit: 100
+      overload-policy: block
     transports:
       - name: local-queue
         capacity: 1000
@@ -252,9 +248,8 @@ event-flow:
   dispatcher:
     enabled: true
     thread-pool:
-      core-size: 2
-      max-size: 4
-      queue-capacity: 500
+      concurrency-limit: 50
+      overload-policy: block
     transports:
       - name: local-queue
         capacity: 500
