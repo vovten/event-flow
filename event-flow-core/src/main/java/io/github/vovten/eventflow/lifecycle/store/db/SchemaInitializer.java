@@ -51,6 +51,8 @@ public class SchemaInitializer {
 
     private static final String INDEX_SERVICE_NAME = "idx_%s_service";
 
+    private static final String INDEX_RETRY_NAME = "idx_%s_service_retry";
+
     private final DataSource dataSource;
     private final String tableName;
     private final SqlDialect sqlDialect;
@@ -88,13 +90,25 @@ public class SchemaInitializer {
             String indexKeyword = sqlDialect.supportsIfNotExistsForIndex() ? "IF NOT EXISTS " : "";
             String statusIndexName = INDEX_NAME.formatted(baseName);
             String serviceIndexName = INDEX_SERVICE_NAME.formatted(baseName);
+            String retryIndexName = INDEX_RETRY_NAME.formatted(baseName);
             String createStatusIndexSql = "CREATE INDEX " + indexKeyword + statusIndexName
                     + " ON " + tableName + "(status, updated_at)";
             String createServiceIndexSql = "CREATE INDEX " + indexKeyword + serviceIndexName
                     + " ON " + tableName + "(service)";
+            // The manual-retry bridge scans retry-flagged rows for its service on
+            // every cycle; without an index this is a full table scan.
+            // Partial index (PostgreSQL) keeps only flagged rows; other databases
+            // use a composite index on the same lookup columns.
+            String createRetryIndexSql = sqlDialect.supportsPartialIndex()
+                    ? "CREATE INDEX " + indexKeyword + retryIndexName
+                        + " ON " + tableName + "(service) WHERE "
+                        + sqlDialect.booleanPredicate("retry")
+                    : "CREATE INDEX " + indexKeyword + retryIndexName
+                        + " ON " + tableName + "(service, retry)";
             List<SchemaSupport.IndexStatement> indexes = List.of(
                     new SchemaSupport.IndexStatement(createStatusIndexSql, statusIndexName),
-                    new SchemaSupport.IndexStatement(createServiceIndexSql, serviceIndexName));
+                    new SchemaSupport.IndexStatement(createServiceIndexSql, serviceIndexName),
+                    new SchemaSupport.IndexStatement(createRetryIndexSql, retryIndexName));
             if (SchemaSupport.tableExists(conn, tableName, sqlDialect.supportsSchemaAsCatalog())) {
                 log.debug("Event store table '{}' already exists, ensuring indexes", tableName);
                 SchemaSupport.ensureIndexes(conn, tableName, indexes,

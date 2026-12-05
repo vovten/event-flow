@@ -75,7 +75,9 @@ class SchemaDdlRecoveryTest {
         assertThatCode(initializer::ensureSchema).doesNotThrowAnyException();
 
         verify(jdbc.connection, atLeastOnce()).rollback(any(Savepoint.class));
-        verify(jdbc.statement).execute(contains("idx_event_store_service"));
+        // The service-retry index name contains the service index name as a
+        // prefix, so the substring matcher matches two statements.
+        verify(jdbc.statement, atLeastOnce()).execute(contains("idx_event_store_service"));
     }
 
     @Test
@@ -97,7 +99,7 @@ class SchemaDdlRecoveryTest {
         assertThatCode(initializer::ensureSchema).doesNotThrowAnyException();
 
         verify(jdbc.connection, atLeastOnce()).rollback(any(Savepoint.class));
-        verify(jdbc.statement).execute(contains("idx_event_store_service"));
+        verify(jdbc.statement, atLeastOnce()).execute(contains("idx_event_store_service"));
     }
 
     /**
@@ -169,9 +171,10 @@ class SchemaDdlRecoveryTest {
         private void indexExists(boolean exists) throws SQLException {
             ResultSet rs = mock(ResultSet.class);
             if (exists) {
-                when(rs.next()).thenReturn(true, true, false);
+                when(rs.next()).thenReturn(true, true, true, false);
                 when(rs.getString("INDEX_NAME"))
-                        .thenReturn("idx_event_store_status", "idx_event_store_service");
+                        .thenReturn("idx_event_store_status", "idx_event_store_service",
+                                "idx_event_store_service_retry");
             } else {
                 when(rs.next()).thenReturn(false);
             }

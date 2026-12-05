@@ -49,6 +49,11 @@ public class PostgresqlDialect implements SqlDialect {
     }
 
     @Override
+    public boolean supportsPartialIndex() {
+        return true;
+    }
+
+    @Override
     public String insertStatement() {
         return """
                 INSERT INTO %s (event_id, event_type, service, payload, channels, process_id,

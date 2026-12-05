@@ -60,6 +60,8 @@ class SchemaInitializerConcurrencyTest {
         assertThat(executed).anyMatch(sql -> sql.contains("CREATE TABLE IF NOT EXISTS " + TABLE));
         assertThat(executed).anyMatch(sql -> sql.contains("CREATE INDEX IF NOT EXISTS idx_event_store_status"));
         assertThat(executed).anyMatch(sql -> sql.contains("CREATE INDEX IF NOT EXISTS idx_event_store_service"));
+        assertThat(executed).anyMatch(sql -> sql.contains("CREATE INDEX IF NOT EXISTS idx_event_store_service_retry"));
+        assertThat(executed).anyMatch(sql -> sql.contains("idx_event_store_service_retry") && sql.contains("WHERE retry"));
     }
 
     @Test

@@ -134,6 +134,25 @@ public interface SqlDialect {
     }
 
     /**
+     * Whether the database supports partial indexes
+     * ({@code CREATE INDEX ... WHERE predicate}).
+     * <p>
+     * Partial indexes keep only the rows matching the predicate, which makes
+     * them cheap to maintain and ideal for rare-flag lookups such as the
+     * manual retry flag scan. Databases without partial indexes (H2, MySQL,
+     * SQL Server, Oracle) fall back to a composite index on the same columns.
+     * <p>
+     * SQL Server filtered indexes are intentionally not used here: a filtered
+     * index is not reliably selected for parameterized predicates, while the
+     * bridge query binds {@code service} as a parameter.
+     *
+     * @return true when partial index DDL is supported
+     */
+    default boolean supportsPartialIndex() {
+        return false;
+    }
+
+    /**
      * SQL literal for the given boolean value.
      * <p>
      * Databases without a native boolean type (Oracle before 23c, SQL Server)
