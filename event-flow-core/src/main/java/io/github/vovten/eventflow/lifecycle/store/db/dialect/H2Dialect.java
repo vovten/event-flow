@@ -62,6 +62,11 @@ public class H2Dialect implements SqlDialect {
      * H2 accepts {@code ON CONFLICT} only in PostgreSQL compatibility mode
      * ({@code MODE=PostgreSQL}); the statement is verified at store construction
      * so the default mode falls back to select-first safely.
+     * <p>
+     * Unlike PostgreSQL, H2 rejects an explicit conflict target
+     * ({@code ON CONFLICT (event_id)}), so the un-targeted form is used here.
+     * The event store schema has only the {@code event_id} primary key, which
+     * makes the two forms equivalent.
      */
     @Override
     public String insertOrIgnoreStatement() {

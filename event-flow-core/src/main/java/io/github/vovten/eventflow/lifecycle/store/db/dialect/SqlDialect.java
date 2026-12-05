@@ -214,6 +214,25 @@ public interface SqlDialect {
     }
 
     /**
+     * Whether {@link #insertOrIgnoreStatement()} is guaranteed to be accepted by
+     * every deployment of this dialect, not only under a specific compatibility
+     * mode.
+     * <p>
+     * The store verifies the statement against the real database and falls back
+     * to select-first when it is rejected. This flag only selects the log level:
+     * a rejection for a guaranteed dialect is an unexpected degradation and is
+     * logged at {@code WARN}, while a mode-dependent dialect (for example H2,
+     * which accepts {@code ON CONFLICT} only in PostgreSQL mode) falls back
+     * quietly at {@code DEBUG}.
+     *
+     * @return {@code true} when the statement is expected to work everywhere
+     * @since 2.0.0
+     */
+    default boolean insertOrIgnoreGuaranteed() {
+        return false;
+    }
+
+    /**
      * SELECT by single status with updated_at cutoff.
      *
      * @return SELECT SQL with placeholders for status and cutoff timestamp

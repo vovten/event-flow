@@ -237,8 +237,13 @@ public class JdbcEventStore implements EventStore {
                 PreparedStatement ignored = conn.prepareStatement(sql)) {
             return sql;
         } catch (SQLException e) {
-            log.debug("Insert-or-ignore is not supported for table '{}'; using select-first: {}",
-                    tableName, e.getMessage());
+            if (sqlDialect.insertOrIgnoreGuaranteed()) {
+                log.warn("Insert-or-ignore is guaranteed for this dialect but was rejected for table '{}'; "
+                        + "falling back to select-first: {}", tableName, e.getMessage());
+            } else {
+                log.debug("Insert-or-ignore is not supported for table '{}'; using select-first: {}",
+                        tableName, e.getMessage());
+            }
             return null;
         }
     }
