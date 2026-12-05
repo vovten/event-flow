@@ -26,6 +26,7 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -509,6 +510,149 @@ class EventLifecyclePublisherTest {
             publisher.publish(event).join();
 
             assertThat(captured.get()).isSameAs(event);
+        }
+    }
+
+    // -------------------------------------------------------
+    // Insert-or-ignore (upsert capability)
+    // -------------------------------------------------------
+
+    @Nested
+    @DisplayName("Insert-or-ignore strategy")
+    class InsertOrIgnoreStrategyTest {
+
+        @Test
+        @DisplayName("AUTO: fresh MANAGED event is persisted without a preliminary findById")
+        void freshManagedUsesInsertOrIgnore() {
+            UpsertAwareStore store = new UpsertAwareStore();
+            EventLifecyclePublisher publisher = new EventLifecyclePublisher(
+                    successfulOrigin(), store, "test-service", EventLifecyclePublisher.InsertStrategy.AUTO);
+            TestEvent event = new TestEvent("fresh");
+
+            EventLifecyclePublisher.PersistDecision decision = publisher.persistPhase(event);
+
+            assertThat(decision.kind()).isEqualTo(EventLifecyclePublisher.DispatchKind.MANAGED);
+            assertThat(store.saveOrIgnoreCalls).isEqualTo(1);
+            assertThat(store.findByIdCalls).isZero();
+            assertThat(store.status(event.eventId())).isEqualTo(EventStatus.NEW);
+        }
+
+        @Test
+        @DisplayName("AUTO: conflict with a resettable row applies existing-row reset")
+        void conflictResetsResettableRow() {
+            UpsertAwareStore store = new UpsertAwareStore();
+            TestEvent event = new TestEvent("conflict-reset");
+            store.seed(event.eventId(), EventStatus.FAILED);
+            EventLifecyclePublisher publisher = new EventLifecyclePublisher(
+                    successfulOrigin(), store, "test-service", EventLifecyclePublisher.InsertStrategy.AUTO);
+
+            EventLifecyclePublisher.PersistDecision decision = publisher.persistPhase(event);
+
+            assertThat(decision.kind()).isEqualTo(EventLifecyclePublisher.DispatchKind.MANAGED);
+            assertThat(store.saveOrIgnoreCalls).isEqualTo(1);
+            assertThat(store.findByIdCalls).isEqualTo(1);
+            assertThat(store.status(event.eventId())).isEqualTo(EventStatus.NEW);
+        }
+
+        @Test
+        @DisplayName("AUTO: conflict with a terminal row yields NO_DISPATCH")
+        void conflictWithTerminalRowSkipsDispatch() {
+            UpsertAwareStore store = new UpsertAwareStore();
+            TestEvent event = new TestEvent("conflict-terminal");
+            store.seed(event.eventId(), EventStatus.HANDLED);
+            EventLifecyclePublisher publisher = new EventLifecyclePublisher(
+                    successfulOrigin(), store, "test-service", EventLifecyclePublisher.InsertStrategy.AUTO);
+
+            EventLifecyclePublisher.PersistDecision decision = publisher.persistPhase(event);
+
+            assertThat(decision.kind()).isEqualTo(EventLifecyclePublisher.DispatchKind.NO_DISPATCH);
+            assertThat(store.findByIdCalls).isEqualTo(1);
+            assertThat(store.status(event.eventId())).isEqualTo(EventStatus.HANDLED);
+        }
+
+        @Test
+        @DisplayName("AUTO: PERSISTED conflict is a no-op and dispatch continues")
+        void persistedConflictSkipsPersistenceOnly() {
+            UpsertAwareStore store = new UpsertAwareStore();
+            PersistedEvent event = new PersistedEvent("persisted-conflict");
+            store.seed(event.eventId(), EventStatus.UNDEFINED);
+            EventLifecyclePublisher publisher = new EventLifecyclePublisher(
+                    successfulOrigin(), store, "test-service", EventLifecyclePublisher.InsertStrategy.AUTO);
+
+            EventLifecyclePublisher.PersistDecision decision = publisher.persistPhase(event);
+
+            assertThat(decision.kind()).isEqualTo(EventLifecyclePublisher.DispatchKind.PERSISTED);
+            assertThat(store.saveOrIgnoreCalls).isEqualTo(1);
+            assertThat(store.findByIdCalls).isZero();
+            assertThat(store.status(event.eventId())).isEqualTo(EventStatus.UNDEFINED);
+        }
+
+        @Test
+        @DisplayName("SELECT_FIRST forces the legacy find-first path")
+        void selectFirstForcesFindFirstPath() {
+            UpsertAwareStore store = new UpsertAwareStore();
+            EventLifecyclePublisher publisher = new EventLifecyclePublisher(
+                    successfulOrigin(), store, "test-service", EventLifecyclePublisher.InsertStrategy.SELECT_FIRST);
+            TestEvent event = new TestEvent("select-first");
+
+            EventLifecyclePublisher.PersistDecision decision = publisher.persistPhase(event);
+
+            assertThat(decision.kind()).isEqualTo(EventLifecyclePublisher.DispatchKind.MANAGED);
+            assertThat(store.saveOrIgnoreCalls).isZero();
+            assertThat(store.findByIdCalls).isEqualTo(1);
+            assertThat(store.status(event.eventId())).isEqualTo(EventStatus.NEW);
+        }
+
+        @Test
+        @DisplayName("fromConfig parses auto/select-first and rejects unknown values")
+        void fromConfigParsesValues() {
+            assertThat(EventLifecyclePublisher.InsertStrategy.fromConfig(null))
+                    .isEqualTo(EventLifecyclePublisher.InsertStrategy.AUTO);
+            assertThat(EventLifecyclePublisher.InsertStrategy.fromConfig("AUTO"))
+                    .isEqualTo(EventLifecyclePublisher.InsertStrategy.AUTO);
+            assertThat(EventLifecyclePublisher.InsertStrategy.fromConfig("select-first"))
+                    .isEqualTo(EventLifecyclePublisher.InsertStrategy.SELECT_FIRST);
+            assertThrows(IllegalArgumentException.class,
+                    () -> EventLifecyclePublisher.InsertStrategy.fromConfig("upsert"));
+        }
+
+        private EventPublisher successfulOrigin() {
+            return e -> CompletableFuture.completedFuture(
+                    SendResults.of(List.of(SendResult.success("dest"))));
+        }
+
+        private final class UpsertAwareStore extends InMemoryEventStore {
+            private int findByIdCalls;
+            private int saveOrIgnoreCalls;
+
+            @Override
+            public boolean supportsInsertOrIgnore() {
+                return true;
+            }
+
+            @Override
+            public boolean saveOrIgnore(StoredEvent event) {
+                saveOrIgnoreCalls++;
+                if (super.findById(event.eventId()).isPresent()) {
+                    return false;
+                }
+                save(event);
+                return true;
+            }
+
+            @Override
+            public Optional<StoredEvent> findById(UUID eventId) {
+                findByIdCalls++;
+                return super.findById(eventId);
+            }
+
+            void seed(UUID eventId, EventStatus status) {
+                save(StoredEvent.newEvent(eventId, "seed", "test-service", "{}", null, status));
+            }
+
+            EventStatus status(UUID eventId) {
+                return super.findById(eventId).orElseThrow().status();
+            }
         }
     }
 

@@ -341,6 +341,17 @@ public class EventFlowProperties {
              */
             private boolean autoInitSchema = false;
 
+            /**
+             * Strategy for the lifecycle fresh-insert path:
+             * <ul>
+             *   <li>{@code auto} (default) — use an atomic insert-or-ignore when the
+             *       database supports it, otherwise fall back to select-first</li>
+             *   <li>{@code select-first} — always check for an existing row before
+             *       inserting (legacy path)</li>
+             * </ul>
+             */
+            private String insertStrategy = "auto";
+
             public String getType() {
                 return type;
             }
@@ -365,12 +376,21 @@ public class EventFlowProperties {
                 this.autoInitSchema = autoInitSchema;
             }
 
+            public String getInsertStrategy() {
+                return insertStrategy;
+            }
+
+            public void setInsertStrategy(String insertStrategy) {
+                this.insertStrategy = insertStrategy;
+            }
+
             @Override
             public String toString() {
                 return "StoreConfig{" +
                         "type='" + type + '\'' +
                         ", tableName='" + tableName + '\'' +
                         ", autoInitSchema=" + autoInitSchema +
+                        ", insertStrategy='" + insertStrategy + '\'' +
                         '}';
             }
         }

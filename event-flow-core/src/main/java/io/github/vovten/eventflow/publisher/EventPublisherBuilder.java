@@ -11,6 +11,7 @@ import org.slf4j.LoggerFactory;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Fluent builder for creating configured {@link EventPublisher} instances.
@@ -69,6 +70,7 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
     private final List<EventChannel> channels = new ArrayList<>();
     private final List<DecoratorFunction> decorators = new ArrayList<>();
     private EventLifecyclePublisher lifecyclePublisher;
+    private EventLifecyclePublisher.InsertStrategy insertStrategy = EventLifecyclePublisher.InsertStrategy.AUTO;
 
     protected EventPublisherBuilder() {
     }
@@ -230,6 +232,24 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
     }
 
     /**
+     * Sets the insert strategy for the lifecycle persistence phase.
+     * <p>
+     * {@link EventLifecyclePublisher.InsertStrategy#AUTO} uses an atomic
+     * insert-or-ignore when the configured {@link EventStore} supports it;
+     * {@link EventLifecyclePublisher.InsertStrategy#SELECT_FIRST} forces the
+     * legacy find-first path. Has no effect when lifecycle-aware publishing is
+     * not configured.
+     *
+     * @param insertStrategy insert strategy (must not be null)
+     * @return this builder
+     */
+    @SuppressWarnings("unchecked")
+    public T insertStrategy(EventLifecyclePublisher.InsertStrategy insertStrategy) {
+        this.insertStrategy = Objects.requireNonNull(insertStrategy, "insertStrategy must not be null");
+        return (T) this;
+    }
+
+    /**
      * Add a custom decorator to the publisher chain.
      * Decorators are applied in the order they are added.
      *
@@ -285,11 +305,11 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
             EventLifecyclePublisher lifecycle;
             if (persistentRepository != null && persistentOptions != null) {
                 lifecycle = new EventLifecyclePublisher(publisher, persistentStore,
-                        persistentService, persistentRepository, persistentOptions);
-                log.debug("Applied retry-aware EventLifecyclePublisher decorator");
+                        persistentService, persistentRepository, persistentOptions, insertStrategy);
+                log.debug("Applied retry-aware EventLifecyclePublisher decorator (insertStrategy={})", insertStrategy);
             } else {
-                lifecycle = new EventLifecyclePublisher(publisher, persistentStore, persistentService);
-                log.debug("Applied EventLifecyclePublisher decorator");
+                lifecycle = new EventLifecyclePublisher(publisher, persistentStore, persistentService, insertStrategy);
+                log.debug("Applied EventLifecyclePublisher decorator (insertStrategy={})", insertStrategy);
             }
             this.lifecyclePublisher = lifecycle;
             publisher = lifecycle;

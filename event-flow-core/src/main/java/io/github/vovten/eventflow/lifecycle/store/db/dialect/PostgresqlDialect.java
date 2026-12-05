@@ -63,6 +63,16 @@ public class PostgresqlDialect implements SqlDialect {
     }
 
     @Override
+    public String insertOrIgnoreStatement() {
+        return """
+                INSERT INTO %s (event_id, event_type, service, payload, channels, process_id,
+                                status, retry_count, retry, created_at, updated_at, error_details)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT DO NOTHING
+                """;
+    }
+
+    @Override
     public String selectByStatusStatement() {
         return """
                 SELECT event_id, event_type, service, payload, channels, process_id,

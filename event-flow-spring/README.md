@@ -94,6 +94,7 @@ See [`event-flow.yml`](src/main/resources/event-flow.yml) for all available opti
 | `event-flow.publisher.retry.initial-delay` | `100ms` | Initial delay between retries |
 | `event-flow.publisher.retry.multiplier` | `2.0` | Exponential backoff multiplier |
 | `event-flow.publisher.lifecycle.retry.new-event-timeout` | `60s` | Watchdog timeout for stale `NEW` events (crash window after commit) |
+| `event-flow.publisher.lifecycle.store.insert-strategy` | `auto` | `auto` uses atomic insert-or-ignore when supported (PostgreSQL; H2 `MODE=PostgreSQL`); `select-first` forces the legacy find-first path |
 | `event-flow.dispatcher.thread-pool.core-size` | `4` | Thread pool core size (ignored with virtual threads) |
 | `event-flow.dispatcher.thread-pool.max-size` | `16` | Thread pool max size (ignored with virtual threads) |
 | `event-flow.dispatcher.thread-pool.queue-capacity` | `100` | Event queue capacity (ignored with virtual threads) |

@@ -112,6 +112,11 @@ event-flow:
         # Dialect-specific DDL scripts are available in the classpath at:
         #   io/github/vovten/eventflow/lifecycle/store/db/event-store-<dialect>.sql
         auto-init-schema: false
+        # Lifecycle fresh-insert strategy:
+        #   auto         - atomic insert-or-ignore when the database supports it (PostgreSQL;
+        #                  H2 only in MODE=PostgreSQL), otherwise select-first
+        #   select-first - always check for an existing row before inserting (legacy)
+        insert-strategy: auto
 
       # Durable retry configuration (publisher-side).
       # The shared settings are used by both the delivery and processing

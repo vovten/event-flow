@@ -113,6 +113,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
     private final LifecycleResolver lifecycleResolver;
     private final LifecycleRepository lifecycleRepository;
     private final EventLifecyclePublisherOptions options;
+    private final InsertStrategy insertStrategy;
 
     /**
      * Creates a new EventLifecyclePublisher with the standard lifecycle resolver.
@@ -123,6 +124,20 @@ public final class EventLifecyclePublisher implements EventPublisher {
      */
     public EventLifecyclePublisher(EventPublisher origin, EventStore eventStore, String service) {
         this(origin, eventStore, service, LifecycleResolver.standard(), null, null);
+    }
+
+    /**
+     * Creates a new EventLifecyclePublisher with the standard lifecycle resolver
+     * and an explicit insert strategy.
+     *
+     * @param origin         the underlying publisher to delegate to
+     * @param eventStore     the event store for persistence
+     * @param service        the service name for ack filtering, or null/empty to disable
+     * @param insertStrategy strategy used for the fresh-insert path
+     */
+    public EventLifecyclePublisher(EventPublisher origin, EventStore eventStore, String service,
+                                   InsertStrategy insertStrategy) {
+        this(origin, eventStore, service, LifecycleResolver.standard(), null, null, insertStrategy);
     }
 
     /**
@@ -155,6 +170,25 @@ public final class EventLifecyclePublisher implements EventPublisher {
     }
 
     /**
+     * Creates a retry-aware publisher with the standard lifecycle resolver and an
+     * explicit insert strategy.
+     *
+     * @param origin              the underlying publisher to delegate to
+     * @param eventStore          the event store for persistence
+     * @param service             the service name for ack filtering and retry ownership
+     *                            (must not be blank)
+     * @param lifecycleRepository transactional lifecycle facade for durable delivery retries
+     * @param options             publisher retry options
+     * @param insertStrategy      strategy used for the fresh-insert path
+     */
+    public EventLifecyclePublisher(EventPublisher origin, EventStore eventStore, String service,
+                                   LifecycleRepository lifecycleRepository,
+                                   EventLifecyclePublisherOptions options,
+                                   InsertStrategy insertStrategy) {
+        this(origin, eventStore, service, LifecycleResolver.standard(), lifecycleRepository, options, insertStrategy);
+    }
+
+    /**
      * Creates a retry-aware publisher with a custom lifecycle resolver.
      *
      * @param origin              the underlying publisher to delegate to
@@ -169,6 +203,27 @@ public final class EventLifecyclePublisher implements EventPublisher {
                                    LifecycleResolver lifecycleResolver,
                                    LifecycleRepository lifecycleRepository,
                                    EventLifecyclePublisherOptions options) {
+        this(origin, eventStore, service, lifecycleResolver, lifecycleRepository, options, InsertStrategy.AUTO);
+    }
+
+    /**
+     * Creates a retry-aware publisher with a custom lifecycle resolver and an
+     * explicit insert strategy.
+     *
+     * @param origin              the underlying publisher to delegate to
+     * @param eventStore          the event store for persistence
+     * @param service             the service name for ack filtering and retry ownership
+     *                            (must not be blank when retry routing is enabled)
+     * @param lifecycleResolver   the lifecycle resolver strategy (must not be null)
+     * @param lifecycleRepository transactional lifecycle facade, or null for legacy mode
+     * @param options             publisher retry options, or null for legacy mode
+     * @param insertStrategy      strategy used for the fresh-insert path
+     */
+    public EventLifecyclePublisher(EventPublisher origin, EventStore eventStore, String service,
+                                   LifecycleResolver lifecycleResolver,
+                                   LifecycleRepository lifecycleRepository,
+                                   EventLifecyclePublisherOptions options,
+                                   InsertStrategy insertStrategy) {
         this.service = service;
         this.origin = Objects.requireNonNull(origin, "origin must not be null");
         this.eventStore = Objects.requireNonNull(eventStore, "eventStore must not be null");
@@ -182,6 +237,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
         }
         this.lifecycleRepository = lifecycleRepository;
         this.options = options;
+        this.insertStrategy = Objects.requireNonNull(insertStrategy, "insertStrategy must not be null");
     }
 
     /**
@@ -329,41 +385,83 @@ public final class EventLifecyclePublisher implements EventPublisher {
     }
 
     private void persistNewOnly(UUID eventId, Event event) {
+        if (shouldUseInsertOrIgnore()) {
+            String eventType = resolveEventType(event);
+            if (eventStore.saveOrIgnore(newStoredEvent(eventId, event, EventStatus.UNDEFINED))) {
+                log.debug("Saved new event with UNDEFINED status: {} ({})", eventId, eventType);
+            } else {
+                log.trace("Event already persisted, skipping: {} ({})", eventId, eventType);
+            }
+            return;
+        }
         Optional<StoredEvent> existing = eventStore.findById(eventId);
         if (existing.isPresent()) {
             log.trace("Event already persisted, skipping: {} ({})", eventId, resolveEventType(event));
             return;
         }
         String eventType = resolveEventType(event);
-        UUID processId = resolveProcessId(event);
-        String payload = EventUtils.toJson(event);
-        StoredEvent stored = StoredEvent.newEvent(eventId, eventType, service, payload,
-                resolveChannels(event), processId, EventStatus.UNDEFINED);
-        eventStore.save(stored);
+        eventStore.save(newStoredEvent(eventId, event, EventStatus.UNDEFINED));
         log.debug("Saved new event with UNDEFINED status: {} ({})", eventId, eventType);
     }
 
     private boolean persistOrReset(UUID eventId, Event event) {
         String eventType = resolveEventType(event);
+        if (shouldUseInsertOrIgnore()) {
+            if (eventStore.saveOrIgnore(newStoredEvent(eventId, event, EventStatus.NEW))) {
+                log.debug("Saved new event to store: {} ({})", eventId, eventType);
+                return true;
+            }
+            log.trace("Existing event detected via insert-or-ignore: {} ({})", eventId, eventType);
+            return resetExisting(eventId, eventType);
+        }
         Optional<StoredEvent> existing = eventStore.findById(eventId);
         if (existing.isPresent()) {
-            Set<EventStatus> allowedSources = existing.get().retry()
-                    ? MANUAL_RETRY_SOURCES
-                    : RETRY_RESET_SOURCES;
-            boolean reset = eventStore.transitionStatus(
-                    eventId, allowedSources, EventStatus.NEW, null);
-            if (!reset) {
-                log.debug("Cannot reset event for retry: {} ({})", eventId, eventType);
-            }
-            return reset;
+            return resetExisting(eventId, existing.get(), eventType);
         }
-        UUID processId = resolveProcessId(event);
-        String payload = EventUtils.toJson(event);
-        StoredEvent stored = StoredEvent.newEvent(eventId, eventType, service, payload,
-                resolveChannels(event), processId, EventStatus.NEW);
-        eventStore.save(stored);
+        eventStore.save(newStoredEvent(eventId, event, EventStatus.NEW));
         log.debug("Saved new event to store: {} ({})", eventId, eventType);
         return true;
+    }
+
+    /**
+     * Applies the existing-row policy after an insert-or-ignore conflict.
+     * <p>
+     * The conflicting row must still be present; if it disappeared in the
+     * meantime (for example, a concurrent cleanup), the reset is rejected so the
+     * caller does not dispatch an event that has no durable row.
+     *
+     * @param eventId   event identifier
+     * @param eventType event type for diagnostics
+     * @return {@code true} if the existing row was reset to {@code NEW}
+     */
+    private boolean resetExisting(UUID eventId, String eventType) {
+        Optional<StoredEvent> existing = eventStore.findById(eventId);
+        if (existing.isEmpty()) {
+            log.warn("Insert-or-ignore reported a conflict but event {} is no longer present", eventId);
+            return false;
+        }
+        return resetExisting(eventId, existing.get(), eventType);
+    }
+
+    private boolean resetExisting(UUID eventId, StoredEvent existing, String eventType) {
+        Set<EventStatus> allowedSources = existing.retry()
+                ? MANUAL_RETRY_SOURCES
+                : RETRY_RESET_SOURCES;
+        boolean reset = eventStore.transitionStatus(
+                eventId, allowedSources, EventStatus.NEW, null);
+        if (!reset) {
+            log.debug("Cannot reset event for retry: {} ({})", eventId, eventType);
+        }
+        return reset;
+    }
+
+    private boolean shouldUseInsertOrIgnore() {
+        return insertStrategy == InsertStrategy.AUTO && eventStore.supportsInsertOrIgnore();
+    }
+
+    private StoredEvent newStoredEvent(UUID eventId, Event event, EventStatus status) {
+        return StoredEvent.newEvent(eventId, resolveEventType(event), service,
+                EventUtils.toJson(event), resolveChannels(event), resolveProcessId(event), status);
     }
 
     private void updatePublishResult(UUID eventId, int attempt, boolean schedulerInitiated,
@@ -527,6 +625,38 @@ public final class EventLifecyclePublisher implements EventPublisher {
         PERSISTED,
         /** MANAGED event: dispatch enriched event and apply publish-result status update. */
         MANAGED
+    }
+
+    /**
+     * Insert strategy for the fresh-row path of the persistence phase.
+     */
+    public enum InsertStrategy {
+        /** Use an atomic insert-or-ignore when the store supports it. */
+        AUTO,
+        /** Always check for an existing row before inserting (legacy path). */
+        SELECT_FIRST;
+
+        private static final String CONFIG_AUTO = "auto";
+        private static final String CONFIG_SELECT_FIRST = "select-first";
+
+        /**
+         * Parses the {@code event-flow.publisher.lifecycle.store.insert-strategy} value.
+         *
+         * @param value configured value ({@code auto} or {@code select-first});
+         *              null/blank is treated as {@code auto}
+         * @return the parsed strategy
+         * @throws IllegalArgumentException on an unknown value
+         */
+        public static InsertStrategy fromConfig(String value) {
+            if (value == null || value.isBlank() || CONFIG_AUTO.equalsIgnoreCase(value)) {
+                return AUTO;
+            }
+            if (CONFIG_SELECT_FIRST.equalsIgnoreCase(value)) {
+                return SELECT_FIRST;
+            }
+            throw new IllegalArgumentException(
+                    "Unknown insert strategy '" + value + "'; allowed values: auto, select-first");
+        }
     }
 
     /**

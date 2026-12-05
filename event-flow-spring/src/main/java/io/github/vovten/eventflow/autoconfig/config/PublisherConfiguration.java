@@ -5,6 +5,7 @@ import io.github.vovten.eventflow.autoconfig.transport.OutTransportFactory;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.publisher.SpringEventPublisherBuilder;
+import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisherOptions;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
@@ -117,6 +118,10 @@ public class PublisherConfiguration {
                 throw new IllegalStateException(
                         "event-flow.publisher.lifecycle.service-name must be configured when lifecycle tracking is enabled");
             }
+            EventLifecyclePublisher.InsertStrategy insertStrategy = EventLifecyclePublisher.InsertStrategy.fromConfig(
+                    publisherConfig.getLifecycle().getStore().getInsertStrategy());
+            builder.insertStrategy(insertStrategy);
+            log.debug("Lifecycle event store insert strategy: {}", insertStrategy);
             var delivery = publisherConfig.getLifecycle().getRetry().getDelivery();
             if (lifecycleRepository != null && delivery.isEnabled()) {
                 builder.lifecycleAware(eventStore, lifecycleRepository,

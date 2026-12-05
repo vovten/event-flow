@@ -146,6 +146,43 @@ class JdbcEventStoreTest {
     }
 
     @Test
+    @DisplayName("Should report insert-or-ignore unsupported on plain H2")
+    void shouldReportInsertOrIgnoreUnsupportedOnPlainH2() {
+        JdbcEventStore store = new JdbcEventStore(dataSource);
+        assertThat(store.supportsInsertOrIgnore()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Should insert-or-ignore on H2 in PostgreSQL compatibility mode")
+    void shouldInsertOrIgnoreOnH2PostgresMode() throws SQLException {
+        DataSource postgresMode = createH2DataSource(
+                "jdbc:h2:mem:eventflow-upsert-" + UUID.randomUUID()
+                        + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1");
+        try {
+            JdbcEventStore store = new JdbcEventStore(postgresMode);
+            assertThat(store.supportsInsertOrIgnore()).isTrue();
+            UUID eventId = UUID.randomUUID();
+            StoredEvent event = StoredEvent.newEvent(eventId, "test.T", null, "{}", null);
+
+            assertThat(store.saveOrIgnore(event)).isTrue();
+            assertThat(store.saveOrIgnore(event)).isFalse();
+
+            StoredEvent stored = store.findById(eventId).orElseThrow();
+            assertThat(stored.eventId()).isEqualTo(eventId);
+            assertThat(stored.status()).isEqualTo(EventStatus.NEW);
+        } finally {
+            dropAllObjects(postgresMode);
+        }
+    }
+
+    private static void dropAllObjects(DataSource source) throws SQLException {
+        try (Connection conn = source.getConnection();
+                Statement stmt = conn.createStatement()) {
+            stmt.execute("DROP ALL OBJECTS");
+        }
+    }
+
+    @Test
     @DisplayName("Should throw on duplicate event ID")
     void shouldThrowOnDuplicate() {
         JdbcEventStore store = new JdbcEventStore(dataSource);

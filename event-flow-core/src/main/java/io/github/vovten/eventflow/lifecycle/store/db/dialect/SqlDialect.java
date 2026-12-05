@@ -196,6 +196,24 @@ public interface SqlDialect {
     String insertStatement();
 
     /**
+     * INSERT statement template that ignores a conflicting primary key instead
+     * of failing, or {@code null} when the dialect does not support it.
+     * <p>
+     * The statement must accept the same parameters as {@link #insertStatement()}
+     * and return {@code 0} affected rows when a row with the same {@code event_id}
+     * already exists, without aborting the surrounding transaction.
+     * <p>
+     * Only dialects with verified semantics override this method; callers must
+     * treat {@code null} as "not supported" and fall back to a select-first insert.
+     *
+     * @return insert-or-ignore SQL with {@code ?} placeholders, or {@code null}
+     * @since 2.0.0
+     */
+    default String insertOrIgnoreStatement() {
+        return null;
+    }
+
+    /**
      * SELECT by single status with updated_at cutoff.
      *
      * @return SELECT SQL with placeholders for status and cutoff timestamp

@@ -58,6 +58,21 @@ public class H2Dialect implements SqlDialect {
                 """;
     }
 
+    /**
+     * H2 accepts {@code ON CONFLICT} only in PostgreSQL compatibility mode
+     * ({@code MODE=PostgreSQL}); the statement is verified at store construction
+     * so the default mode falls back to select-first safely.
+     */
+    @Override
+    public String insertOrIgnoreStatement() {
+        return """
+                INSERT INTO %s (event_id, event_type, service, payload, channels, process_id,
+                                status, retry_count, retry, created_at, updated_at, error_details)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT DO NOTHING
+                """;
+    }
+
     @Override
     public String selectByStatusStatement() {
         return """
