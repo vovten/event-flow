@@ -360,6 +360,7 @@ Fluent builder for creating dispatchers:
 | `handlerRegistry(...)` | Handler registry (required) |
 | `transports(...)` | List of incoming transports |
 | `concurrencyLimit(n)` | Concurrency limiting via Semaphore |
+| `overloadPolicy(BLOCK\|REJECT)` | Overload behavior when the limit is exhausted: `BLOCK` (default) blocks the transport poll loop (real backpressure, zero loss); `REJECT` never blocks the poller — a rejected event goes to durable retry (requires lifecycle tracking + a managed-lifecycle event). REJECT requires `concurrencyLimit(n)`; recommended for Kafka |
 | `idempotent()` | Enable idempotency (deduplication by UID) |
 | `idempotent(maxSize, ttl)` | Enable idempotency with custom settings |
 | `withDecorator(fn)` | Add custom decorator |

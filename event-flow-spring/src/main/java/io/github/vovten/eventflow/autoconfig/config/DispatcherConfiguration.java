@@ -2,6 +2,7 @@ package io.github.vovten.eventflow.autoconfig.config;
 
 import io.github.vovten.eventflow.autoconfig.EventFlowProperties;
 import io.github.vovten.eventflow.autoconfig.transport.InTransportFactory;
+import io.github.vovten.eventflow.dispatcher.DispatcherOverloadPolicy;
 import io.github.vovten.eventflow.dispatcher.EventDispatcher;
 import io.github.vovten.eventflow.dispatcher.EventDispatcherBuilder;
 import io.github.vovten.eventflow.lifecycle.EventLifecycleDispatcher;
@@ -84,7 +85,16 @@ public class DispatcherConfiguration {
         int concurrencyLimit = properties.getDispatcher().getThreadPool().getConcurrencyLimit();
         if (concurrencyLimit > 0) {
             builder.concurrencyLimit(concurrencyLimit);
+        } else {
+            log.warn("Dispatcher concurrency-limit is 0 (unlimited): dispatcher backpressure is disabled. "
+                    + "Virtual-thread executors accept an unbounded number of handler tasks; set "
+                    + "event-flow.dispatcher.thread-pool.concurrency-limit to protect downstream systems.");
         }
+        DispatcherOverloadPolicy overloadPolicy = DispatcherOverloadPolicy.fromConfig(
+                properties.getDispatcher().getThreadPool().getOverloadPolicy());
+        builder.overloadPolicy(overloadPolicy);
+        log.info("Dispatcher overload policy: {} (limit {})", overloadPolicy,
+                concurrencyLimit > 0 ? concurrencyLimit : "unlimited");
         if (properties.getDispatcher().getIdempotent().isEnabled()) {
             EventFlowProperties.IdempotentConfig config = properties.getDispatcher().getIdempotent();
             builder.idempotent(config.getTtl(), config.getMaxSize(), config.isWarnOnDuplicate());

@@ -100,6 +100,7 @@ See [`event-flow.yml`](src/main/resources/event-flow.yml) for all available opti
 | `event-flow.dispatcher.thread-pool.queue-capacity` | `100` | Event queue capacity (ignored with virtual threads) |
 | `event-flow.dispatcher.thread-pool.keep-alive-seconds` | `60` | Keep-alive time for idle threads (ignored with virtual threads) |
 | `event-flow.dispatcher.thread-pool.concurrency-limit` | `0` | Max concurrent handler executions (0 = no limit, backpressure for virtual threads) |
+| `event-flow.dispatcher.thread-pool.overload-policy` | `block` | `block` — the transport poll loop waits for a slot (zero loss); `reject` — never blocks the poller, a rejected event goes to durable retry (requires `concurrency-limit > 0` + a managed-lifecycle event); recommended `reject` for Kafka. The policy is per dispatcher: with mixed transports prefer `reject` + lifecycle tracking with managed events |
 | `event-flow.dispatcher.deserialization.allowed-event-packages` | `["io.github.vovten.eventflow"]` | Allowed packages for secure deserialization |
 | `event-flow.dispatcher.idempotent.enabled` | `false` | Enable idempotent event processing (deduplication by UID) |
 | `event-flow.dispatcher.idempotent.ttl` | `10m` | Time-to-live for cached event UIDs |

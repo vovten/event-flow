@@ -60,6 +60,44 @@ import static java.util.stream.Collectors.joining;
  *       {@code dispatch(event)} calls are treated as internal.</li>
  * </ul>
  * <p>
+ * <b>Overload policy</b> ({@link DispatcherOverloadPolicy}) decides what an exhausted
+ * limit means for a transport dispatch: {@code BLOCK} (default) waits on the poll
+ * thread (real backpressure, zero loss — recommended for LocalQueue);
+ * {@code REJECT} never blocks the poll loop — the dispatch fails immediately with an
+ * {@code OVERLOAD} marker. The durable handoff of a rejected event requires lifecycle
+ * tracking <b>and</b> a managed-lifecycle event — only managed events produce the
+ * failure acks that create durable retry rows; other events fall back to the
+ * transport failure policy.
+ * <p>
+ * <b>Re-entrancy caveat for {@code BLOCK}:</b> a handler that synchronously
+ * publishes a nested event waits for a permit while holding its own one. With
+ * {@code concurrency-limit = N} and N mutually-waiting handlers this deadlocks
+ * (a semaphore wait — virtual threads do not save you here). Do not publish
+ * synchronously from handlers under a tight limit, or size the limit above the
+ * nesting depth.
+ * <p>
+ * <b>Interaction with transports:</b>
+ * <ul>
+ *   <li><b>LocalQueue:</b> a blocked consume loop stops draining the queue; once it
+ *       fills to capacity the publisher's send fails with queue-full — the backpressure
+ *       chain reaches the producer. BLOCK is the natural policy here (the consume
+ *       loop is a cheap virtual thread).</li>
+ *   <li><b>Kafka:</b> the transport's own pause contour (per-partition in-flight and
+ *       buffer caps) is the first inflow guard; the dispatcher limit is the second,
+ *       protecting downstream systems. A BLOCK-stalled poll loop is NOT bounded by
+ *       the pause mechanism and risks {@code max.poll.interval.ms} → rebalance —
+ *       therefore REJECT is recommended for Kafka, with
+ *       {@code concurrency-limit ≥ max.poll.records × handlers}.</li>
+ * </ul>
+ * The overload policy is dispatcher-wide: with mixed transports (e.g. Kafka +
+ * LocalQueue) prefer REJECT plus lifecycle tracking with managed-lifecycle events —
+ * it protects the Kafka poll loop and keeps LocalQueue events lossless via the
+ * durable retry.
+ * <p>
+ * <b>Fairness:</b> the semaphore is non-fair. With multiple transports and an
+ * exhausted limit one transport may starve another; {@code Semaphore(fair=true)}
+ * would be a separate decision if starvation is ever observed in practice.
+ * <p>
  * <b>{@code CallerRunsPolicy} caveat for ack-on-completion transports:</b> running
  * the handler on the transport's poll thread also blocks that thread's poll loop.
  * With Kafka this can exceed {@code max.poll.interval.ms} (5 minutes by default),
@@ -91,6 +129,12 @@ public class UnifiedEventDispatcher implements EventDispatcher {
      */
     private static final int DEFAULT_LOCAL_RETRY_CAP = 10;
 
+    /**
+     * Retry hint carried by an OVERLOAD failure (REJECT policy): a short delay
+     * before the durable retry picks the event up.
+     */
+    static final long OVERLOAD_RETRY_AFTER_MS = 100L;
+
     private final List<InTransport> transports;
     private final ExecutorService executorService;
     private final EventHandlerRegistry handlerRegistry;
@@ -101,6 +145,12 @@ public class UnifiedEventDispatcher implements EventDispatcher {
      * Critical for virtual threads where executor never rejects tasks.
      */
     private final Semaphore concurrencySemaphore;
+
+    /**
+     * What to do with a transport dispatch when the limit is exhausted:
+     * block the poll loop (default) or reject immediately.
+     */
+    private final DispatcherOverloadPolicy overloadPolicy;
 
     /**
      * Non-blocking scheduler used between local retry attempts.
@@ -135,7 +185,8 @@ public class UnifiedEventDispatcher implements EventDispatcher {
                                   EventHandlerRegistry handlerRegistry,
                                   List<InTransport> transports) {
         this(executorService, handlerRegistry, transports, null,
-                RetryDelayScheduler.defaultScheduler(), DEFAULT_LOCAL_RETRY_CAP);
+                RetryDelayScheduler.defaultScheduler(), DEFAULT_LOCAL_RETRY_CAP,
+                DispatcherOverloadPolicy.BLOCK);
     }
 
     /**
@@ -151,7 +202,8 @@ public class UnifiedEventDispatcher implements EventDispatcher {
                                   List<InTransport> transports,
                                   Semaphore concurrencySemaphore) {
         this(executorService, handlerRegistry, transports, concurrencySemaphore,
-                RetryDelayScheduler.defaultScheduler(), DEFAULT_LOCAL_RETRY_CAP);
+                RetryDelayScheduler.defaultScheduler(), DEFAULT_LOCAL_RETRY_CAP,
+                DispatcherOverloadPolicy.BLOCK);
     }
 
     /**
@@ -169,7 +221,7 @@ public class UnifiedEventDispatcher implements EventDispatcher {
                                   Semaphore concurrencySemaphore,
                                   RetryDelayScheduler retryDelayScheduler) {
         this(executorService, handlerRegistry, transports, concurrencySemaphore,
-                retryDelayScheduler, DEFAULT_LOCAL_RETRY_CAP);
+                retryDelayScheduler, DEFAULT_LOCAL_RETRY_CAP, DispatcherOverloadPolicy.BLOCK);
     }
 
     /**
@@ -188,6 +240,28 @@ public class UnifiedEventDispatcher implements EventDispatcher {
                                   Semaphore concurrencySemaphore,
                                   RetryDelayScheduler retryDelayScheduler,
                                   int localRetryCap) {
+        this(executorService, handlerRegistry, transports, concurrencySemaphore,
+                retryDelayScheduler, localRetryCap, DispatcherOverloadPolicy.BLOCK);
+    }
+
+    /**
+     * Create unified dispatcher with full local retry and overload configuration.
+     *
+     * @param executorService      executor service for async handler execution (NOT closed by dispatcher)
+     * @param handlerRegistry      custom handler registry
+     * @param transports           list of transports to listen to
+     * @param concurrencySemaphore semaphore for limiting concurrent handler executions (null = unlimited)
+     * @param retryDelayScheduler  non-blocking delay scheduler for local retries
+     * @param localRetryCap        absolute cap for local attempts (must be positive)
+     * @param overloadPolicy       behavior on an exhausted limit for transport dispatches
+     */
+    public UnifiedEventDispatcher(ExecutorService executorService,
+                                  EventHandlerRegistry handlerRegistry,
+                                  List<InTransport> transports,
+                                  Semaphore concurrencySemaphore,
+                                  RetryDelayScheduler retryDelayScheduler,
+                                  int localRetryCap,
+                                  DispatcherOverloadPolicy overloadPolicy) {
         if (localRetryCap <= 0) {
             throw new IllegalArgumentException("localRetryCap must be positive");
         }
@@ -195,6 +269,7 @@ public class UnifiedEventDispatcher implements EventDispatcher {
         this.executorService = executorService;
         this.handlerRegistry = handlerRegistry;
         this.concurrencySemaphore = concurrencySemaphore;
+        this.overloadPolicy = overloadPolicy != null ? overloadPolicy : DispatcherOverloadPolicy.BLOCK;
         this.retryDelayScheduler = retryDelayScheduler;
         this.localRetryCap = localRetryCap;
     }
@@ -277,16 +352,47 @@ public class UnifiedEventDispatcher implements EventDispatcher {
                         return CompletableFuture.completedFuture(
                                 HandlerResult.success(handler.name(), attempt));
                     }
-                    return handleFailure(handler, event, attempt, policy, outcome.error());
+                    return classifyOverloadAndFailures(handler, event, attempt, policy, outcome.error());
                 });
+    }
+
+    /**
+     * Routes overload-class failures to terminal results that bypass the
+     * handler's retry budget: a REJECT-policy refusal and an executor
+     * rejection both mean "the system is saturated" — retrying locally would
+     * amplify the overload. With lifecycle tracking both carry
+     * {@code retryable=true} so the event is handed over to the durable retry.
+     *
+     * @param handler the handler that failed
+     * @param event   the event being dispatched
+     * @param attempt the attempt number that just failed
+     * @param policy  the effective retry policy
+     * @param error   the failure cause
+     * @return future completing with the classified handler result
+     */
+    private CompletableFuture<HandlerResult> classifyOverloadAndFailures(EventHandler handler, Event event,
+                                                                         int attempt,
+                                                                         ResolvedRetryPolicy policy,
+                                                                         Throwable error) {
+        if (error instanceof DispatcherOverloadException) {
+            return CompletableFuture.completedFuture(failure(handler, error, attempt, policy,
+                    FailureKind.OVERLOAD, true, OVERLOAD_RETRY_AFTER_MS));
+        }
+        if (error instanceof RejectedExecutionException) {
+            return CompletableFuture.completedFuture(failure(handler, error, attempt, policy,
+                    FailureKind.EXECUTOR_REJECTED, true, policy.backoff(attempt).toMillis()));
+        }
+        return handleFailure(handler, event, attempt, policy, error);
     }
 
     /**
      * First attempt of a handler. Only a transport-initiated dispatch pays for
      * waiting: the permit is acquired on the calling (poll) thread before the
      * task exists, which is what pushes the backpressure to the event source.
-     * Internal re-publications and retry attempts acquire inside the task —
-     * their threads must never block.
+     * With the REJECT policy the poll loop is never blocked: an exhausted limit
+     * immediately fails the dispatch with an OVERLOAD marker. Internal
+     * re-publications and retry attempts acquire inside the task — their
+     * threads must never block, regardless of the policy.
      *
      * @param handler the handler to invoke
      * @param event   the event being dispatched
@@ -297,6 +403,13 @@ public class UnifiedEventDispatcher implements EventDispatcher {
                                                                  DispatchOrigin origin) {
         if (concurrencySemaphore == null || origin == DispatchOrigin.INTERNAL) {
             return invokeOnce(handler, event);
+        }
+        if (overloadPolicy == DispatcherOverloadPolicy.REJECT) {
+            if (!concurrencySemaphore.tryAcquire()) {
+                return CompletableFuture.completedFuture(
+                        AttemptOutcome.failed(new DispatcherOverloadException()));
+            }
+            return submitHandlerWithinPermit(handler, event);
         }
         try {
             concurrencySemaphore.acquire();

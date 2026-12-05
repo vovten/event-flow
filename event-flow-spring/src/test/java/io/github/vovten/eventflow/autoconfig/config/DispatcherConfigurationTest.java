@@ -316,4 +316,66 @@ class DispatcherConfigurationTest {
                     .contains("serializerRegistrationComplete");
         }
     }
+
+    @Test
+    @DisplayName("REJECT overload policy with a concurrency limit starts the context")
+    void shouldStartWithRejectPolicyAndLimit() {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            TestPropertySourceUtils.addInlinedPropertiesToEnvironment(context,
+                    "event-flow.enabled=true",
+                    "event-flow.dispatcher.enabled=true");
+            EventFlowProperties properties = new EventFlowProperties();
+            properties.getDispatcher().getThreadPool().setConcurrencyLimit(4);
+            properties.getDispatcher().getThreadPool().setOverloadPolicy("reject");
+            EventFlowProperties.TransportConfig transportConfig = new EventFlowProperties.TransportConfig();
+            transportConfig.setName("local-queue");
+            transportConfig.setCapacity(1000);
+            properties.getDispatcher().getTransports().add(transportConfig);
+
+            context.registerBean(EventFlowProperties.class, () -> properties);
+            context.registerBean(DefaultLocalQueueProvider.class, () -> new DefaultLocalQueueProvider(1000));
+            context.registerBean("testDispatcherTransportFactory8", LocalQueueInTransportFactory.class,
+                    () -> new LocalQueueInTransportFactory(context.getBean(DefaultLocalQueueProvider.class)));
+            context.registerBean("dispatcherExecutor", ExecutorService.class,
+                    () -> Executors.newFixedThreadPool(2));
+            context.registerBean("eventHandlerRegistry", EventHandlerRegistry.class,
+                    () -> new SpringEventSubscriberRegistry(context));
+            context.registerBean("serializerRegistrationComplete", Object.class, Object::new);
+            context.register(DispatcherConfiguration.class);
+            context.refresh();
+
+            assertThat(context.getBean(EventDispatcher.class)).isNotNull();
+        }
+    }
+
+    @Test
+    @DisplayName("REJECT overload policy without a concurrency limit fails the context startup")
+    void shouldFailStartupWithRejectPolicyAndNoLimit() {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            TestPropertySourceUtils.addInlinedPropertiesToEnvironment(context,
+                    "event-flow.enabled=true",
+                    "event-flow.dispatcher.enabled=true");
+            EventFlowProperties properties = new EventFlowProperties();
+            properties.getDispatcher().getThreadPool().setOverloadPolicy("reject");
+            EventFlowProperties.TransportConfig transportConfig = new EventFlowProperties.TransportConfig();
+            transportConfig.setName("local-queue");
+            transportConfig.setCapacity(1000);
+            properties.getDispatcher().getTransports().add(transportConfig);
+
+            context.registerBean(EventFlowProperties.class, () -> properties);
+            context.registerBean(DefaultLocalQueueProvider.class, () -> new DefaultLocalQueueProvider(1000));
+            context.registerBean("testDispatcherTransportFactory9", LocalQueueInTransportFactory.class,
+                    () -> new LocalQueueInTransportFactory(context.getBean(DefaultLocalQueueProvider.class)));
+            context.registerBean("dispatcherExecutor", ExecutorService.class,
+                    () -> Executors.newFixedThreadPool(2));
+            context.registerBean("eventHandlerRegistry", EventHandlerRegistry.class,
+                    () -> new SpringEventSubscriberRegistry(context));
+            context.registerBean("serializerRegistrationComplete", Object.class, Object::new);
+            context.register(DispatcherConfiguration.class);
+
+            assertThatThrownBy(context::refresh)
+                    .rootCause().isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("REJECT overload policy requires a concurrency limit");
+        }
+    }
 }

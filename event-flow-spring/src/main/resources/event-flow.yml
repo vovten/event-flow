@@ -256,6 +256,20 @@ event-flow:
       #   - CPU-bound handlers: number of CPU cores
       #   - Mixed workload: 50-200
       concurrency-limit: 0
+      # Overload policy when the concurrency limit is exhausted on a transport dispatch:
+      #   block  (default) - the transport poll loop waits for a slot (real backpressure,
+      #                      zero loss); recommended for LocalQueue
+      #   reject           - never blocks the poll loop; recommended for Kafka
+      #                      (a stalled poll risks max.poll.interval.ms and a rebalance).
+      #                      The durable handoff of a rejected event requires lifecycle
+      #                      tracking AND a managed-lifecycle event; other events fall
+      #                      back to the transport failure policy (Kafka: re-delivered
+      #                      after restart; LocalQueue: lost for that handler)
+      # Requires concurrency-limit > 0: reject with no limit fails the context startup.
+      # Mixed transports on one dispatcher: with Kafka attached prefer reject plus
+      # lifecycle tracking with managed-lifecycle events — it protects the Kafka poll
+      # loop and keeps LocalQueue events lossless via the durable retry.
+      overload-policy: block
 
     # Incoming event transports to listen to
     transports:

@@ -852,6 +852,21 @@ public class EventFlowProperties {
          */
         private int concurrencyLimit = 0;
 
+        /**
+         * Overload policy applied when the concurrency limit is exhausted on a
+         * transport dispatch:
+         * <ul>
+         *   <li>{@code block} (default) — the transport poll loop waits for a
+         *       slot (real backpressure, zero loss);</li>
+         *   <li>{@code reject} — never blocks the poll loop; a rejected event
+         *       goes to the durable retry with lifecycle tracking enabled, and
+         *       is lost for that handler without it (opt-in).</li>
+         * </ul>
+         * Requires {@code concurrency-limit > 0} — REJECT with no limit fails
+         * the context startup.
+         */
+        private String overloadPolicy = "block";
+
         public int getCoreSize() {
             return coreSize;
         }
@@ -890,6 +905,14 @@ public class EventFlowProperties {
 
         public void setConcurrencyLimit(int concurrencyLimit) {
             this.concurrencyLimit = concurrencyLimit;
+        }
+
+        public String getOverloadPolicy() {
+            return overloadPolicy;
+        }
+
+        public void setOverloadPolicy(String overloadPolicy) {
+            this.overloadPolicy = overloadPolicy;
         }
     }
 
