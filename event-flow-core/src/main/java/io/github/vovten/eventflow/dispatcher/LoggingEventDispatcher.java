@@ -107,14 +107,19 @@ public final class LoggingEventDispatcher implements EventDispatcher {
 
     @Override
     public CompletableFuture<HandlerResults> dispatch(Event event) {
+        return dispatch(event, DispatchOrigin.INTERNAL);
+    }
+
+    @Override
+    public CompletableFuture<HandlerResults> dispatch(Event event, DispatchOrigin dispatchOrigin) {
         if (isExcluded(event)) {
-            return origin.dispatch(event);
+            return origin.dispatch(event, dispatchOrigin);
         }
         Instant start = Instant.now();
         String traceId = MDC.get("traceId");
         String spanId = MDC.get("spanId");
         String deliveredFrom = MDC.get("deliveredFrom");
-        return origin.dispatch(event)
+        return origin.dispatch(event, dispatchOrigin)
                 .whenComplete((results, error) -> {
                     long durationMs = Duration.between(start, Instant.now()).toMillis();
                     logEvent(event, results, error, durationMs, start, traceId, spanId, deliveredFrom);

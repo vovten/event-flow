@@ -75,12 +75,17 @@ public final class IdempotentEventDispatcher implements EventDispatcher {
 
     @Override
     public CompletableFuture<HandlerResults> dispatch(Event event) {
+        return dispatch(event, DispatchOrigin.INTERNAL);
+    }
+
+    @Override
+    public CompletableFuture<HandlerResults> dispatch(Event event, DispatchOrigin dispatchOrigin) {
         if (!(event instanceof TraceableEvent traceable)) {
-            return origin.dispatch(event);
+            return origin.dispatch(event, dispatchOrigin);
         }
         UUID eventId = traceable.eventId();
         if (eventId == null) {
-            return origin.dispatch(event);
+            return origin.dispatch(event, dispatchOrigin);
         }
         CompletableFuture<HandlerResults> result = new CompletableFuture<>();
         CompletableFuture<HandlerResults> previous = cache.asMap().putIfAbsent(eventId, result);
@@ -94,7 +99,7 @@ public final class IdempotentEventDispatcher implements EventDispatcher {
             return duplicateView(previous);
         }
         try {
-            origin.dispatch(event).whenComplete((results, throwable) -> {
+            origin.dispatch(event, dispatchOrigin).whenComplete((results, throwable) -> {
                 if (throwable != null) {
                     cache.invalidate(eventId);
                     result.completeExceptionally(throwable);

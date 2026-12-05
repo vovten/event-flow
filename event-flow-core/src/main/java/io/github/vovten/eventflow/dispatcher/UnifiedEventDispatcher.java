@@ -49,9 +49,15 @@ import static java.util.stream.Collectors.joining;
  *       is saturated, the transport consumer thread executes the handler directly.
  *       This naturally slows down event polling from transports.</li>
  *   <li><b>With virtual threads + Semaphore:</b> A concurrency semaphore limits the
- *       number of concurrent handler executions. When the semaphore is exhausted,
- *       handler submission blocks until a slot is released, providing controlled
- *       backpressure without overwhelming downstream systems.</li>
+ *       number of concurrent handler executions. For transport-initiated dispatches
+ *       ({@code dispatch(event, DispatchOrigin.TRANSPORT)}) the permit is acquired
+ *       <i>before</i> the handler task is submitted, so an exhausted limit blocks the
+ *       transport poll loop itself — the backpressure reaches the event source instead
+ *       of piling up parked tasks. Framework-internal re-publications (retry
+ *       schedulers, outbox/transactional after-commit hooks) and retry attempts keep
+ *       the permit acquisition inside the submitted task: their volume is bounded by
+ *       their own schedules, and blocking them would stall recovery. Plain
+ *       {@code dispatch(event)} calls are treated as internal.</li>
  * </ul>
  * <p>
  * <b>{@code CallerRunsPolicy} caveat for ack-on-completion transports:</b> running
@@ -218,6 +224,11 @@ public class UnifiedEventDispatcher implements EventDispatcher {
 
     @Override
     public CompletableFuture<HandlerResults> dispatch(Event event) {
+        return dispatch(event, DispatchOrigin.INTERNAL);
+    }
+
+    @Override
+    public CompletableFuture<HandlerResults> dispatch(Event event, DispatchOrigin origin) {
         List<EventHandler> handlers = handlerRegistry.getHandlers(event);
         if (handlers.isEmpty()) {
             log.debug("No handlers found for event: {}", event);
@@ -229,7 +240,7 @@ public class UnifiedEventDispatcher implements EventDispatcher {
 
         for (EventHandler handler : handlers) {
             try {
-                futures.add(executeHandlerWithRetry(handler, event, attempt));
+                futures.add(executeHandlerWithRetry(handler, event, attempt, origin));
             } catch (Exception e) {
                 log.warn("Failed to submit handler {}: {}", handler.name(), e.getMessage());
                 futures.add(CompletableFuture.completedFuture(
@@ -257,9 +268,10 @@ public class UnifiedEventDispatcher implements EventDispatcher {
         return maximum;
     }
 
-    private CompletableFuture<HandlerResult> executeHandlerWithRetry(EventHandler handler, Event event, int attempt) {
+    private CompletableFuture<HandlerResult> executeHandlerWithRetry(EventHandler handler, Event event,
+                                                                     int attempt, DispatchOrigin origin) {
         ResolvedRetryPolicy policy = resolvePolicy(handler);
-        return invokeOnce(handler, event)
+        return invokeFirstAttempt(handler, event, origin)
                 .thenCompose(outcome -> {
                     if (outcome.success()) {
                         return CompletableFuture.completedFuture(
@@ -267,6 +279,70 @@ public class UnifiedEventDispatcher implements EventDispatcher {
                     }
                     return handleFailure(handler, event, attempt, policy, outcome.error());
                 });
+    }
+
+    /**
+     * First attempt of a handler. Only a transport-initiated dispatch pays for
+     * waiting: the permit is acquired on the calling (poll) thread before the
+     * task exists, which is what pushes the backpressure to the event source.
+     * Internal re-publications and retry attempts acquire inside the task —
+     * their threads must never block.
+     *
+     * @param handler the handler to invoke
+     * @param event   the event being dispatched
+     * @param origin  the source of the dispatch call
+     * @return future completing with the outcome of the first attempt
+     */
+    private CompletableFuture<AttemptOutcome> invokeFirstAttempt(EventHandler handler, Event event,
+                                                                 DispatchOrigin origin) {
+        if (concurrencySemaphore == null || origin == DispatchOrigin.INTERNAL) {
+            return invokeOnce(handler, event);
+        }
+        try {
+            concurrencySemaphore.acquire();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return CompletableFuture.completedFuture(AttemptOutcome.failed(e));
+        }
+        return submitHandlerWithinPermit(handler, event);
+    }
+
+    /**
+     * Submits the handler task while the calling thread already holds the
+     * permit; the permit is released by the task itself. If the executor
+     * rejects the submission, the permit is returned immediately.
+     *
+     * @param handler the handler to invoke
+     * @param event   the event being dispatched
+     * @return future completing with the outcome of the handler invocation
+     */
+    private CompletableFuture<AttemptOutcome> submitHandlerWithinPermit(EventHandler handler, Event event) {
+        try {
+            return CompletableFuture.supplyAsync(
+                    () -> runHandlerWithinPermit(handler, event), executorService);
+        } catch (RejectedExecutionException e) {
+            log.warn("Failed to submit handler {}: executor rejected task", handler.name(), e);
+            concurrencySemaphore.release();
+            return CompletableFuture.completedFuture(AttemptOutcome.failed(e));
+        }
+    }
+
+    /**
+     * Runs the handler on an executor thread while this task owns the permit.
+     *
+     * @param handler the handler to invoke
+     * @param event   the event being dispatched
+     * @return the outcome of the handler invocation
+     */
+    private AttemptOutcome runHandlerWithinPermit(EventHandler handler, Event event) {
+        try {
+            handler.onEvent(event);
+            return AttemptOutcome.succeeded();
+        } catch (Exception e) {
+            return AttemptOutcome.failed(e);
+        } finally {
+            concurrencySemaphore.release();
+        }
     }
 
     private CompletableFuture<AttemptOutcome> invokeOnce(EventHandler handler, Event event) {
@@ -283,11 +359,11 @@ public class UnifiedEventDispatcher implements EventDispatcher {
         if (concurrencySemaphore != null) {
             try {
                 concurrencySemaphore.acquire();
-                acquired = true;
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return AttemptOutcome.failed(e);
             }
+            acquired = true;
         }
         try {
             handler.onEvent(event);
@@ -325,7 +401,8 @@ public class UnifiedEventDispatcher implements EventDispatcher {
                     handler.name(), attempt, policy.totalRetries(), event.type().getSimpleName(),
                     delay.toMillis());
             return retryDelayScheduler.delay(delay)
-                    .thenCompose(ignored -> executeHandlerWithRetry(handler, event, attempt + 1));
+                    .thenCompose(ignored ->
+                            executeHandlerWithRetry(handler, event, attempt + 1, DispatchOrigin.INTERNAL));
         }
         long retryAfterMs = policy.backoff(attempt).toMillis();
         log.debug("Handler {} failed on attempt {} for event {}; handing off to durable retry after {}ms",

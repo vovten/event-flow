@@ -201,9 +201,15 @@ public final class EventDispatcherBuilder {
      * a burst of events can spawn thousands of concurrent handler executions,
      * potentially overwhelming downstream systems (databases, HTTP services).
      * <p>
-     * The concurrency limit acts as a semaphore: when all slots are occupied,
-     * handler submission blocks until a slot is released. This provides
-     * backpressure similar to CallerRunsPolicy but works with virtual threads.
+     * The limit acts as a semaphore acquired <b>before</b> the handler task is
+     * submitted for transport-initiated dispatches
+     * ({@code dispatch(event, EventDispatcher.DispatchOrigin.TRANSPORT)}): when all
+     * slots are occupied, the transport poll loop blocks until a slot is released,
+     * which pushes the backpressure to the event source. Framework-internal
+     * re-publications (retry schedulers, outbox/transactional after-commit) and
+     * retry attempts acquire the permit inside the submitted task and never block
+     * their calling threads. Plain {@code dispatch(event)} calls are treated as
+     * internal.
      * <p>
      * <b>When to use:</b>
      * <ul>

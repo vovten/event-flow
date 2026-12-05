@@ -111,7 +111,12 @@ public class DispatcherConfiguration {
                 properties.getDispatcher().getLogging().isEnabled() ? "enabled" : "disabled",
                 properties.getDispatcher().getLifecycle().isEnabled() ? "enabled" : "disabled"
         );
-        dispatcher.start(dispatcher::dispatch);
+        // Transport consume loops pay for waiting: the TRANSPORT origin makes the
+        // dispatcher acquire the concurrency permit before submitting the handler
+        // task, so a saturated limit blocks the poll loop (real backpressure).
+        EventDispatcher startedDispatcher = dispatcher;
+        dispatcher.start(event ->
+                startedDispatcher.dispatch(event, EventDispatcher.DispatchOrigin.TRANSPORT));
         return dispatcher;
     }
 
