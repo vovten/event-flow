@@ -4,7 +4,11 @@ import io.github.vovten.eventflow.autoconfig.EventFlowProperties;
 import io.github.vovten.eventflow.autoconfig.transport.outgoing.LocalQueueOutTransportFactory;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.publisher.LoggingEventPublisher;
+import io.github.vovten.eventflow.publisher.OutboxTransactionalEventPublisher;
 import io.github.vovten.eventflow.publisher.TransactionalEventPublisher;
+import org.h2.jdbcx.JdbcDataSource;
+import javax.sql.DataSource;
+import java.util.UUID;
 import io.github.vovten.eventflow.transport.DefaultLocalQueueProvider;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -163,6 +167,94 @@ class PublisherConfigurationTest {
             assertThat(publisher).isInstanceOf(TransactionalEventPublisher.class);
             // The inner publisher should be LoggingEventPublisher
             // We can't easily verify the inner type, but we can verify the decorator is applied
+        }
+    }
+
+    @Test
+    @DisplayName("Should use OutboxTransactionalEventPublisher when transactional lifecycle outbox is enabled")
+    void shouldUseOutboxTransactionalPublisherForLifecycleOutbox() {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            addInlinedPropertiesToEnvironment(context, "event-flow.enabled=true");
+            addInlinedPropertiesToEnvironment(context, "event-flow.publisher.enabled=true");
+            addInlinedPropertiesToEnvironment(context, "event-flow.publisher.lifecycle.enabled=true");
+            EventFlowProperties properties = new EventFlowProperties();
+            properties.getPublisher().setTransactional(true);
+            properties.getPublisher().setOutboxEnabled(true);
+            properties.getPublisher().getLifecycle().setEnabled(true);
+            properties.getPublisher().getLifecycle().setServiceName("test-service");
+            properties.getPublisher().getLifecycle().getStore().setAutoInitSchema(true);
+
+            EventFlowProperties.ChannelConfig channelConfig = new EventFlowProperties.ChannelConfig();
+            channelConfig.setName("internal");
+            EventFlowProperties.TransportConfig transportConfig = new EventFlowProperties.TransportConfig();
+            transportConfig.setName("local-queue");
+            channelConfig.getTransports().add(transportConfig);
+            properties.getPublisher().getChannels().add(channelConfig);
+
+            context.registerBean(EventFlowProperties.class, () -> properties);
+            context.registerBean(DataSource.class, () -> {
+                JdbcDataSource ds = new JdbcDataSource();
+                ds.setURL("jdbc:h2:mem:pubcfg-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+                ds.setUser("sa");
+                return ds;
+            });
+            context.registerBean(DefaultLocalQueueProvider.class, () -> new DefaultLocalQueueProvider(1000));
+            context.registerBean("testOutgoingTransportFactory", LocalQueueOutTransportFactory.class,
+                    () -> new LocalQueueOutTransportFactory(context.getBean(DefaultLocalQueueProvider.class)));
+            context.registerBean(SerializerConfiguration.class, () -> new SerializerConfiguration(Map.of(), properties));
+            context.register(ChannelConfiguration.class);
+            context.register(LifecycleConfiguration.class);
+            context.register(PublisherConfiguration.class);
+            context.refresh();
+
+            EventPublisher publisher = context.getBean(EventPublisher.class);
+
+            assertThat(publisher).isInstanceOf(OutboxTransactionalEventPublisher.class);
+            assertThat(publisher).isNotInstanceOf(TransactionalEventPublisher.class);
+        }
+    }
+
+    @Test
+    @DisplayName("Should keep legacy TransactionalEventPublisher when outbox is disabled for lifecycle publishing")
+    void shouldUseLegacyTransactionalPublisherWhenOutboxDisabled() {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            addInlinedPropertiesToEnvironment(context, "event-flow.enabled=true");
+            addInlinedPropertiesToEnvironment(context, "event-flow.publisher.enabled=true");
+            addInlinedPropertiesToEnvironment(context, "event-flow.publisher.lifecycle.enabled=true");
+            EventFlowProperties properties = new EventFlowProperties();
+            properties.getPublisher().setTransactional(true);
+            properties.getPublisher().setOutboxEnabled(false);
+            properties.getPublisher().getLifecycle().setEnabled(true);
+            properties.getPublisher().getLifecycle().setServiceName("test-service");
+            properties.getPublisher().getLifecycle().getStore().setAutoInitSchema(true);
+
+            EventFlowProperties.ChannelConfig channelConfig = new EventFlowProperties.ChannelConfig();
+            channelConfig.setName("internal");
+            EventFlowProperties.TransportConfig transportConfig = new EventFlowProperties.TransportConfig();
+            transportConfig.setName("local-queue");
+            channelConfig.getTransports().add(transportConfig);
+            properties.getPublisher().getChannels().add(channelConfig);
+
+            context.registerBean(EventFlowProperties.class, () -> properties);
+            context.registerBean(DataSource.class, () -> {
+                JdbcDataSource ds = new JdbcDataSource();
+                ds.setURL("jdbc:h2:mem:pubcfg-legacy-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+                ds.setUser("sa");
+                return ds;
+            });
+            context.registerBean(DefaultLocalQueueProvider.class, () -> new DefaultLocalQueueProvider(1000));
+            context.registerBean("testOutgoingTransportFactory", LocalQueueOutTransportFactory.class,
+                    () -> new LocalQueueOutTransportFactory(context.getBean(DefaultLocalQueueProvider.class)));
+            context.registerBean(SerializerConfiguration.class, () -> new SerializerConfiguration(Map.of(), properties));
+            context.register(ChannelConfiguration.class);
+            context.register(LifecycleConfiguration.class);
+            context.register(PublisherConfiguration.class);
+            context.refresh();
+
+            EventPublisher publisher = context.getBean(EventPublisher.class);
+
+            assertThat(publisher).isInstanceOf(TransactionalEventPublisher.class);
+            assertThat(publisher).isNotInstanceOf(OutboxTransactionalEventPublisher.class);
         }
     }
 

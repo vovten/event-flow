@@ -52,6 +52,19 @@ class EventLifecyclePublisherTest {
         eventId = event.eventId();
     }
 
+    private void waitForStatus(UUID id, EventStatus expected) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 2_000;
+        while (System.currentTimeMillis() < deadline) {
+            EventStatus actual = eventStore.findById(id).map(StoredEvent::status).orElse(null);
+            if (expected == actual) {
+                return;
+            }
+            Thread.sleep(20);
+        }
+        EventStatus actual = eventStore.findById(id).map(StoredEvent::status).orElse(null);
+        assertThat(actual).as("event %s status", id).isEqualTo(expected);
+    }
+
     // -------------------------------------------------------
     // MANAGED — full lifecycle
     // -------------------------------------------------------
@@ -73,6 +86,42 @@ class EventLifecyclePublisherTest {
             StoredEvent stored = eventStore.findById(eventId).orElseThrow();
             assertThat(stored.status()).isEqualTo(EventStatus.PUBLISHED);
             assertThat(stored.eventType()).contains("TestEvent");
+        }
+
+        @Test
+        @DisplayName("persistPhase should persist NEW and not dispatch")
+        void persistPhaseShouldPersistWithoutDispatch() {
+            AtomicReference<Event> dispatched = new AtomicReference<>();
+            EventPublisher origin = e -> {
+                dispatched.set(e);
+                return CompletableFuture.completedFuture(SendResults.of(List.of(SendResult.success("dest"))));
+            };
+            EventLifecyclePublisher publisher = new EventLifecyclePublisher(origin, eventStore, "test-service");
+
+            EventLifecyclePublisher.PersistDecision decision = publisher.persistPhase(event);
+
+            assertThat(decision.kind()).isEqualTo(EventLifecyclePublisher.DispatchKind.MANAGED);
+            assertThat(dispatched.get()).isNull();
+            StoredEvent stored = eventStore.findById(eventId).orElseThrow();
+            assertThat(stored.status()).isEqualTo(EventStatus.NEW);
+        }
+
+        @Test
+        @DisplayName("dispatchPhase should dispatch after persistPhase without re-saving NEW row")
+        void dispatchPhaseShouldDispatchManagedDecision() throws Exception {
+            AtomicReference<Event> dispatched = new AtomicReference<>();
+            EventPublisher origin = e -> {
+                dispatched.set(e);
+                return CompletableFuture.completedFuture(SendResults.of(List.of(SendResult.success("dest"))));
+            };
+            EventLifecyclePublisher publisher = new EventLifecyclePublisher(origin, eventStore, "test-service");
+
+            EventLifecyclePublisher.PersistDecision decision = publisher.persistPhase(event);
+            SendResults results = publisher.dispatchPhase(decision).join();
+
+            assertThat(dispatched.get()).isNotNull();
+            assertThat(results.isAllSuccess()).isTrue();
+            waitForStatus(eventId, EventStatus.PUBLISHED);
         }
 
         @Test
