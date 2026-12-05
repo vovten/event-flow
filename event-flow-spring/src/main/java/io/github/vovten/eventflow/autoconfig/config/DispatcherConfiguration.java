@@ -6,6 +6,7 @@ import io.github.vovten.eventflow.dispatcher.DispatcherOverloadPolicy;
 import io.github.vovten.eventflow.dispatcher.EventDispatcher;
 import io.github.vovten.eventflow.dispatcher.EventDispatcherBuilder;
 import io.github.vovten.eventflow.lifecycle.EventLifecycleDispatcher;
+import io.github.vovten.eventflow.lifecycle.LifecycleResolver;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.registry.EventHandlerRegistry;
 import io.github.vovten.eventflow.retry.local.RetryDelayScheduler;
@@ -62,6 +63,8 @@ public class DispatcherConfiguration {
      * @param inTransports            list of dispatcher transports
      * @param ackPublisher            optional publisher for lifecycle ack events
      * @param retryDelayScheduler     non-blocking scheduler for local retry delays
+     * @param lifecycleResolver       optional lifecycle resolver (auto-injected); the standard
+     *                                resolver is used when absent
      * @return event dispatcher instance
      */
     @Bean(destroyMethod = "stop")
@@ -72,7 +75,8 @@ public class DispatcherConfiguration {
                                            @Qualifier("eventHandlerRegistry") EventHandlerRegistry eventHandlerRegistry,
                                            @Qualifier("dispatcherTransports") List<InTransport> inTransports,
                                            @Autowired(required = false) EventPublisher ackPublisher,
-                                           @Autowired(required = false) RetryDelayScheduler retryDelayScheduler) {
+                                           @Autowired(required = false) RetryDelayScheduler retryDelayScheduler,
+                                           @Autowired(required = false) LifecycleResolver lifecycleResolver) {
         RetryDelayScheduler delayScheduler = retryDelayScheduler != null
                 ? retryDelayScheduler
                 : RetryDelayScheduler.defaultScheduler();
@@ -109,8 +113,12 @@ public class DispatcherConfiguration {
 
         // Wrap with lifecycle tracking if enabled and ack publisher is available
         if (ackPublisher != null && properties.getDispatcher().getLifecycle().isEnabled()) {
-            dispatcher = new EventLifecycleDispatcher(dispatcher, ackPublisher);
-            log.info("Wrapped EventDispatcher with EventLifecycleDispatcher (ack publisher available)");
+            LifecycleResolver resolver = lifecycleResolver != null
+                    ? lifecycleResolver
+                    : LifecycleResolver.standard();
+            dispatcher = new EventLifecycleDispatcher(dispatcher, ackPublisher, resolver);
+            log.info("Wrapped EventDispatcher with EventLifecycleDispatcher (ack publisher available, resolver={})",
+                    resolver.getClass().getSimpleName());
         } else if (properties.getDispatcher().getLifecycle().isEnabled()) {
             log.warn("Lifecycle tracking enabled but no EventPublisher available for ack events");
         }

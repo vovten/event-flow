@@ -7,6 +7,7 @@ import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.publisher.SpringEventPublisherBuilder;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisherOptions;
+import io.github.vovten.eventflow.lifecycle.LifecycleResolver;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import org.apache.commons.lang3.StringUtils;
@@ -54,6 +55,8 @@ public class PublisherConfiguration {
      * @param eventChannels list of event channels to configure
      * @param eventStore    optional event store for persistent publishing (auto-injected)
      * @param lifecycleRepository optional transactional lifecycle repository (auto-injected)
+     * @param lifecycleResolver   optional lifecycle resolver (auto-injected); the standard
+     *                            resolver is used when absent
      * @return configured event publisher
      * @throws IllegalStateException if lifecycle is enabled but service-name is not configured
      */
@@ -62,7 +65,8 @@ public class PublisherConfiguration {
     @ConditionalOnProperty(prefix = "event-flow.publisher", name = "enabled", havingValue = "true")
     public EventPublisher eventPublisher(List<EventChannel> eventChannels,
                                          @Autowired(required = false) EventStore eventStore,
-                                         @Autowired(required = false) LifecycleRepository lifecycleRepository) {
+                                         @Autowired(required = false) LifecycleRepository lifecycleRepository,
+                                         @Autowired(required = false) LifecycleResolver lifecycleResolver) {
         if (eventChannels.isEmpty()) {
             log.warn("""
 
@@ -86,6 +90,12 @@ public class PublisherConfiguration {
 
         // Use Spring-aware builder
         SpringEventPublisherBuilder builder = SpringEventPublisherBuilder.create(eventChannels);
+
+        // Apply a custom lifecycle resolver when the application declares one
+        if (lifecycleResolver != null) {
+            builder.lifecycleResolver(lifecycleResolver);
+            log.debug("Using custom lifecycle resolver: {}", lifecycleResolver.getClass().getName());
+        }
 
         // Apply retry if enabled
         var retry = publisherConfig.getRetry();

@@ -154,6 +154,22 @@ public final class EventLifecyclePublisher implements EventPublisher {
     }
 
     /**
+     * Creates a new EventLifecyclePublisher with a custom lifecycle resolver
+     * and an explicit insert strategy.
+     *
+     * @param origin            the underlying publisher to delegate to
+     * @param eventStore        the event store for persistence
+     * @param service           the service name for ack filtering, or null/empty to disable
+     * @param lifecycleResolver the lifecycle resolver strategy (must not be null)
+     * @param insertStrategy    strategy used for the fresh-insert path
+     * @since 2.0.0
+     */
+    public EventLifecyclePublisher(EventPublisher origin, EventStore eventStore, String service,
+                                    LifecycleResolver lifecycleResolver, InsertStrategy insertStrategy) {
+        this(origin, eventStore, service, lifecycleResolver, null, null, insertStrategy);
+    }
+
+    /**
      * Creates a retry-aware publisher with the standard lifecycle resolver.
      *
      * @param origin              the underlying publisher to delegate to

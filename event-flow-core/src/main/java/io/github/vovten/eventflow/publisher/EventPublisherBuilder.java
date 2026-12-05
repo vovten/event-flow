@@ -3,6 +3,7 @@ package io.github.vovten.eventflow.publisher;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisherOptions;
+import io.github.vovten.eventflow.lifecycle.LifecycleResolver;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import org.slf4j.Logger;
@@ -71,6 +72,7 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
     private final List<DecoratorFunction> decorators = new ArrayList<>();
     private EventLifecyclePublisher lifecyclePublisher;
     private EventLifecyclePublisher.InsertStrategy insertStrategy = EventLifecyclePublisher.InsertStrategy.AUTO;
+    private LifecycleResolver lifecycleResolver = LifecycleResolver.standard();
 
     protected EventPublisherBuilder() {
     }
@@ -250,6 +252,29 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
     }
 
     /**
+     * Sets the lifecycle resolver used by lifecycle-aware publishing.
+     * <p>
+     * Defaults to {@link LifecycleResolver#standard()}. Override to change how
+     * an event's {@link io.github.vovten.eventflow.lifecycle.EventLifecycle} is
+     * resolved — for example, to make {@code MANAGED} the default instead of
+     * {@code PERSISTED}. Has no effect when lifecycle-aware publishing is not
+     * configured.
+     * <p>
+     * The same resolver should also be supplied to the dispatcher
+     * ({@code EventLifecycleDispatcher}) so that acknowledgment generation agrees
+     * with the persistence decision.
+     *
+     * @param lifecycleResolver lifecycle resolver (must not be null)
+     * @return this builder
+     * @since 2.0.0
+     */
+    @SuppressWarnings("unchecked")
+    public T lifecycleResolver(LifecycleResolver lifecycleResolver) {
+        this.lifecycleResolver = Objects.requireNonNull(lifecycleResolver, "lifecycleResolver must not be null");
+        return (T) this;
+    }
+
+    /**
      * Add a custom decorator to the publisher chain.
      * Decorators are applied in the order they are added.
      *
@@ -305,11 +330,14 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
             EventLifecyclePublisher lifecycle;
             if (persistentRepository != null && persistentOptions != null) {
                 lifecycle = new EventLifecyclePublisher(publisher, persistentStore,
-                        persistentService, persistentRepository, persistentOptions, insertStrategy);
-                log.debug("Applied retry-aware EventLifecyclePublisher decorator (insertStrategy={})", insertStrategy);
+                        persistentService, lifecycleResolver, persistentRepository, persistentOptions, insertStrategy);
+                log.debug("Applied retry-aware EventLifecyclePublisher decorator (insertStrategy={}, resolver={})",
+                        insertStrategy, lifecycleResolver.getClass().getSimpleName());
             } else {
-                lifecycle = new EventLifecyclePublisher(publisher, persistentStore, persistentService, insertStrategy);
-                log.debug("Applied EventLifecyclePublisher decorator (insertStrategy={})", insertStrategy);
+                lifecycle = new EventLifecyclePublisher(publisher, persistentStore, persistentService,
+                        lifecycleResolver, insertStrategy);
+                log.debug("Applied EventLifecyclePublisher decorator (insertStrategy={}, resolver={})",
+                        insertStrategy, lifecycleResolver.getClass().getSimpleName());
             }
             this.lifecyclePublisher = lifecycle;
             publisher = lifecycle;
