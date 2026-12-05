@@ -198,33 +198,77 @@ public final class EventLifecyclePublisher implements EventPublisher {
     @Override
     public CompletableFuture<SendResults> publish(Event event) {
         Objects.requireNonNull(event, "event must not be null");
+        PersistDecision decision = persistPhase(event);
+        return dispatchPhase(decision);
+    }
+
+    /**
+     * Phase A: resolves lifecycle policy and persists durable intent when needed.
+     * <p>
+     * This phase is safe to call in the caller thread. In Spring transactional
+     * outbox mode it runs inside the business transaction so the event row is
+     * committed or rolled back atomically with business data.
+     * <p>
+     * This method performs no transport dispatch.
+     *
+     * @param event event to publish
+     * @return decision describing what dispatch phase should do
+     */
+    public PersistDecision persistPhase(Event event) {
+        Objects.requireNonNull(event, "event must not be null");
 
         if (shouldSkipPersistence(event)) {
-            return origin.publish(event);
+            return new PersistDecision(event, DispatchKind.PLAIN);
         }
+
         Event enriched = enrichWithService(ensureEnvelope(event));
         UUID eventId = resolveEventId(enriched);
         EventLifecycle lifecycle = lifecycleResolver.resolve(event);
-        int attempt = RetryMetadata.attempt(enriched);
-        boolean schedulerInitiated = RetryMetadata.hasContext(enriched);
 
         if (lifecycle == EventLifecycle.PERSISTED) {
-            // Persist with UNDEFINED status, no further tracking
             persistNewOnly(eventId, enriched);
-            return origin.publish(enriched)
-                    .whenCompleteAsync((result, error) ->
-                            runStoreUpdate(eventId, () -> completePersistedRetry(eventId)), STORE_UPDATER);
+            return new PersistDecision(enriched, DispatchKind.PERSISTED);
         }
-        // MANAGED — persist with NEW status, full lifecycle tracking
+
         if (!persistOrReset(eventId, enriched)) {
             log.debug("Skipping publish: event {} is not eligible for retry", eventId);
-            return CompletableFuture.completedFuture(SendResults.empty());
+            return new PersistDecision(enriched, DispatchKind.NO_DISPATCH);
         }
-        return origin.publish(enriched)
-                .whenCompleteAsync((result, error) ->
-                                runStoreUpdate(eventId, () ->
-                                        updatePublishResult(eventId, attempt, schedulerInitiated, result, error)),
-                        STORE_UPDATER);
+        return new PersistDecision(enriched, DispatchKind.MANAGED);
+    }
+
+    /**
+     * Phase B: dispatches an event according to a previous {@link #persistPhase(Event)} decision.
+     * <p>
+     * This phase performs no store operations before dispatch. Post-dispatch status updates
+     * are applied asynchronously on the store updater executor.
+     *
+     * @param decision persistence-phase decision
+     * @return delivery result future; lifecycle status updates may complete asynchronously
+     */
+    public CompletableFuture<SendResults> dispatchPhase(PersistDecision decision) {
+        Objects.requireNonNull(decision, "decision must not be null");
+        Event event = decision.dispatchEvent();
+        return switch (decision.kind()) {
+            case NO_DISPATCH -> CompletableFuture.completedFuture(SendResults.empty());
+            case PLAIN -> origin.publish(event);
+            case PERSISTED -> {
+                UUID eventId = resolveEventId(event);
+                yield origin.publish(event)
+                        .whenCompleteAsync((result, error) ->
+                                runStoreUpdate(eventId, () -> completePersistedRetry(eventId)), STORE_UPDATER);
+            }
+            case MANAGED -> {
+                UUID eventId = resolveEventId(event);
+                int attempt = RetryMetadata.attempt(event);
+                boolean schedulerInitiated = RetryMetadata.hasContext(event);
+                yield origin.publish(event)
+                        .whenCompleteAsync((result, error) ->
+                                        runStoreUpdate(eventId, () ->
+                                                updatePublishResult(eventId, attempt, schedulerInitiated, result, error)),
+                                STORE_UPDATER);
+            }
+        };
     }
 
     /**
@@ -470,4 +514,32 @@ public final class EventLifecyclePublisher implements EventPublisher {
         }
         return event.getClass().getSimpleName();
     }
+
+    /**
+     * Outcome of the persistence phase.
+     */
+    public enum DispatchKind {
+        /** Managed event is not eligible for retry/reset; dispatch must be skipped. */
+        NO_DISPATCH,
+        /** Lifecycle ack or NONE event: dispatch original event as-is, no persistence/hook. */
+        PLAIN,
+        /** PERSISTED event: dispatch enriched event and complete persisted retry state. */
+        PERSISTED,
+        /** MANAGED event: dispatch enriched event and apply publish-result status update. */
+        MANAGED
+    }
+
+    /**
+     * Result of {@link #persistPhase(Event)}.
+     *
+     * @param dispatchEvent event to pass to dispatch phase
+     * @param kind          dispatch strategy
+     */
+    public record PersistDecision(Event dispatchEvent, DispatchKind kind) {
+        public PersistDecision {
+            Objects.requireNonNull(dispatchEvent, "dispatchEvent must not be null");
+            Objects.requireNonNull(kind, "kind must not be null");
+        }
+    }
+
 }

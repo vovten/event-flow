@@ -34,6 +34,9 @@ import org.springframework.context.annotation.Import;
  * <ul>
  *   <li>Set {@code event-flow.enabled=true} to enable all auto-configuration (disabled by default)</li>
  *   <li>Set {@code event-flow.publisher.enabled=true} to enable publisher (disabled by default)</li>
+ *   <li>When {@code publisher.transactional=true} and lifecycle publishing is enabled, outbox mode is enabled by default
+ *       ({@code event-flow.publisher.outbox-enabled=true}): lifecycle intent is persisted in the business transaction and
+ *       dispatch happens after commit</li>
  *   <li>Set {@code event-flow.dispatcher.enabled=true} to enable dispatcher (disabled by default)</li>
  *   <li>Set {@code event-flow.dispatcher.idempotent.enabled=true} to enable idempotent event processing</li>
  * </ul>

@@ -35,6 +35,11 @@ event-flow:
     # When true, events are published only after the current transaction commits
     transactional: true
 
+    # Outbox mode for transactional + lifecycle-aware publishing.
+    # When true (default): persist lifecycle intent in the business transaction, dispatch after commit.
+    # When false: legacy behavior (transactional deferral wraps the whole publish chain, including persistence).
+    outbox-enabled: true
+
     # Immediate in-memory retry for event publishing.
     #
     # Purpose:
@@ -117,6 +122,9 @@ event-flow:
         # Maximum time to wait for an AcceptedAck (delivery) or a final ack
         # (durable processing). Must exceed the longest local retry campaign.
         ack-timeout: 5m
+        # Age after which a NEW event is considered stuck (dispatch did not complete after commit).
+        # Watchdog recovery uses this timeout; keep conservative to avoid racing normal dispatch.
+        new-event-timeout: 60s
         # Maximum number of retry rows handled per cycle.
         batch-size: 100
         # Name of the durable retry table shared by both retry domains.

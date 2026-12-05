@@ -109,6 +109,8 @@ public final class RetryWatchdog implements AutoCloseable {
         if (options.deliveryEnabled()) {
             scan(EventStatus.PUBLISHED, RetryKind.DELIVERY, RetryReason.ACK_TIMEOUT,
                     now.minus(options.deliveryAckTimeout()), now);
+            scan(EventStatus.NEW, RetryKind.DELIVERY, RetryReason.PUBLISH_TIMEOUT,
+                    now.minus(options.newEventTimeout()), now);
         }
         if (options.processingEnabled()) {
             scan(EventStatus.ACCEPTED, RetryKind.PROCESSING, RetryReason.PROCESSING_TIMEOUT,

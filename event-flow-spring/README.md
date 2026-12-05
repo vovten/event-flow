@@ -88,10 +88,12 @@ See [`event-flow.yml`](src/main/resources/event-flow.yml) for all available opti
 | `event-flow.publisher.enabled` | `false` | Enable/disable publisher |
 | `event-flow.dispatcher.enabled` | `false` | Enable/disable dispatcher |
 | `event-flow.publisher.transactional` | `true` | Defer publishing until after transaction commit |
+| `event-flow.publisher.outbox-enabled` | `true` | For `transactional + lifecycle`: persist lifecycle intent in business TX, dispatch after commit (outbox mode) |
 | `event-flow.publisher.retry.enabled` | `false` | Enable retry on publish failure |
 | `event-flow.publisher.retry.max-attempts` | `3` | Maximum retry attempts |
 | `event-flow.publisher.retry.initial-delay` | `100ms` | Initial delay between retries |
 | `event-flow.publisher.retry.multiplier` | `2.0` | Exponential backoff multiplier |
+| `event-flow.publisher.lifecycle.retry.new-event-timeout` | `60s` | Watchdog timeout for stale `NEW` events (crash window after commit) |
 | `event-flow.dispatcher.thread-pool.core-size` | `4` | Thread pool core size (ignored with virtual threads) |
 | `event-flow.dispatcher.thread-pool.max-size` | `16` | Thread pool max size (ignored with virtual threads) |
 | `event-flow.dispatcher.thread-pool.queue-capacity` | `100` | Event queue capacity (ignored with virtual threads) |
@@ -372,6 +374,11 @@ public void processOrder() {
     eventPublisher.publish(new OrderCreatedEvent(order));  // Published after commit
 }
 ```
+
+**Outbox mode (transactional + lifecycle):** when lifecycle publishing is enabled, the framework persists
+the event row in the same business transaction and defers dispatch to after-commit (no polling on the happy path).
+If the process crashes after commit but before dispatch, watchdog recovery schedules a delivery retry for stale `NEW` rows.
+Set `event-flow.publisher.outbox-enabled=false` to keep legacy transactional wrapping behavior.
 
 ### Retry Support
 

@@ -17,15 +17,12 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Decorator for {@link EventPublisher} that adds transactional event publishing support.
  * <p>
  * When a transaction is active, event publishing is deferred until after the transaction commits.
- * This ensures that events are only published if the transaction succeeds.
+ * This provides <b>after-commit visibility</b> (handlers/consumers do not observe events before commit).
+ * It is <b>not</b> an outbox durability guarantee by itself: when the wrapped chain performs persistence
+ * after commit, a crash between commit and deferred execution can still lose the event.
  * <p>
- * <b>Usage example:</b>
- * <pre>{@code
- * EventPublisher basePublisher = new ChannelEventPublisher(channels);
- * EventPublisher transactionalPublisher = new TransactionalEventPublisher(basePublisher);
- * transactionalPublisher.publish(event)
- *     .thenAccept(results -> log.info("Published to {} destinations", results.size()));
- * }</pre>
+ * For lifecycle-aware publishing with durable intent in the business transaction and after-commit dispatch,
+ * use {@link OutboxTransactionalEventPublisher} (wired automatically by Spring builder/config in outbox mode).
  * <p>
  * <b>How it works:</b>
  * <ol>
@@ -49,7 +46,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * {@code .join()} or {@code .get()} on the returned Future. This will cause a deadlock because:
  * <ul>
  *   <li>The transaction cannot commit until the method completes</li>
- *   <li>The Future cannot complete until after the transaction commits (via afterCommit)</li>
+ *   <li>The future cannot complete until after the transaction commits (via afterCommit)</li>
  * </ul>
  * <p>
  * <b>Incorrect usage (causes deadlock):</b>

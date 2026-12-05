@@ -1,6 +1,7 @@
 package io.github.vovten.eventflow.publisher;
 
 import io.github.vovten.eventflow.channel.EventChannel;
+import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -58,6 +59,7 @@ public final class SpringEventPublisherBuilder extends EventPublisherBuilder<Spr
     private static final Logger log = LoggerFactory.getLogger(SpringEventPublisherBuilder.class);
 
     private boolean transactional = false;
+    private boolean outboxEnabled = true;
     private boolean loggable = false;
     private int logMaxPayloadLength = 500;
     private Set<String> logExcludedEventTypes = Collections.emptySet();
@@ -127,6 +129,19 @@ public final class SpringEventPublisherBuilder extends EventPublisherBuilder<Spr
     }
 
     /**
+     * Enables or disables outbox mode when both transactional and lifecycle-aware publishing are enabled.
+     * <p>
+     * Default is {@code true}.
+     *
+     * @param enabled {@code true} to persist lifecycle intent in the business transaction and dispatch after commit
+     * @return this builder
+     */
+    public SpringEventPublisherBuilder outboxEnabled(boolean enabled) {
+        this.outboxEnabled = enabled;
+        return this;
+    }
+
+    /**
      * Enable logging of published events at INFO level.
      *
      * @param maxPayloadLength maximum length of payload in log output
@@ -179,18 +194,37 @@ public final class SpringEventPublisherBuilder extends EventPublisherBuilder<Spr
     }
 
     @Override
+    protected EventPublisher decorateBeforeLifecycle(EventPublisher publisher) {
+        EventPublisher result = publisher;
+        // For transactional+lifecycle outbox, keep logging on the dispatch chain (after commit)
+        // but do NOT apply TransactionalEventPublisher here (outbox decorator will be outermost).
+        if (loggable && transactional && outboxEnabled && isLifecycleConfigured()) {
+            log.debug("Applying logging decorator before lifecycle for outbox dispatch chain (maxPayloadLength={}, excludedEvents={})",
+                    logMaxPayloadLength, logExcludedEventTypes);
+            result = new LoggingEventPublisher(result, logMaxPayloadLength, logExcludedEventTypes, logLevels);
+        }
+        return result;
+    }
+
+    @Override
     protected EventPublisher decorate(EventPublisher publisher) {
         EventPublisher result = publisher;
 
-        if (loggable) {
+        if (loggable && !(transactional && outboxEnabled && isLifecycleConfigured())) {
             log.debug("Applying logging decorator with maxPayloadLength={}, excludedEvents={}",
                     logMaxPayloadLength, logExcludedEventTypes);
             result = new LoggingEventPublisher(result, logMaxPayloadLength, logExcludedEventTypes, logLevels);
         }
 
         if (transactional) {
-            log.debug("Applying transactional decorator");
-            result = new TransactionalEventPublisher(result);
+            EventLifecyclePublisher lifecyclePublisher = getLifecyclePublisher();
+            if (outboxEnabled && lifecyclePublisher != null) {
+                log.debug("Applying outbox transactional decorator (persist in TX, dispatch after commit)");
+                result = new OutboxTransactionalEventPublisher(result, lifecyclePublisher);
+            } else {
+                log.debug("Applying transactional decorator");
+                result = new TransactionalEventPublisher(result);
+            }
         }
 
         return result;

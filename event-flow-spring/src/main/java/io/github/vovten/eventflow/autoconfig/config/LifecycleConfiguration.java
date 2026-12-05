@@ -310,9 +310,12 @@ public class LifecycleConfiguration {
     public RetryWatchdog retryWatchdog(EventStore eventStore, EventRetryStore retryStore) {
         EventFlowProperties.PublisherRetryConfig retry =
                 properties.getPublisher().getLifecycle().getRetry();
+        Duration newEventTimeout = retry.getNewEventTimeout() != null
+                ? retry.getNewEventTimeout()
+                : retry.getAckTimeout().multipliedBy(2);
         return new RetryWatchdog(eventStore, retryStore,
                 new RetryWatchdogOptions(requireService(), retry.getInterval(),
-                        retry.getAckTimeout(), retry.getAckTimeout(),
+                        retry.getAckTimeout(), retry.getAckTimeout(), newEventTimeout,
                         retry.getBatchSize(), retry.getDelivery().isEnabled(),
                         retry.getProcessing().isEnabled()));
     }

@@ -68,6 +68,7 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
     private EventLifecyclePublisherOptions persistentOptions;
     private final List<EventChannel> channels = new ArrayList<>();
     private final List<DecoratorFunction> decorators = new ArrayList<>();
+    private EventLifecyclePublisher lifecyclePublisher;
 
     protected EventPublisherBuilder() {
     }
@@ -276,16 +277,22 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
                     retryConfig.jitter);
         }
 
+        // Allow subclasses to decorate dispatch chain before lifecycle wrapping.
+        publisher = decorateBeforeLifecycle(publisher);
+
         // Apply lifecycle-aware publisher if configured (wraps retry, so save/status update happens once)
         if (persistentStore != null) {
+            EventLifecyclePublisher lifecycle;
             if (persistentRepository != null && persistentOptions != null) {
-                publisher = new EventLifecyclePublisher(publisher, persistentStore,
+                lifecycle = new EventLifecyclePublisher(publisher, persistentStore,
                         persistentService, persistentRepository, persistentOptions);
                 log.debug("Applied retry-aware EventLifecyclePublisher decorator");
             } else {
-                publisher = new EventLifecyclePublisher(publisher, persistentStore, persistentService);
+                lifecycle = new EventLifecyclePublisher(publisher, persistentStore, persistentService);
                 log.debug("Applied EventLifecyclePublisher decorator");
             }
+            this.lifecyclePublisher = lifecycle;
+            publisher = lifecycle;
         }
 
         // Allow subclasses to add additional decorations (e.g., transactional, logging) — always outermost
@@ -303,6 +310,49 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
      */
     protected EventPublisher decorate(EventPublisher publisher) {
         return publisher;
+    }
+
+    /**
+     * Hook for subclasses to decorate the dispatch chain before lifecycle-aware publishing is applied.
+     * <p>
+     * Used by Spring outbox wiring to keep logging/decorators around dispatch while allowing
+     * lifecycle persistence to happen earlier (in business transaction).
+     *
+     * @param publisher the current publisher in the chain
+     * @return decorated publisher (may be the same instance or a new one)
+     */
+    protected EventPublisher decorateBeforeLifecycle(EventPublisher publisher) {
+        return publisher;
+    }
+
+    /**
+     * Returns lifecycle publisher created by this builder, if lifecycle-aware mode is enabled.
+     * <p>
+     * Intended for framework integrations (e.g. Spring outbox wiring) that need access to
+     * lifecycle phase methods.
+     *
+     * @return lifecycle publisher instance, or {@code null} when lifecycle-aware mode is not configured
+     */
+    protected EventLifecyclePublisher getLifecyclePublisher() {
+        return lifecyclePublisher;
+    }
+
+    /**
+     * Returns true when a lifecycle publisher instance was created by this builder.
+     *
+     * @return {@code true} if lifecycle publisher exists
+     */
+    protected boolean isLifecycleAware() {
+        return lifecyclePublisher != null;
+    }
+
+    /**
+     * Returns true when lifecycle-aware publishing is configured for this builder.
+     *
+     * @return {@code true} when lifecycle store configuration is present
+     */
+    protected boolean isLifecycleConfigured() {
+        return persistentStore != null;
     }
 
     /**

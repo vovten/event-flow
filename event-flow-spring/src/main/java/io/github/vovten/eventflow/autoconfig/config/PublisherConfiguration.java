@@ -96,6 +96,7 @@ public class PublisherConfiguration {
         // Apply transactional if enabled
         if (publisherConfig.isTransactional()) {
             builder.transactional();
+            builder.outboxEnabled(publisherConfig.isOutboxEnabled());
         }
 
         // Apply logging if enabled
@@ -106,9 +107,10 @@ public class PublisherConfiguration {
                     loggingConfig.getLogLevels());
         }
 
-        // Apply lifecycle-aware publishing via the builder so that persistence is wrapped
-        // INSIDE the transactional decorator. This keeps the outbox guarantee: when both are
-        // enabled, the event is persisted and delivered only after the transaction commits.
+        // Apply lifecycle-aware publishing via the builder.
+        // When outbox mode is enabled (transactional + lifecycle), lifecycle intent is persisted
+        // in the business transaction and dispatch is deferred until after commit (no polling on happy path).
+        // When outbox mode is disabled, legacy transactional behavior is used.
         if (eventStore != null && publisherConfig.getLifecycle().isEnabled()) {
             String service = publisherConfig.getLifecycle().getServiceName();
             if (StringUtils.isEmpty(service)) {

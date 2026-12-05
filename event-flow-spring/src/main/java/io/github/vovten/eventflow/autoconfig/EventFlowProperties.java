@@ -185,6 +185,7 @@ public class EventFlowProperties {
     public static class PublisherConfig {
         private boolean enabled = false;
         private boolean transactional = true;
+        private boolean outboxEnabled = true;
         private LoggingConfig logging = new LoggingConfig();
         private RetryConfig retry = new RetryConfig();
         private LifecyclePublisherConfig lifecycle = new LifecyclePublisherConfig();
@@ -204,6 +205,14 @@ public class EventFlowProperties {
 
         public void setTransactional(boolean transactional) {
             this.transactional = transactional;
+        }
+
+        public boolean isOutboxEnabled() {
+            return outboxEnabled;
+        }
+
+        public void setOutboxEnabled(boolean outboxEnabled) {
+            this.outboxEnabled = outboxEnabled;
         }
 
         public LoggingConfig getLogging() {
@@ -1038,6 +1047,12 @@ public class EventFlowProperties {
         private Duration ackTimeout = Duration.ofMinutes(5);
 
         /**
+         * Age after which a NEW event is considered stuck (dispatch did not complete after commit).
+         * Used by watchdog recovery; keep conservative to avoid racing normal after-commit dispatch.
+         */
+        private Duration newEventTimeout = Duration.ofSeconds(60);
+
+        /**
          * Maximum number of retry rows handled per cycle.
          */
         private int batchSize = 100;
@@ -1072,6 +1087,14 @@ public class EventFlowProperties {
 
         public void setAckTimeout(Duration ackTimeout) {
             this.ackTimeout = ackTimeout;
+        }
+
+        public Duration getNewEventTimeout() {
+            return newEventTimeout;
+        }
+
+        public void setNewEventTimeout(Duration newEventTimeout) {
+            this.newEventTimeout = newEventTimeout;
         }
 
         public int getBatchSize() {

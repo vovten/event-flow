@@ -54,7 +54,7 @@ class RetryWatchdogTest {
 
     private RetryWatchdogOptions options(boolean processingEnabled) {
         return new RetryWatchdogOptions(
-                SERVICE, Duration.ofMinutes(1), ACK_TIMEOUT, ACK_TIMEOUT, 100, true, processingEnabled);
+                SERVICE, Duration.ofMinutes(1), ACK_TIMEOUT, ACK_TIMEOUT, Duration.ofSeconds(30), 100, true, processingEnabled);
     }
 
     private UUID storeEvent(EventStatus status, Duration age) {
@@ -108,6 +108,29 @@ class RetryWatchdogTest {
         @DisplayName("should not create a delivery retry for a recent PUBLISHED event")
         void ignoresRecentPublishedEvent() {
             UUID eventId = storeEvent(EventStatus.PUBLISHED, Duration.ofSeconds(5));
+
+            watchdog(true).watchdogCycle();
+
+            assertThat(retryStore.find(eventId, RetryKind.DELIVERY)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("should create a delivery retry for a stale NEW event (dispatch crash window)")
+        void createsDeliveryRetryForStaleNewEvent() {
+            UUID eventId = storeEvent(EventStatus.NEW, Duration.ofMinutes(10));
+
+            watchdog(true).watchdogCycle();
+
+            RetryTask task = retryStore.find(eventId, RetryKind.DELIVERY).orElseThrow();
+            assertThat(task.state()).isEqualTo(RetryState.PENDING);
+            assertThat(task.reason()).isEqualTo(RetryReason.PUBLISH_TIMEOUT);
+            assertThat(task.attempt()).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("should not create a delivery retry for a fresh NEW event")
+        void ignoresFreshNewEvent() {
+            UUID eventId = storeEvent(EventStatus.NEW, Duration.ofSeconds(5));
 
             watchdog(true).watchdogCycle();
 
@@ -191,8 +214,10 @@ class RetryWatchdogTest {
 
             new RetryWatchdog(mockedEventStore, retryStore, options(true)).watchdogCycle();
 
-            verify(mockedEventStore, times(2))
+            verify(mockedEventStore, times(3))
                     .findByStatusesAndService(anyList(), any(), anyInt(), eq(SERVICE));
+            verify(mockedEventStore)
+                    .findByStatusesAndService(eq(List.of(EventStatus.NEW)), any(), anyInt(), eq(SERVICE));
             verify(mockedEventStore, never()).findByStatuses(anyList(), any(), anyInt());
         }
 
@@ -247,7 +272,7 @@ class RetryWatchdogTest {
         @DisplayName("should reject a blank service")
         void rejectsBlankService() {
             assertThatThrownBy(() -> new RetryWatchdogOptions(
-                    "  ", Duration.ofMinutes(1), ACK_TIMEOUT, ACK_TIMEOUT, 100, true, true))
+                    "  ", Duration.ofMinutes(1), ACK_TIMEOUT, ACK_TIMEOUT, Duration.ofSeconds(30), 100, true, true))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessage("service must not be null or blank");
         }
@@ -256,7 +281,7 @@ class RetryWatchdogTest {
         @DisplayName("should reject a non-positive interval")
         void rejectsNonPositiveInterval() {
             assertThatThrownBy(() -> new RetryWatchdogOptions(
-                    SERVICE, Duration.ZERO, ACK_TIMEOUT, ACK_TIMEOUT, 100, true, true))
+                    SERVICE, Duration.ZERO, ACK_TIMEOUT, ACK_TIMEOUT, Duration.ofSeconds(30), 100, true, true))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessage("interval must be positive");
         }
@@ -265,7 +290,7 @@ class RetryWatchdogTest {
         @DisplayName("should reject a non-positive batch size")
         void rejectsNonPositiveBatchSize() {
             assertThatThrownBy(() -> new RetryWatchdogOptions(
-                    SERVICE, Duration.ofMinutes(1), ACK_TIMEOUT, ACK_TIMEOUT, 0, true, true))
+                    SERVICE, Duration.ofMinutes(1), ACK_TIMEOUT, ACK_TIMEOUT, Duration.ofSeconds(30), 0, true, true))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessage("batchSize must be positive");
         }

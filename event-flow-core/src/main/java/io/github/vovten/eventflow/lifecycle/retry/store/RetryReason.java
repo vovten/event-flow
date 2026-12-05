@@ -46,5 +46,10 @@ public enum RetryReason {
     /**
      * The configured retry budget was exhausted.
      */
-    CAP_EXCEEDED
+    CAP_EXCEEDED,
+
+    /**
+     * Event was persisted as NEW but dispatch did not complete in time (crash/restart window).
+     */
+    PUBLISH_TIMEOUT
 }
