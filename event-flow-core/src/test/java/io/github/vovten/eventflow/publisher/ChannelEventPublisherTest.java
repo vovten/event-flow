@@ -40,6 +40,20 @@ class ChannelEventPublisherTest {
     }
 
     @Test
+    @DisplayName("Should reject two channels of the same class")
+    void shouldRejectDuplicateChannelClasses() {
+        EventChannel first = new InternalEventChannel(
+                new LocalQueueOutTransport(new LinkedBlockingDeque<>()));
+        EventChannel second = new InternalEventChannel(
+                new LocalQueueOutTransport(new LinkedBlockingDeque<>()));
+
+        assertThatThrownBy(() -> new ChannelEventPublisher(List.of(first, second)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Duplicate event channel class")
+                .hasMessageContaining(InternalEventChannel.class.getName());
+    }
+
+    @Test
     @DisplayName("Should create publisher with valid channels")
     void shouldCreatePublisherWithValidChannels() {
         BlockingDeque<Event> queue = new LinkedBlockingDeque<>();

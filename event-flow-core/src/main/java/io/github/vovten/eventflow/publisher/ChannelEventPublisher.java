@@ -96,7 +96,8 @@ public class ChannelEventPublisher implements EventPublisher {
      * Create channel-based event publisher.
      *
      * @param channels list of event channels to route events through
-     * @throws IllegalArgumentException if channels list is empty
+     * @throws IllegalArgumentException if channels list is empty or contains two
+     *                                  different channels of the same class
      */
     public ChannelEventPublisher(List<EventChannel> channels) {
         if (channels == null || channels.isEmpty()) {
@@ -104,7 +105,22 @@ public class ChannelEventPublisher implements EventPublisher {
         }
         this.channels = new ConcurrentHashMap<>();
         for (EventChannel channel : channels) {
-            this.channels.put(channel.getClass(), channel);
+            register(channel);
+        }
+    }
+
+    private void register(EventChannel channel) {
+        if (channel == null) {
+            throw new IllegalArgumentException("Channel must not be null");
+        }
+        EventChannel existing = channels.putIfAbsent(channel.getClass(), channel);
+        if (existing != null && existing != channel) {
+            String message = """
+                    Duplicate event channel class '%s': channels '%s' and '%s'.
+                    Events route by channel class, so only one channel per class can be configured.
+                    Use distinct channel types or put multiple transports on a single channel.""";
+            throw new IllegalArgumentException(String.format(message,
+                    channel.getClass().getName(), existing.name(), channel.name()));
         }
     }
 

@@ -1,8 +1,8 @@
 package io.github.vovten.eventflow.dispatcher;
 
 import io.github.vovten.eventflow.retry.FailureKind;
+import io.github.vovten.eventflow.util.ResultAggregate;
 
-import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -34,23 +34,15 @@ import java.util.Optional;
  */
 public final class HandlerResults {
 
-    private final List<HandlerResult> results;
-    private final int totalCount;
-    private final long successCount;
-    private final long failureCount;
-    private final boolean allSuccess;
-    private final boolean allFailure;
-    private final boolean partialSuccess;
+    private static final String EMPTY_SUMMARY = "No handlers found";
+    private static final String ITEM_NOUN = "handlers";
+    private static final String DUPLICATE_REASON = "duplicate event";
+
+    private final ResultAggregate<HandlerResult> aggregate;
     private final String skipReason;
 
     private HandlerResults(List<HandlerResult> results, String skipReason) {
-        this.results = Collections.unmodifiableList(results);
-        this.totalCount = results.size();
-        this.successCount = results.stream().filter(HandlerResult::success).count();
-        this.failureCount = totalCount - successCount;
-        this.allSuccess = successCount == totalCount && totalCount > 0;
-        this.allFailure = failureCount == totalCount && totalCount > 0;
-        this.partialSuccess = !allSuccess && !allFailure && totalCount > 0;
+        this.aggregate = ResultAggregate.of(results, HandlerResult::success, HandlerResult::error);
         this.skipReason = skipReason;
     }
 
@@ -61,7 +53,7 @@ public final class HandlerResults {
      * @return HandlerResults instance
      */
     public static HandlerResults of(List<HandlerResult> results) {
-        return new HandlerResults(results != null ? results : List.of(), null);
+        return new HandlerResults(results, null);
     }
 
     /**
@@ -79,14 +71,14 @@ public final class HandlerResults {
      * @return HandlerResults indicating duplicate event
      */
     public static HandlerResults duplicate() {
-        return new HandlerResults(List.of(), "duplicate event");
+        return new HandlerResults(List.of(), DUPLICATE_REASON);
     }
 
     /**
      * @return true if there are no results (no handlers found or duplicate)
      */
     public boolean isEmpty() {
-        return results.isEmpty();
+        return aggregate.isEmpty();
     }
 
     /**
@@ -100,92 +92,84 @@ public final class HandlerResults {
      * @return true if this is a duplicate event
      */
     public boolean isDuplicate() {
-        return "duplicate event".equals(skipReason);
+        return DUPLICATE_REASON.equals(skipReason);
     }
 
     /**
      * @return true if all handlers succeeded (and at least one result exists)
      */
     public boolean isAllSuccess() {
-        return allSuccess;
+        return aggregate.isAllSuccess();
     }
 
     /**
      * @return true if all handlers failed (and at least one result exists)
      */
     public boolean isAllFailure() {
-        return allFailure;
+        return aggregate.isAllFailure();
     }
 
     /**
      * @return true if some handlers succeeded and some failed
      */
     public boolean isPartialSuccess() {
-        return partialSuccess;
+        return aggregate.isPartialSuccess();
     }
 
     /**
      * @return total number of handler execution attempts
      */
     public int getTotalCount() {
-        return totalCount;
+        return aggregate.getTotalCount();
     }
 
     /**
      * @return number of successful handler executions
      */
     public long getSuccessfulCount() {
-        return successCount;
+        return aggregate.getSuccessfulCount();
     }
 
     /**
      * @return number of failed handler executions
      */
     public long getFailedCount() {
-        return failureCount;
+        return aggregate.getFailedCount();
     }
 
     /**
      * @return list of all successful results
      */
     public List<HandlerResult> getSuccesses() {
-        return results.stream()
-                .filter(HandlerResult::success)
-                .toList();
+        return aggregate.getSuccesses();
     }
 
     /**
      * @return list of all failed results
      */
     public List<HandlerResult> getFailures() {
-        return results.stream()
-                .filter(r -> !r.success())
-                .toList();
+        return aggregate.getFailures();
     }
 
     /**
      * @return first successful result, or empty if none
      */
     public Optional<HandlerResult> getFirstSuccess() {
-        return results.stream()
-                .filter(HandlerResult::success)
-                .findFirst();
+        return aggregate.getFirstSuccess();
     }
 
     /**
      * @return first failure, or empty if none
      */
     public Optional<HandlerResult> getFirstFailure() {
-        return results.stream()
-                .filter(r -> !r.success())
-                .findFirst();
+        return aggregate.getFirstFailure();
     }
 
     /**
      * @return throwable from first failure, if any
      */
     public Optional<Throwable> getFirstError() {
-        return getFirstFailure().flatMap(r -> Optional.ofNullable(r.error()));
+        return aggregate.getFirstError();
     }
 
     /**
@@ -247,23 +231,14 @@ public final class HandlerResults {
      * @return summary string for logging
      */
     public String getSummary() {
-        if (isEmpty()) {
-            return "No handlers found";
-        }
-        if (isAllSuccess()) {
-            return String.format("All %d handlers succeeded", totalCount);
-        }
-        if (isAllFailure()) {
-            return String.format("All %d handlers failed", totalCount);
-        }
-        return String.format("Partial: %d succeeded, %d failed", successCount, failureCount);
+        return aggregate.getSummary(EMPTY_SUMMARY, ITEM_NOUN);
     }
 
     /**
      * @return underlying list of results (for iteration or streaming)
      */
     public List<HandlerResult> asList() {
-        return results;
+        return aggregate.asList();
     }
 
     @Override
