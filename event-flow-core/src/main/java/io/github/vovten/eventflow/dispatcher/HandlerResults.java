@@ -1,7 +1,7 @@
 package io.github.vovten.eventflow.dispatcher;
 
 import io.github.vovten.eventflow.retry.FailureKind;
-import io.github.vovten.eventflow.util.ResultAggregate;
+import io.github.vovten.eventflow.internal.ResultAggregate;
 
 import java.util.List;
 import java.util.Objects;

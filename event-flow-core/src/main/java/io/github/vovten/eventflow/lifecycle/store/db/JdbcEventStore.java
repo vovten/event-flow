@@ -67,7 +67,6 @@ public class JdbcEventStore implements EventStore {
     private final String selectByIdSql;
     private final String updateStatusOnlySql;
     private final String updateStatusWithRetrySql;
-    private final String recordRetryFailureSql;
     private final String markForRetrySql;
     private final String selectManualRetryFlaggedSql;
     private final Map<Set<EventStatus>, String> selectByStatusesCache = new ConcurrentHashMap<>();
@@ -161,7 +160,6 @@ public class JdbcEventStore implements EventStore {
         this.selectByIdSql = sqlDialect.selectByIdStatement().formatted(tableName);
         this.updateStatusOnlySql = sqlDialect.updateStatusOnlyStatement().formatted(tableName);
         this.updateStatusWithRetrySql = sqlDialect.updateStatusWithRetryStatement().formatted(tableName);
-        this.recordRetryFailureSql = sqlDialect.recordRetryFailureStatement().formatted(tableName);
         this.markForRetrySql = sqlDialect.markForRetryStatement().formatted(tableName);
         this.selectManualRetryFlaggedSql = sqlDialect.selectManualRetryFlaggedStatement().formatted(tableName);
         var schemaInitializer = new SchemaInitializer(dataSource, tableName, sqlDialect, uuidType);
@@ -295,20 +293,6 @@ public class JdbcEventStore implements EventStore {
 
     private String selectUpdateSql(EventStatus status) {
         return status == EventStatus.NEW ? updateStatusWithRetrySql : updateStatusOnlySql;
-    }
-
-    @Override
-    public void recordRetryFailure(UUID eventId, String errorDetails) {
-        try (Connection conn = dataSource.getConnection();
-                PreparedStatement ps = conn.prepareStatement(recordRetryFailureSql)) {
-            mapper.setRetryFailureParameters(ps, eventId, errorDetails);
-            int affected = ps.executeUpdate();
-            if (affected == 0) {
-                throw new NoSuchElementException("Event not found: " + eventId);
-            }
-        } catch (SQLException e) {
-            throw new RuntimeException("Failed to record retry failure for event: " + eventId, e);
-        }
     }
 
     @Override
