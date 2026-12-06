@@ -6,6 +6,7 @@ import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisherOptions;
 import io.github.vovten.eventflow.lifecycle.LifecycleResolver;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
+import io.github.vovten.eventflow.util.DbExecutors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -13,6 +14,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.Executor;
 
 /**
  * Fluent builder for creating configured {@link EventPublisher} instances.
@@ -73,6 +75,7 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
     private EventLifecyclePublisher lifecyclePublisher;
     private EventLifecyclePublisher.InsertStrategy insertStrategy = EventLifecyclePublisher.InsertStrategy.AUTO;
     private LifecycleResolver lifecycleResolver = LifecycleResolver.standard();
+    private Executor storeUpdater;
 
     protected EventPublisherBuilder() {
     }
@@ -275,6 +278,26 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
     }
 
     /**
+     * Sets the executor that runs blocking lifecycle-store updates after a
+     * publish completes.
+     * <p>
+     * Transports may complete their publish future on an IO thread (Kafka
+     * producer callback, Netty event loop), so the executor must run store
+     * updates elsewhere. Defaults to the shared bounded executor from
+     * {@link DbExecutors}. Has no effect when lifecycle-aware publishing is not
+     * configured.
+     *
+     * @param storeUpdater executor for blocking lifecycle-store updates (must not be null)
+     * @return this builder
+     * @since 2.0.0
+     */
+    @SuppressWarnings("unchecked")
+    public T storeUpdater(Executor storeUpdater) {
+        this.storeUpdater = Objects.requireNonNull(storeUpdater, "storeUpdater must not be null");
+        return (T) this;
+    }
+
+    /**
      * Add a custom decorator to the publisher chain.
      * Decorators are applied in the order they are added.
      *
@@ -327,15 +350,19 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
 
         // Apply lifecycle-aware publisher if configured (wraps retry, so save/status update happens once)
         if (persistentStore != null) {
+            Executor updater = storeUpdater != null
+                    ? storeUpdater
+                    : DbExecutors.executor("event-flow-store-updater");
             EventLifecyclePublisher lifecycle;
             if (persistentRepository != null && persistentOptions != null) {
                 lifecycle = new EventLifecyclePublisher(publisher, persistentStore,
-                        persistentService, lifecycleResolver, persistentRepository, persistentOptions, insertStrategy);
+                        persistentService, lifecycleResolver, persistentRepository, persistentOptions,
+                        insertStrategy, updater);
                 log.debug("Applied retry-aware EventLifecyclePublisher decorator (insertStrategy={}, resolver={})",
                         insertStrategy, lifecycleResolver.getClass().getSimpleName());
             } else {
                 lifecycle = new EventLifecyclePublisher(publisher, persistentStore, persistentService,
-                        lifecycleResolver, insertStrategy);
+                        lifecycleResolver, null, null, insertStrategy, updater);
                 log.debug("Applied EventLifecyclePublisher decorator (insertStrategy={}, resolver={})",
                         insertStrategy, lifecycleResolver.getClass().getSimpleName());
             }

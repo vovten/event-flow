@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
@@ -88,17 +89,33 @@ public class TransactionalEventPublisher implements EventPublisher {
      * event immediately. A separate thread has no transaction context and
      * therefore uses an independent, auto-committed connection.
      */
-    private static final Executor DEFERRED_EXECUTOR = DbExecutors.executor("event-flow-transactional-publisher");
+    private final Executor deferredExecutor;
 
     private final EventPublisher origin;
 
     /**
-     * Create transactional decorator
+     * Create transactional decorator.
      *
      * @param origin the delegate publisher to wrap
      */
     public TransactionalEventPublisher(EventPublisher origin) {
+        this(origin, DbExecutors.executor("event-flow-transactional-publisher"));
+    }
+
+    /**
+     * Create transactional decorator with a caller-supplied deferred executor.
+     * <p>
+     * The executor runs publication after the transaction commits. Spring
+     * wiring passes the shared publisher database executor so the limit is
+     * configured by {@code event-flow.publisher.db-executor.parallelism}.
+     *
+     * @param origin           the delegate publisher to wrap
+     * @param deferredExecutor executor for after-commit publication (must not be null)
+     * @since 2.0.0
+     */
+    public TransactionalEventPublisher(EventPublisher origin, Executor deferredExecutor) {
         this.origin = origin;
+        this.deferredExecutor = Objects.requireNonNull(deferredExecutor, "deferredExecutor must not be null");
     }
 
     @Override
@@ -201,7 +218,7 @@ public class TransactionalEventPublisher implements EventPublisher {
     private void registerTransactionSynchronization(CompletableFuture<SendResults> resultFuture,
                                                     Runnable publishAction) {
         TransactionSynchronizationManager.registerSynchronization(
-                new DeferredPublicationSynchronization(resultFuture, publishAction));
+                new DeferredPublicationSynchronization(resultFuture, publishAction, deferredExecutor));
     }
 
     /**
@@ -215,16 +232,19 @@ public class TransactionalEventPublisher implements EventPublisher {
 
         private final CompletableFuture<SendResults> resultFuture;
         private final Runnable publishAction;
+        private final Executor deferredExecutor;
 
         private DeferredPublicationSynchronization(CompletableFuture<SendResults> resultFuture,
-                                                   Runnable publishAction) {
+                                                   Runnable publishAction,
+                                                   Executor deferredExecutor) {
             this.resultFuture = resultFuture;
             this.publishAction = publishAction;
+            this.deferredExecutor = deferredExecutor;
         }
 
         @Override
         public void afterCommit() {
-            DEFERRED_EXECUTOR.execute(() -> {
+            deferredExecutor.execute(() -> {
                 try {
                     publishAction.run();
                 } catch (Exception e) {

@@ -6,6 +6,7 @@ import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.publisher.LoggingEventPublisher;
 import io.github.vovten.eventflow.publisher.OutboxTransactionalEventPublisher;
 import io.github.vovten.eventflow.publisher.TransactionalEventPublisher;
+import io.github.vovten.eventflow.util.BlockingTaskExecutor;
 import org.h2.jdbcx.JdbcDataSource;
 import javax.sql.DataSource;
 import java.util.UUID;
@@ -255,6 +256,39 @@ class PublisherConfigurationTest {
 
             assertThat(publisher).isInstanceOf(TransactionalEventPublisher.class);
             assertThat(publisher).isNotInstanceOf(OutboxTransactionalEventPublisher.class);
+        }
+    }
+
+    @Test
+    @DisplayName("Should create the shared DB task executor with configured parallelism")
+    void shouldCreateDbTaskExecutorWithConfiguredParallelism() {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            addInlinedPropertiesToEnvironment(context, "event-flow.enabled=true");
+            addInlinedPropertiesToEnvironment(context, "event-flow.publisher.enabled=true");
+            EventFlowProperties properties = new EventFlowProperties();
+            properties.getPublisher().getDbExecutor().setParallelism(5);
+            properties.getPublisher().setTransactional(false);
+
+            EventFlowProperties.ChannelConfig channelConfig = new EventFlowProperties.ChannelConfig();
+            channelConfig.setName("internal");
+            EventFlowProperties.TransportConfig transportConfig = new EventFlowProperties.TransportConfig();
+            transportConfig.setName("local-queue");
+            channelConfig.getTransports().add(transportConfig);
+            properties.getPublisher().getChannels().add(channelConfig);
+
+            context.registerBean(EventFlowProperties.class, () -> properties);
+            context.registerBean(DefaultLocalQueueProvider.class, () -> new DefaultLocalQueueProvider(1000));
+            context.registerBean("testOutgoingTransportFactory", LocalQueueOutTransportFactory.class,
+                    () -> new LocalQueueOutTransportFactory(context.getBean(DefaultLocalQueueProvider.class)));
+            context.registerBean(SerializerConfiguration.class, () -> new SerializerConfiguration(Map.of(), properties));
+            context.register(ChannelConfiguration.class);
+            context.register(PublisherConfiguration.class);
+            context.refresh();
+
+            BlockingTaskExecutor executor = context.getBean(BlockingTaskExecutor.class);
+
+            assertThat(executor.parallelism()).isEqualTo(5);
+            assertThat(context.getBean(EventPublisher.class)).isNotNull();
         }
     }
 
