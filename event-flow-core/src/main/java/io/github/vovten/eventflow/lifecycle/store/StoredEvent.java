@@ -1,6 +1,5 @@
 package io.github.vovten.eventflow.lifecycle.store;
 
-import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
@@ -46,14 +45,6 @@ public record StoredEvent(
         Instant updatedAt,
         String errorDetails
 ) {
-
-    /**
-     * Caps the exponential shift in {@link #isReadyForRetry(Duration)}. A retry
-     * count of 64 or more would wrap {@code 1L << retryCount} around the long
-     * width and produce a negative or zero backoff, making the event eligible
-     * immediately.
-     */
-    private static final int MAX_BACKOFF_SHIFT = 20;
 
     public StoredEvent {
         Objects.requireNonNull(eventId, "eventId must not be null");
@@ -150,25 +141,6 @@ public record StoredEvent(
                 eventId, eventType, service, payload, channels, processId,
                 status, retryCount, retry, createdAt, updatedAt, errorDetails
         );
-    }
-
-    /**
-     * Checks whether the exponential backoff period has elapsed for this event,
-     * meaning it is ready for another retry attempt.
-     * <p>
-     * The delay grows with each attempt: {@code minAge × 2^retryCount}.
-     * The timer starts from the event's {@link #updatedAt()} timestamp,
-     * which is refreshed after each failed or stuck retry attempt.
-     *
-     * @param minAge base backoff interval (delay = minAge × 2^retryCount)
-     * @return {@code true} if enough time has passed since {@link #updatedAt()}
-     *         to allow the next retry, {@code false} otherwise
-     */
-    public boolean isReadyForRetry(Duration minAge) {
-        int shift = Math.min(Math.max(0, retryCount), MAX_BACKOFF_SHIFT);
-        Duration backoff = minAge.multipliedBy(1L << shift);
-        Instant retryAt = updatedAt.plus(backoff);
-        return !Instant.now().isBefore(retryAt);
     }
 
     @Override

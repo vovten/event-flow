@@ -2,8 +2,10 @@ package io.github.vovten.eventflow.autoconfig.config;
 
 import io.github.vovten.eventflow.autoconfig.EventFlowProperties;
 import io.github.vovten.eventflow.autoconfig.EventFlowProperties.LifecyclePublisherConfig;
+import io.github.vovten.eventflow.lifecycle.ack.AckDbBatchingOptions;
 import io.github.vovten.eventflow.lifecycle.ack.AckHandler;
 import io.github.vovten.eventflow.lifecycle.ack.AckHandlerOptions;
+import io.github.vovten.eventflow.lifecycle.ack.AckWriteBatcher;
 import io.github.vovten.eventflow.lifecycle.retry.DeliveryRetryOptions;
 import io.github.vovten.eventflow.lifecycle.retry.DeliveryRetryScheduler;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
@@ -357,6 +359,44 @@ public class LifecycleConfiguration {
     }
 
     /**
+     * Creates the ack write batcher when ack DB batching is enabled.
+     * <p>
+     * The batcher is only created when the active repository is a
+     * {@link JdbcLifecycleRepository} whose dialect returns reliable batch
+     * update counts. For an in-memory repository or a dialect such as MySQL
+     * with rewritten batches, the method returns {@code null} and
+     * acknowledgments stay synchronous: batching would add queue latency
+     * without reducing the number of database round trips or without a
+     * trustworthy "applied" signal.
+     *
+     * @param repositoryProvider optional transactional lifecycle repository
+     * @return the batcher, or {@code null} when batching is not supported
+     */
+    @Bean(destroyMethod = "close")
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "event-flow.publisher.lifecycle.ack-db-batching",
+            name = "enabled", havingValue = "true")
+    public AckWriteBatcher ackWriteBatcher(
+            ObjectProvider<LifecycleRepository> repositoryProvider) {
+        LifecycleRepository repository = repositoryProvider.getIfAvailable();
+        if (!(repository instanceof JdbcLifecycleRepository jdbcRepository)
+                || !jdbcRepository.supportsBatchUpdateCounts()) {
+            log.warn("ack-db-batching is enabled but the active LifecycleRepository does not "
+                    + "support reliable JDBC batch update counts; acknowledgments stay synchronous");
+            return null;
+        }
+        EventFlowProperties.LifecyclePublisherConfig.AckDbBatchingConfig config =
+                properties.getPublisher().getLifecycle().getAckDbBatching();
+        log.info("Creating AckWriteBatcher: maxBatchSize={}, flushInterval={}, "
+                        + "queueCapacity={}, workers={}",
+                config.getMaxBatchSize(), config.getFlushInterval(),
+                config.getQueueCapacity(), config.getWorkers());
+        return new AckWriteBatcher(repository, new AckDbBatchingOptions(
+                config.getMaxBatchSize(), config.getFlushInterval(),
+                config.getQueueCapacity(), config.getWorkers()));
+    }
+
+    /**
      * Creates the ack handler that updates event lifecycle status upon receiving
      * {@code SuccessAck} / {@code FailureAck} acknowledgments.
      * <p>
@@ -366,6 +406,7 @@ public class LifecycleConfiguration {
      * @param eventStore          the event store to update
      * @param repositoryProvider  optional transactional lifecycle repository
      * @param retryStoreProvider  optional durable retry store
+     * @param batcherProvider     optional ack write batcher
      * @return the ack handler
      * @throws IllegalStateException if service-name is not configured
      */
@@ -373,10 +414,12 @@ public class LifecycleConfiguration {
     @ConditionalOnMissingBean
     public AckHandler ackHandler(EventStore eventStore,
                                  ObjectProvider<LifecycleRepository> repositoryProvider,
-                                 ObjectProvider<EventRetryStore> retryStoreProvider) {
+                                 ObjectProvider<EventRetryStore> retryStoreProvider,
+                                 ObjectProvider<AckWriteBatcher> batcherProvider) {
         String service = requireService();
         LifecycleRepository repository = repositoryProvider.getIfAvailable();
         EventRetryStore retryStore = retryStoreProvider.getIfAvailable();
+        AckWriteBatcher batcher = batcherProvider.getIfAvailable();
         log.info("Creating AckHandler with service: {}", service);
         EventFlowProperties.PublisherRetryConfig retry =
                 properties.getPublisher().getLifecycle().getRetry();
@@ -385,7 +428,7 @@ public class LifecycleConfiguration {
             return new AckHandler(repository, retryStore, service,
                     new AckHandlerOptions(processing.isEnabled(),
                             processing.getDefaultDelay(), processing.getMaxDelay(),
-                            retry.getAckTimeout(), processing.getMaxAttempts()));
+                            retry.getAckTimeout(), processing.getMaxAttempts()), batcher);
         }
         // Durable retries are disabled, but acknowledgments must still follow the
         // "processing disabled" contract: a terminal FailureAck leaves the event
@@ -400,7 +443,7 @@ public class LifecycleConfiguration {
         return new AckHandler(inMemoryRepository, inMemoryRetryStore, service,
                 new AckHandlerOptions(processing.isEnabled(),
                         processing.getDefaultDelay(), processing.getMaxDelay(),
-                        retry.getAckTimeout(), processing.getMaxAttempts()));
+                        retry.getAckTimeout(), processing.getMaxAttempts()), null);
     }
 
     /**

@@ -8,11 +8,14 @@ import io.github.vovten.eventflow.publisher.SpringEventPublisherBuilder;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisherOptions;
 import io.github.vovten.eventflow.lifecycle.LifecycleResolver;
+import io.github.vovten.eventflow.lifecycle.ack.AckWriteBatcher;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
+import io.github.vovten.eventflow.util.BlockingTaskExecutor;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -22,10 +25,8 @@ import org.springframework.context.annotation.Configuration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Function;
 
 import static java.util.stream.Collectors.joining;
-import static java.util.stream.Collectors.toMap;
 
 /**
  * Auto-configuration for event publisher.
@@ -45,8 +46,28 @@ public class PublisherConfiguration {
     public PublisherConfiguration(EventFlowProperties properties,
                                   List<OutTransportFactory> publisherTransportFactories) {
         this.properties = properties;
-        this.publisherTransportFactories = collect(publisherTransportFactories);
+        this.publisherTransportFactories = TransportFactories.collect(publisherTransportFactories);
         log.info("Registered publisher transport factories: {}", this.publisherTransportFactories.keySet());
+    }
+
+    /**
+     * Creates the shared bounded executor for blocking publisher-side database
+     * tasks.
+     * <p>
+     * The executor is used for lifecycle-store updates and for after-commit
+     * transactional/outbox dispatch. Its single concurrency limit is configured
+     * by {@code event-flow.publisher.db-executor.parallelism}. Define a custom
+     * {@code BlockingTaskExecutor} bean to replace it.
+     *
+     * @return shared executor for blocking publisher database tasks
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "event-flow.publisher", name = "enabled", havingValue = "true")
+    public BlockingTaskExecutor dbTaskExecutor() {
+        int parallelism = properties.getPublisher().getDbExecutor().getParallelism();
+        log.info("Configured publisher DB executor parallelism: {}", parallelism);
+        return new BlockingTaskExecutor(parallelism);
     }
 
     /**
@@ -57,6 +78,8 @@ public class PublisherConfiguration {
      * @param lifecycleRepository optional transactional lifecycle repository (auto-injected)
      * @param lifecycleResolver   optional lifecycle resolver (auto-injected); the standard
      *                            resolver is used when absent
+     * @param dbTaskExecutor      shared executor for blocking publisher database tasks
+     * @param ackWriteBatcherProvider optional batcher for ack and publish-result writes
      * @return configured event publisher
      * @throws IllegalStateException if lifecycle is enabled but service-name is not configured
      */
@@ -66,7 +89,9 @@ public class PublisherConfiguration {
     public EventPublisher eventPublisher(List<EventChannel> eventChannels,
                                          @Autowired(required = false) EventStore eventStore,
                                          @Autowired(required = false) LifecycleRepository lifecycleRepository,
-                                         @Autowired(required = false) LifecycleResolver lifecycleResolver) {
+                                         @Autowired(required = false) LifecycleResolver lifecycleResolver,
+                                         BlockingTaskExecutor dbTaskExecutor,
+                                         ObjectProvider<AckWriteBatcher> ackWriteBatcherProvider) {
         if (eventChannels.isEmpty()) {
             log.warn("""
 
@@ -90,6 +115,8 @@ public class PublisherConfiguration {
 
         // Use Spring-aware builder
         SpringEventPublisherBuilder builder = SpringEventPublisherBuilder.create(eventChannels);
+        builder.dbTaskExecutor(dbTaskExecutor);
+        builder.publishResultBatcher(ackWriteBatcherProvider.getIfAvailable());
 
         // Apply a custom lifecycle resolver when the application declares one
         if (lifecycleResolver != null) {
@@ -164,23 +191,4 @@ public class PublisherConfiguration {
         log.info(msg, eventChannels.size(), channelNames);
     }
 
-    /**
-     * Collect unique map of publisher transport factories.
-     *
-     * @param publisherTransportFactories list of factories
-     * @return map of factories by type
-     */
-    private static Map<String, OutTransportFactory> collect(List<OutTransportFactory> publisherTransportFactories) {
-        return publisherTransportFactories.stream()
-                .collect(toMap(
-                        OutTransportFactory::getName,
-                        Function.identity(),
-                        (existing, replacement) -> {
-                            throw new IllegalStateException(
-                                    "Duplicate publisher transport factory for type '" + existing.getName()
-                                            + "': " + existing.getClass().getName()
-                                            + " and " + replacement.getClass().getName());
-                        }
-                ));
-    }
 }

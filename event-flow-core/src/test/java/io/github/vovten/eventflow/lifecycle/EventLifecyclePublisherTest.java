@@ -1,13 +1,18 @@
 package io.github.vovten.eventflow.lifecycle;
 
-import io.github.vovten.eventflow.lifecycle.ack.SuccessAck;
+import io.github.vovten.eventflow.lifecycle.ack.AckWrite;
+import io.github.vovten.eventflow.lifecycle.ack.AckWriteBatcher;
 import io.github.vovten.eventflow.lifecycle.ack.LifecycleAckEvent;
+import io.github.vovten.eventflow.lifecycle.ack.PublishedWrite;
+import io.github.vovten.eventflow.lifecycle.ack.SuccessAck;
+import io.github.vovten.eventflow.retry.RetryKind;
+import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.channel.ExternalEventChannel;
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.publisher.EventPublisher;
@@ -22,8 +27,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -37,7 +44,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
 
 @DisplayName("EventLifecyclePublisher Tests")
 class EventLifecyclePublisherTest {
@@ -87,6 +97,28 @@ class EventLifecyclePublisherTest {
             StoredEvent stored = eventStore.findById(eventId).orElseThrow();
             assertThat(stored.status()).isEqualTo(EventStatus.PUBLISHED);
             assertThat(stored.eventType()).contains("TestEvent");
+        }
+
+        @Test
+        @DisplayName("Should submit a PublishedWrite to the batcher on successful publish")
+        void shouldSubmitPublishedWriteToBatcher() {
+            EventPublisher origin = e -> CompletableFuture.completedFuture(
+                    SendResults.of(List.of(SendResult.success("dest"))));
+            AckWriteBatcher batcher = mock(AckWriteBatcher.class);
+            LifecycleRepository repository = mock(LifecycleRepository.class);
+            EventLifecyclePublisher publisher = new EventLifecyclePublisher(
+                    origin, eventStore, "test-service", LifecycleResolver.standard(),
+                    repository, new EventLifecyclePublisherOptions(true, Duration.ofSeconds(5)),
+                    EventLifecyclePublisher.InsertStrategy.AUTO, Runnable::run, batcher);
+
+            publisher.publish(event).join();
+
+            ArgumentCaptor<AckWrite> captor = ArgumentCaptor.forClass(AckWrite.class);
+            verify(batcher, timeout(2_000)).submit(captor.capture());
+            assertThat(captor.getValue()).isInstanceOfSatisfying(PublishedWrite.class,
+                    write -> assertThat(write.eventId()).isEqualTo(eventId));
+            assertThat(eventStore.findById(eventId).orElseThrow().status())
+                    .isEqualTo(EventStatus.NEW);
         }
 
         @Test
@@ -291,7 +323,7 @@ class EventLifecyclePublisherTest {
         void shouldSkipAckEvents() {
             SuccessAck ack = new SuccessAck(
                     UUID.randomUUID(), eventId, "TestEvent", null,
-                    List.of(), null, Instant.now());
+                    List.of(), null, Instant.now(), RetryKind.PROCESSING, 1);
             AtomicReference<Event> captured = new AtomicReference<>();
             EventPublisher origin = e -> {
                 captured.set(e);
@@ -661,7 +693,7 @@ class EventLifecyclePublisherTest {
     // -------------------------------------------------------
 
     @io.github.vovten.eventflow.event.annotation.Event(lifecycle = EventLifecycle.MANAGED)
-    private static class TestEvent extends AbstractTraceableEvent {
+    private static class TestEvent extends AbstractTestEvent {
         private final String data;
 
         TestEvent(String data) {
@@ -680,7 +712,7 @@ class EventLifecyclePublisherTest {
     }
 
     @io.github.vovten.eventflow.event.annotation.Event(lifecycle = EventLifecycle.PERSISTED)
-    private static class PersistedEvent extends AbstractTraceableEvent {
+    private static class PersistedEvent extends AbstractTestEvent {
         private final String data;
 
         PersistedEvent(String data) {

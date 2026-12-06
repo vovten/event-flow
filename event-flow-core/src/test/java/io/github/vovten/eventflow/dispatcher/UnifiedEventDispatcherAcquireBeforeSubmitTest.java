@@ -1,7 +1,7 @@
 package io.github.vovten.eventflow.dispatcher;
 
 import io.github.vovten.eventflow.EventSubscriber;
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.registry.EventSubscriberRegistry;
 import io.github.vovten.eventflow.retry.local.RetryDelayScheduler;
@@ -426,7 +426,7 @@ class UnifiedEventDispatcherAcquireBeforeSubmitTest {
 
     // ==================== Test fixtures ====================
 
-    static class GateEvent extends AbstractTraceableEvent {
+    static class GateEvent extends AbstractTestEvent {
         GateEvent() {
             super();
         }
@@ -437,7 +437,7 @@ class UnifiedEventDispatcherAcquireBeforeSubmitTest {
         }
     }
 
-    static class InnerEvent extends AbstractTraceableEvent {
+    static class InnerEvent extends AbstractTestEvent {
         InnerEvent() {
             super();
         }
@@ -448,7 +448,7 @@ class UnifiedEventDispatcherAcquireBeforeSubmitTest {
         }
     }
 
-    static class InterruptibleEvent extends AbstractTraceableEvent {
+    static class InterruptibleEvent extends AbstractTestEvent {
         InterruptibleEvent() {
             super();
         }

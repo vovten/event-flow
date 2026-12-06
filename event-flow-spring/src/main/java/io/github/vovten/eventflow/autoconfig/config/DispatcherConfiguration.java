@@ -116,7 +116,7 @@ public class DispatcherConfiguration {
             LifecycleResolver resolver = lifecycleResolver != null
                     ? lifecycleResolver
                     : LifecycleResolver.standard();
-            dispatcher = new EventLifecycleDispatcher(dispatcher, ackPublisher, resolver);
+            dispatcher = EventLifecycleDispatcher.withAckBatching(dispatcher, ackPublisher, resolver);
             log.info("Wrapped EventDispatcher with EventLifecycleDispatcher (ack publisher available, resolver={})",
                     resolver.getClass().getSimpleName());
         } else if (properties.getDispatcher().getLifecycle().isEnabled()) {

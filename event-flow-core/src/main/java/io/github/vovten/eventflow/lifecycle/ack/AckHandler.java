@@ -35,8 +35,8 @@ import static io.github.vovten.eventflow.lifecycle.store.EventStatus.PUBLISHED;
  * current attempt. Acks that prove delivery clear the {@code DELIVERY} row,
  * even when the event status is already terminal.
  * <p>
- * A legacy constructor without a retry store preserves the original
- * status-only behaviour.
+ * A status-only constructor without a retry store preserves the original
+ * behaviour for integrations that do not enable durable retries.
  * <p>
  * This handler filters acks by comparing the {@code originalService} field of
  * the ack event with the configured {@code service} name. If the service names
@@ -81,6 +81,7 @@ public final class AckHandler implements EventSubscriber {
     private final LifecycleRepository lifecycleRepository;
     private final EventRetryStore retryStore;
     private final AckHandlerOptions options;
+    private final AckWriteBatcher batcher;
 
     /**
      * Creates a status-only handler without durable retry routing.
@@ -93,11 +94,12 @@ public final class AckHandler implements EventSubscriber {
         this.lifecycleRepository = null;
         this.retryStore = null;
         this.options = null;
+        this.batcher = null;
         this.serviceName = serviceName;
     }
 
     /**
-     * Creates a retry-aware handler.
+     * Creates a retry-aware handler with synchronous persistence.
      *
      * @param lifecycleRepository transactional lifecycle facade
      * @param retryStore          durable retry store used for stale-ack guards
@@ -108,6 +110,24 @@ public final class AckHandler implements EventSubscriber {
                       EventRetryStore retryStore,
                       String serviceName,
                       AckHandlerOptions options) {
+        this(lifecycleRepository, retryStore, serviceName, options, null);
+    }
+
+    /**
+     * Creates a retry-aware handler with optional batched persistence.
+     *
+     * @param lifecycleRepository transactional lifecycle facade
+     * @param retryStore          durable retry store used for stale-ack guards
+     * @param serviceName         the local service name for ack filtering (must not be blank)
+     * @param options             retry-aware options
+     * @param batcher             batcher for {@code SuccessAck}/{@code AcceptedAck}
+     *                            persistence, or {@code null} to persist synchronously
+     */
+    public AckHandler(LifecycleRepository lifecycleRepository,
+                      EventRetryStore retryStore,
+                      String serviceName,
+                      AckHandlerOptions options,
+                      AckWriteBatcher batcher) {
         this.lifecycleRepository = Objects.requireNonNull(lifecycleRepository,
                 "lifecycleRepository must not be null");
         this.retryStore = Objects.requireNonNull(retryStore, "retryStore must not be null");
@@ -117,17 +137,20 @@ public final class AckHandler implements EventSubscriber {
         }
         this.serviceName = serviceName;
         this.eventStore = null;
+        this.batcher = batcher;
     }
 
     @Override
     public List<Class<?>> events() {
-        return List.of(AcceptedAck.class, NoHandlerAck.class, SuccessAck.class, FailureAck.class);
+        return List.of(AcceptedAck.class, NoHandlerAck.class, SuccessAck.class, FailureAck.class,
+                AckBatchEvent.class);
     }
 
     @Override
     public void onEvent(Event event) {
         try {
             switch (event) {
+                case AckBatchEvent batch -> batch.acks().forEach(this::onEvent);
                 case AcceptedAck acceptedAck -> handle(acceptedAck);
                 case NoHandlerAck noHandlerAck -> handle(noHandlerAck);
                 case SuccessAck successAck -> handle(successAck);
@@ -150,6 +173,13 @@ public final class AckHandler implements EventSubscriber {
             return;
         }
         if (shouldSkipForForeignService(ack.originalService())) {
+            return;
+        }
+        if (batcher != null) {
+            batcher.submit(new AcceptedWrite(ack.originalEventId(), ack.eventType(),
+                    ack.attempt(), serviceName, processingDeadline(ack)));
+            log.debug("Event {} acceptance queued for batched persistence ({})",
+                    ack.originalEventId(), ack.eventType());
             return;
         }
         if (isStale(ack.originalEventId(), RetryKind.DELIVERY, ack.attempt(), ack.eventType())) {
@@ -194,6 +224,13 @@ public final class AckHandler implements EventSubscriber {
             return;
         }
         if (shouldSkipForForeignService(ack.originalService())) {
+            return;
+        }
+        if (batcher != null) {
+            batcher.submit(new HandledWrite(ack.originalEventId(), ack.eventType(),
+                    ack.attempt(), ack.retryKind()));
+            log.debug("Event {} success queued for batched persistence ({}, retryKind={})",
+                    ack.originalEventId(), ack.eventType(), ack.retryKind());
             return;
         }
         if (isStale(ack.originalEventId(), ack.retryKind(), ack.attempt(), ack.eventType())) {

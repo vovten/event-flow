@@ -1,0 +1,173 @@
+package io.github.vovten.eventflow.lifecycle.ack;
+
+import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
+import io.github.vovten.eventflow.lifecycle.retry.repository.memory.InMemoryLifecycleRepository;
+import io.github.vovten.eventflow.lifecycle.retry.store.InMemoryEventRetryStore;
+import io.github.vovten.eventflow.lifecycle.retry.store.RetryReason;
+import io.github.vovten.eventflow.lifecycle.retry.store.RetryTask;
+import io.github.vovten.eventflow.lifecycle.store.EventStatus;
+import io.github.vovten.eventflow.lifecycle.store.InMemoryEventStore;
+import io.github.vovten.eventflow.lifecycle.store.StoredEvent;
+import io.github.vovten.eventflow.retry.RetryKind;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+
+@DisplayName("AckHandler Batching Tests")
+class AckHandlerBatchingTest {
+
+    private static final String SERVICE = "test-service";
+
+    private final InMemoryEventStore eventStore = new InMemoryEventStore();
+    private final InMemoryEventRetryStore retryStore = new InMemoryEventRetryStore();
+
+    @Test
+    @DisplayName("Should persist synchronously when no batcher is configured")
+    void shouldPersistSynchronouslyWithoutBatcher() {
+        UUID eventId = saveEvent();
+        AckHandler handler = new AckHandler(
+                new InMemoryLifecycleRepository(eventStore, retryStore),
+                retryStore, SERVICE, options());
+
+        handler.onEvent(successAck(eventId, SERVICE, 1));
+
+        assertThat(status(eventId)).isEqualTo(EventStatus.HANDLED);
+    }
+
+    @Test
+    @DisplayName("Should submit a HandledWrite to the batcher for a SuccessAck")
+    void shouldSubmitHandledWrite() {
+        LifecycleRepository repository = mock(LifecycleRepository.class);
+        try (AckWriteBatcher batcher = batcher(repository)) {
+            AckHandler handler = new AckHandler(repository, retryStore, SERVICE, options(), batcher);
+            UUID eventId = saveEvent();
+
+            handler.onEvent(successAck(eventId, SERVICE, 1));
+
+            await().atMost(2, TimeUnit.SECONDS)
+                    .untilAsserted(() -> verify(repository).applyAckBatch(anyList()));
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<List<AckWrite>> captor = ArgumentCaptor.forClass(List.class);
+            verify(repository).applyAckBatch(captor.capture());
+            assertThat(captor.getValue()).hasSize(1)
+                    .first()
+                    .isInstanceOfSatisfying(HandledWrite.class,
+                            write -> assertThat(write.eventId()).isEqualTo(eventId));
+        }
+    }
+
+    @Test
+    @DisplayName("Should submit an AcceptedWrite to the batcher for an AcceptedAck")
+    void shouldSubmitAcceptedWrite() {
+        LifecycleRepository repository = mock(LifecycleRepository.class);
+        try (AckWriteBatcher batcher = batcher(repository)) {
+            AckHandler handler = new AckHandler(repository, retryStore, SERVICE, options(), batcher);
+            UUID eventId = saveEvent();
+
+            handler.onEvent(acceptedAck(eventId, SERVICE));
+
+            await().atMost(2, TimeUnit.SECONDS)
+                    .untilAsserted(() -> verify(repository).applyAckBatch(anyList()));
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<List<AckWrite>> captor = ArgumentCaptor.forClass(List.class);
+            verify(repository).applyAckBatch(captor.capture());
+            assertThat(captor.getValue()).hasSize(1)
+                    .first()
+                    .isInstanceOfSatisfying(AcceptedWrite.class,
+                            write -> assertThat(write.eventId()).isEqualTo(eventId));
+        }
+    }
+
+    @Test
+    @DisplayName("Should not submit an ack for a foreign service")
+    void shouldSkipForeignServiceAck() {
+        LifecycleRepository repository = mock(LifecycleRepository.class);
+        try (AckWriteBatcher batcher = batcher(repository)) {
+            AckHandler handler = new AckHandler(repository, retryStore, SERVICE, options(), batcher);
+            UUID eventId = saveEvent();
+
+            handler.onEvent(successAck(eventId, "another-service", 1));
+
+            verify(repository, never()).applyAckBatch(anyList());
+            verify(repository, never()).tryOnHandled(any(), anyInt());
+        }
+    }
+
+    @Test
+    @DisplayName("Should skip a stale ack on the synchronous path")
+    void shouldSkipStaleAckWithoutBatcher() {
+        LifecycleRepository repository = mock(LifecycleRepository.class);
+        AckHandler handler = new AckHandler(repository, retryStore, SERVICE, options());
+        UUID eventId = saveEvent();
+        retryStore.schedule(RetryTask.pending(eventId, SERVICE, RetryKind.PROCESSING, 5,
+                RetryReason.HANDLER_FAILED, Instant.now().plusSeconds(60), null));
+
+        handler.onEvent(successAck(eventId, SERVICE, 1));
+
+        verify(repository, never()).applyAckBatch(anyList());
+        verify(repository, never()).tryOnHandled(any(), anyInt());
+    }
+
+    @Test
+    @DisplayName("Should delegate stale filtering to the batcher")
+    void shouldDelegateStaleFilteringToBatcher() {
+        LifecycleRepository repository = mock(LifecycleRepository.class);
+        try (AckWriteBatcher batcher = batcher(repository)) {
+            AckHandler handler = new AckHandler(repository, retryStore, SERVICE, options(), batcher);
+            UUID eventId = saveEvent();
+            retryStore.schedule(RetryTask.pending(eventId, SERVICE, RetryKind.PROCESSING, 5,
+                    RetryReason.HANDLER_FAILED, Instant.now().plusSeconds(60), null));
+
+            handler.onEvent(successAck(eventId, SERVICE, 1));
+
+            await().atMost(2, TimeUnit.SECONDS)
+                    .untilAsserted(() -> verify(repository).applyAckBatch(anyList()));
+        }
+    }
+
+    private AckWriteBatcher batcher(LifecycleRepository repository) {
+        return new AckWriteBatcher(repository,
+                new AckDbBatchingOptions(100, Duration.ofMillis(10), 100, 1));
+    }
+
+    private UUID saveEvent() {
+        UUID eventId = UUID.randomUUID();
+        eventStore.save(StoredEvent.newEvent(
+                eventId, "test.TestEvent", SERVICE, "{}", null, EventStatus.PUBLISHED));
+        return eventId;
+    }
+
+    private EventStatus status(UUID eventId) {
+        return eventStore.findById(eventId).orElseThrow().status();
+    }
+
+    private static AckHandlerOptions options() {
+        return new AckHandlerOptions(true, Duration.ofSeconds(30), Duration.ofMinutes(10),
+                Duration.ofMinutes(5), 3);
+    }
+
+    private static SuccessAck successAck(UUID eventId, String service, int attempt) {
+        return new SuccessAck(UUID.randomUUID(), eventId, "test.TestEvent", service,
+                List.of(), null, Instant.now(), RetryKind.PROCESSING, attempt);
+    }
+
+    private static AcceptedAck acceptedAck(UUID eventId, String service) {
+        return new AcceptedAck(UUID.randomUUID(), eventId, "test.TestEvent", service,
+                1, 0L, List.of(), Instant.now());
+    }
+}

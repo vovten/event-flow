@@ -40,6 +40,17 @@ event-flow:
     # When false: legacy behavior (transactional deferral wraps the whole publish chain, including persistence).
     outbox-enabled: true
 
+    # Shared bounded executor for blocking publisher-side database work:
+    # lifecycle-store updates and after-commit transactional/outbox dispatch.
+    #
+    # Keep parallelism close to the JDBC pool size (maximumPoolSize). A much
+    # larger value only queues virtual threads on the pool; a much smaller value
+    # leaves connections idle. For multi-instance deployments, respect the
+    # database's total connection limit. Read once at startup (no hot reload).
+    db-executor:
+      # Maximum number of concurrent blocking database tasks
+      parallelism: 32
+
     # Immediate in-memory retry for event publishing.
     #
     # Purpose:
@@ -188,6 +199,23 @@ event-flow:
         batch-size: 1000
         # Pause between consecutive delete batches to spread database load
         pause-between-batches: 100ms
+
+      # Batched persistence of lifecycle database writes: acknowledgment transitions
+      # (SuccessAck/AcceptedAck) and the post-publish UPDATE PUBLISHED.
+      # Coalesces lifecycle writes into one transaction and one JDBC batch.
+      # Only created when the active repository is JDBC and the dialect returns
+      # reliable batch update counts (PostgreSQL/H2/SQL Server; MySQL stays per-item).
+      ack-db-batching:
+        # Enable batched lifecycle-write persistence.
+        enabled: false
+        # Maximum number of lifecycle writes per JDBC batch.
+        max-batch-size: 100
+        # Maximum delay before a partially filled batch is flushed.
+        flush-interval: 10ms
+        # Per-worker queue capacity used for backpressure.
+        queue-capacity: 10000
+        # Number of sharded workers; writes for one event id stay on one worker.
+        workers: 1
 
     # Event channels configuration
     # Each channel defines a logical route with a list of transports

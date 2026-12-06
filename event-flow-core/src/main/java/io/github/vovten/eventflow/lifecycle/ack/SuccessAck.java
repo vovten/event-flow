@@ -54,31 +54,6 @@ public record SuccessAck(
         }
     }
 
-    /**
-     * Legacy constructor retained for backward compatibility.
-     * <p>
-     * Defaults: {@code retryKind = PROCESSING}, {@code attempt = 1}.
-     *
-     * @param eventId         unique identifier of this ack event
-     * @param originalEventId the ID of the original event that was handled
-     * @param eventType       the type name of the original event
-     * @param originalService the name of the service that published the original event
-     * @param sourceChannels  the channels the original event was published to
-     * @param processId       the process/correlation ID from the original event
-     * @param occurredAt      when this ack was created
-     */
-    public SuccessAck(UUID eventId,
-                      UUID originalEventId,
-                      String eventType,
-                      String originalService,
-                      List<Class<? extends EventChannel>> sourceChannels,
-                      UUID processId,
-                      Instant occurredAt) {
-        this(eventId, originalEventId, eventType, originalService,
-                sourceChannels, processId, occurredAt,
-                RetryKind.PROCESSING, 1);
-    }
-
     @Override
     public Class<?> type() {
         return SuccessAck.class;

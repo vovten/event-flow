@@ -1,10 +1,6 @@
 package io.github.vovten.eventflow.lifecycle;
 
-import io.github.vovten.eventflow.lifecycle.ack.AcceptedAck;
-import io.github.vovten.eventflow.lifecycle.ack.FailureAck;
-import io.github.vovten.eventflow.lifecycle.ack.LifecycleAckEvent;
-import io.github.vovten.eventflow.lifecycle.ack.NoHandlerAck;
-import io.github.vovten.eventflow.lifecycle.ack.SuccessAck;
+import io.github.vovten.eventflow.lifecycle.ack.*;
 import io.github.vovten.eventflow.dispatcher.EventDispatcher;
 import io.github.vovten.eventflow.dispatcher.HandlerResults;
 import io.github.vovten.eventflow.event.Envelope;
@@ -64,6 +60,7 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
     private final EventDispatcher origin;
     private final EventPublisher ackPublisher;
     private final LifecycleResolver lifecycleResolver;
+    private final AckBatchingEventPublisher ackBatcher;
 
     /**
      * Creates a new EventLifecycleDispatcher with the standard lifecycle resolver.
@@ -84,9 +81,37 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
      */
     public EventLifecycleDispatcher(EventDispatcher origin, EventPublisher ackPublisher,
                                      LifecycleResolver lifecycleResolver) {
+        this(origin, ackPublisher, lifecycleResolver, null);
+    }
+
+    private EventLifecycleDispatcher(EventDispatcher origin, EventPublisher ackPublisher,
+                                     LifecycleResolver lifecycleResolver,
+                                     AckBatchingEventPublisher ackBatcher) {
         this.origin = Objects.requireNonNull(origin, "origin must not be null");
         this.ackPublisher = Objects.requireNonNull(ackPublisher, "ackPublisher must not be null");
         this.lifecycleResolver = Objects.requireNonNull(lifecycleResolver, "lifecycleResolver must not be null");
+        this.ackBatcher = ackBatcher;
+    }
+
+    /**
+     * Creates a dispatcher that publishes internal acknowledgments in batches.
+     * <p>
+     * Internal acks are grouped into {@link AckBatchEvent}s to keep them from
+     * competing with business events for the local-queue capacity. Acks routed to
+     * external transports are still published individually.
+     *
+     * @param origin            the dispatcher to delegate to
+     * @param ackPublisher      the publisher for sending acknowledgment events
+     * @param lifecycleResolver the lifecycle resolver strategy (must not be null)
+     * @return a batching lifecycle dispatcher
+     * @since 2.0.0
+     */
+    public static EventLifecycleDispatcher withAckBatching(EventDispatcher origin,
+                                                           EventPublisher ackPublisher,
+                                                           LifecycleResolver lifecycleResolver) {
+        AckBatchingEventPublisher batcher = new AckBatchingEventPublisher(
+                Objects.requireNonNull(ackPublisher, "ackPublisher must not be null"));
+        return new EventLifecycleDispatcher(origin, batcher, lifecycleResolver, batcher);
     }
 
     @Override
@@ -458,6 +483,9 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
 
     @Override
     public void stop() {
+        if (ackBatcher != null) {
+            ackBatcher.close();
+        }
         origin.stop();
     }
 

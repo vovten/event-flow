@@ -20,28 +20,19 @@ class HandlerResultsTest {
                         "boom", FailureKind.TRANSIENT_EXHAUSTED, true, 3, "policy", 500L)));
 
         assertThat(results.hasRetryableFailure()).isTrue();
-        assertThat(results.hasOnlyPermanentFailures()).isFalse();
     }
 
     @Test
-    @DisplayName("Should detect only permanent failures")
-    void shouldDetectOnlyPermanentFailures() {
+    @DisplayName("Should classify a permanent failure as non-retryable")
+    void shouldClassifyPermanentFailureAsNonRetryable() {
         HandlerResults results = HandlerResults.of(List.of(
                 HandlerResult.success("ok"),
                 HandlerResult.failure("bad", new RuntimeException("boom"),
                         "boom", FailureKind.PERMANENT, false, 2, null, 0L)));
 
         assertThat(results.hasRetryableFailure()).isFalse();
-        assertThat(results.hasOnlyPermanentFailures()).isTrue();
-    }
-
-    @Test
-    @DisplayName("Should not report only permanent failures without failures")
-    void shouldNotReportOnlyPermanentFailuresWithoutFailures() {
-        HandlerResults results = HandlerResults.of(List.of(HandlerResult.success("ok")));
-
-        assertThat(results.hasOnlyPermanentFailures()).isFalse();
-        assertThat(results.hasRetryableFailure()).isFalse();
+        assertThat(results.getFirstFailure().orElseThrow().failureKind())
+                .isEqualTo(FailureKind.PERMANENT);
     }
 
     @Test

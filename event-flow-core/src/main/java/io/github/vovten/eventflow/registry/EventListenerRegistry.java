@@ -12,6 +12,8 @@ import io.github.vovten.eventflow.retry.policy.RetryPolicyRegistry;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -72,6 +74,12 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * <b>Generic listeners:</b>
  * Methods that accept {@code Event.class} as parameter will receive all events,
  * regardless of their specific type.
+ * <p>
+ * <b>Envelope listeners:</b>
+ * A method that accepts {@code Envelope<OrderShipped>} is registered for
+ * {@code OrderShipped} automatically — the payload type is inferred from the
+ * generic method signature, so {@code @EventListener(OrderShipped.class)} is
+ * not required. An explicit annotation value still takes precedence.
  * <p>
  * <b>Error handling:</b>
  * If a method has an invalid signature, {@link InvalidEventListenerMethodSignatureException}
@@ -258,30 +266,73 @@ public class EventListenerRegistry implements EventHandlerRegistry {
 
     /**
      * Resolve the event type for listener registration.
-     * If method parameter is Envelope and annotation value is not specified,
-     * throws exception requiring explicit domain event type.
+     * <p>
+     * An explicit annotation value always wins. Otherwise a plain event parameter
+     * type is used as-is, and an {@link Envelope} parameter infers the payload
+     * type from its generic signature: {@code Envelope<OrderShipped>} registers
+     * the listener for {@code OrderShipped} without repeating the type in the
+     * annotation.
      *
-     * @param method the annotated method
+     * @param method     the annotated method
      * @param annotation the annotation
      * @return the event type to register
-     * @throws IllegalArgumentException if Envelope is used without annotation value
+     * @throws IllegalArgumentException if an Envelope parameter has no explicit
+     *                                  annotation value and its payload type
+     *                                  cannot be inferred (raw, wildcard or
+     *                                  type-variable Envelope)
      */
     private Class<?> resolveListenerEventType(Method method, EventListener annotation) {
         Class<?> annotationValue = annotation.value();
         Class<?> paramType = method.getParameterTypes()[0];
+        boolean explicitType = annotationValue != null && !annotationValue.equals(Event.class);
+
         if (Envelope.class.isAssignableFrom(paramType)) {
-            if (annotationValue == null || annotationValue.equals(Event.class)) {
-                throw new IllegalArgumentException(
-                        "Listener '" + method.getDeclaringClass().getSimpleName() + "." + method.getName() +
-                                "()': When method parameter is Envelope, annotation value must specify domain event type. " +
-                                "Use @EventListener(YourDomainEvent.class) instead of @EventListener");
+            if (explicitType) {
+                return annotationValue;
             }
-            return annotationValue;
+            Class<?> inferredType = inferEnvelopePayloadType(method);
+            if (inferredType != null) {
+                return inferredType;
+            }
+            throw new IllegalArgumentException(
+                    "Listener '" + method.getDeclaringClass().getSimpleName() + "." + method.getName()
+                            + "()': cannot infer the domain event type from the Envelope parameter. "
+                            + "Use a concrete parameter such as Envelope<YourDomainEvent>, "
+                            + "or specify @EventListener(YourDomainEvent.class).");
         }
-        if (annotationValue != null && !annotationValue.equals(Event.class)) {
+        if (explicitType) {
             return annotationValue;
         }
         return paramType;
+    }
+
+    /**
+     * Infers the payload class from a parameterized {@code Envelope<T>} signature.
+     * <p>
+     * Returns {@code null} for a raw {@code Envelope}, a wildcard
+     * ({@code Envelope<?>}), a type variable ({@code Envelope<T>}) or a nested
+     * parameterized payload whose runtime class cannot be matched reliably.
+     *
+     * @param method the annotated method
+     * @return the payload class, or {@code null} when it cannot be determined
+     */
+    private static Class<?> inferEnvelopePayloadType(Method method) {
+        try {
+            Type genericParameter = method.getGenericParameterTypes()[0];
+            if (!(genericParameter instanceof ParameterizedType parameterized)) {
+                return null;
+            }
+            if (!Envelope.class.equals(parameterized.getRawType())) {
+                return null;
+            }
+            Type payloadType = parameterized.getActualTypeArguments()[0];
+            if (payloadType instanceof Class<?> payloadClass) {
+                return payloadClass;
+            }
+            return null;
+        } catch (RuntimeException | LinkageError e) {
+            return null;
+        }
     }
 
     /**
@@ -478,16 +529,6 @@ public class EventListenerRegistry implements EventHandlerRegistry {
             Method method,
             ResolvedRetryPolicy resolvedRetryPolicy
     ) implements EventHandler {
-
-        /**
-         * Legacy constructor retained for backward compatibility.
-         *
-         * @param object the listener object
-         * @param method the listener method
-         */
-        public MethodInvokingEventHandler(Object object, Method method) {
-            this(object, method, null);
-        }
 
         @Override
         public void onEvent(Event event) {

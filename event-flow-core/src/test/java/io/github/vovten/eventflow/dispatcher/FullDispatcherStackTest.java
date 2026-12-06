@@ -6,7 +6,7 @@ import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.vovten.eventflow.EventHandler;
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.registry.EventHandlerRegistry;
 import io.github.vovten.eventflow.transport.incoming.LocalQueueInTransport;
@@ -245,7 +245,7 @@ class FullDispatcherStackTest {
         }
     }
 
-    private static class TestEvent extends AbstractTraceableEvent {
+    private static class TestEvent extends AbstractTestEvent {
         private final String data;
 
         TestEvent(String data) {

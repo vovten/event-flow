@@ -79,7 +79,7 @@ class LifecycleResolverWiringTest {
 
     @Test
     @DisplayName("Dispatcher uses the application LifecycleResolver bean")
-    void dispatcherUsesCustomResolverBean() {
+    void dispatcherUsesCustomResolverBean() throws InterruptedException {
         try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
             TestPropertySourceUtils.addInlinedPropertiesToEnvironment(context,
                     "event-flow.enabled=true",
@@ -118,6 +118,13 @@ class LifecycleResolverWiringTest {
 
             EventDispatcher dispatcher = context.getBean(EventDispatcher.class);
             dispatcher.dispatch(new TestEvent()).join();
+
+            // Lifecycle acks are published in batches on a separate worker;
+            // wait for the asynchronous flush before asserting.
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(2);
+            while (ackPublishes.get() == 0 && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
 
             assertThat(resolverInvoked)
                     .as("the application LifecycleResolver bean must be used by the dispatcher")

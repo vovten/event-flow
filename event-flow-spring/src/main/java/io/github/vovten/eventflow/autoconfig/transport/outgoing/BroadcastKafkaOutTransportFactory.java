@@ -42,18 +42,6 @@ public class BroadcastKafkaOutTransportFactory implements OutTransportFactory {
         this.beanFactory = beanFactory;
     }
 
-    /**
-     * Creates the factory without a {@link BeanFactory}.
-     *
-     * @param serializerFactory factory for event serializers
-     * @deprecated use {@link #BroadcastKafkaOutTransportFactory(EventSerializerFactory, BeanFactory)}
-     *             (since 1.3.1); the {@code bean:} key strategy is unavailable without a bean factory
-     */
-    @Deprecated
-    public BroadcastKafkaOutTransportFactory(EventSerializerFactory serializerFactory) {
-        this(serializerFactory, null);
-    }
-
     @Override
     public String getName() {
         return "broadcast-kafka";
@@ -98,16 +86,7 @@ public class BroadcastKafkaOutTransportFactory implements OutTransportFactory {
 
     @Override
     public void validate(EventFlowProperties.TransportConfig config) {
-        if (config.getServers() == null) {
-            throw new IllegalStateException(
-                    "Broadcast Kafka transport requires 'servers' configuration (e.g., 'localhost:9092' or 'kafka1:9092,kafka2:9092')"
-            );
-        }
-        if (config.getTopics() == null) {
-            throw new IllegalStateException(
-                    "Broadcast Kafka transport requires topics configuration"
-            );
-        }
+        KafkaTransportValidation.validateRequiredFields(config, "Broadcast Kafka");
         // Resolving through the builder doubles as validation: an unknown or malformed
         // 'key' (including a missing bean reference) fails at startup, not on first send.
         createKeyResolver(config.getKey());

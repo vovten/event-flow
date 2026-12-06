@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.dispatcher;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.EventHandler;
 import io.github.vovten.eventflow.EventSubscriber;
@@ -167,7 +167,7 @@ class UnifiedEventDispatcherTest {
         await().atMost(Duration.ofSeconds(2)).until(() -> semaphore.availablePermits() == 1);
     }
 
-    static class TestEvent extends AbstractTraceableEvent {
+    static class TestEvent extends AbstractTestEvent {
         @Override
         public Class<? extends Event> type() {
             return TestEvent.class;

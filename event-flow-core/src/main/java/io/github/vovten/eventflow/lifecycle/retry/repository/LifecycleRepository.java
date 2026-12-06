@@ -1,9 +1,14 @@
 package io.github.vovten.eventflow.lifecycle.retry.repository;
 
+import io.github.vovten.eventflow.lifecycle.ack.AcceptedWrite;
+import io.github.vovten.eventflow.lifecycle.ack.AckWrite;
+import io.github.vovten.eventflow.lifecycle.ack.HandledWrite;
+import io.github.vovten.eventflow.lifecycle.ack.PublishedWrite;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryReason;
 import io.github.vovten.eventflow.retry.RetryKind;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -299,5 +304,57 @@ public interface LifecycleRepository {
      */
     default boolean ensureManualRetryFromFlag(UUID eventId, String service, RetryKind retryKind) {
         return tryMarkForRetry(eventId, service);
+    }
+
+    /**
+     * Applies a publish-result write that moves an event to {@code PUBLISHED}.
+     * <p>
+     * Used by the per-item fallback of the write batcher. JDBC and in-memory
+     * repositories implement it; custom repositories must override it when
+     * they accept batched publish results. The default fails fast instead of
+     * silently dropping the update.
+     *
+     * @param eventId the event to update
+     * @return {@code true} if the transition was applied
+     * @throws UnsupportedOperationException if the repository does not support
+     *                                       batched publish results
+     * @since 2.0.0
+     */
+    default boolean tryOnPublished(UUID eventId) {
+        throw new UnsupportedOperationException(
+                "LifecycleRepository does not support batched publish results");
+    }
+
+    /**
+     * Applies a batch of acknowledgment writes.
+     * <p>
+     * The default implementation delegates to the per-item methods, preserving
+     * the exact semantics of synchronous ack handling. JDBC repositories
+     * override it to use one transaction and JDBC batches.
+     *
+     * @param batch acknowledgment writes in arrival order
+     * @return the number of writes that were applied
+     * @since 2.0.0
+     */
+    default int applyAckBatch(List<AckWrite> batch) {
+        if (batch == null || batch.isEmpty()) {
+            return 0;
+        }
+        int applied = 0;
+        for (AckWrite write : batch) {
+            if (applySingleAck(write)) {
+                applied++;
+            }
+        }
+        return applied;
+    }
+
+    private boolean applySingleAck(AckWrite write) {
+        return switch (write) {
+            case HandledWrite handled -> tryOnHandled(handled.eventId(), handled.attempt());
+            case AcceptedWrite accepted -> tryOnAccepted(accepted.eventId(), accepted.attempt(),
+                    accepted.service(), accepted.processingDeadline());
+            case PublishedWrite published -> tryOnPublished(published.eventId());
+        };
     }
 }

@@ -315,7 +315,7 @@ Or receive the full `Envelope` with metadata (eventId, processId, occurredAt, et
 ```java
 public class OrderEnvelopeHandler {
 
-    @EventListener(OrderShipped.class)
+    @EventListener
     public void handleOrderShipped(Envelope<OrderShipped> envelope) {
         OrderShipped event = envelope.payload();
         System.out.println("Order " + event.orderId()
@@ -327,8 +327,12 @@ public class OrderEnvelopeHandler {
 handlerRegistry.register(new OrderEnvelopeHandler());
 ```
 
-> When the handler parameter is `Envelope<T>`, the `@EventListener` annotation must specify the payload type explicitly (e.g., `@EventListener(OrderShipped.class)`).
-> This is especially useful for POJO/record events annotated with `@Event` — they are automatically wrapped in an `Envelope` upon publishing.
+> When the handler parameter is `Envelope<T>`, the payload type is inferred from
+> the generic signature — no annotation value is needed. Use
+> `@EventListener(OrderShipped.class)` only when the parameter type is intentionally
+> generic (for example `Envelope<Event>`); an explicit value always takes precedence.
+> This is especially useful for POJO/record events annotated with `@Event` — they are
+> automatically wrapped in an `Envelope` upon publishing.
 
 ### 4. Publish an Event
 
@@ -359,9 +363,6 @@ public interface Event {
     Class<?> type();
     default List<Class<? extends EventChannel>> channels() {
         return List.of(InternalEventChannel.class);
-    }
-    default String asJson() {
-        return EventUtils.toJson(this);
     }
 }
 ```
@@ -538,10 +539,6 @@ Decorator for `EventPublisher` that persists events to the `EventStore` before t
 ### EventLifecycleDispatcher
 
 Decorator for `EventDispatcher` that publishes a delivery confirmation (`AcceptedAck`) before handler execution and a processing outcome (`SuccessAck`, `FailureAck`, or `NoHandlerAck`) after it — enabling end-to-end status tracking. See the [Lifecycle Tracking](#-lifecycle-tracking) section.
-
-### EventRetryScheduler
-
-The legacy store-scanning retry scheduler. It is **no longer auto-configured**; use the two-domain durable schedulers instead. The class remains available for manual use only.
 
 ### AckHandler
 
@@ -742,6 +739,12 @@ event-flow:
           enabled: true
           # interval: 30s           # defaults to retry.interval
           # batch-size: 100         # defaults to retry.batch-size
+      ack-db-batching:             # coalesce ack DB writes into one batch/transaction
+        enabled: false             # enable after load validation
+        max-batch-size: 100
+        flush-interval: 10ms
+        queue-capacity: 10000
+        workers: 1                 # sharded by event id when > 1
   dispatcher:
     lifecycle:
       enabled: true                # Enable ack generation on the dispatcher side
@@ -766,17 +769,12 @@ the event is dead-lettered.
 
 ### Retry mechanism
 
-The legacy `EventRetryScheduler` is no longer auto-configured. Retries are handled by
-the two-domain durable model below: `event_retry` rows are the source of truth, and
+The legacy `EventRetryScheduler` was removed in 2.0.0. Retries are handled by the
+two-domain durable model below: `event_retry` rows are the source of truth, and
 `DeliveryRetryScheduler` / `ProcessingRetryScheduler` process due rows with exponential
 backoff and jitter. `RetryWatchdog` creates retry rows for lost `AcceptedAck` / final
 acks; it never reschedules an existing row, so a backoff delay scheduled from an ack is
 preserved.
-
-The `EventRetryScheduler` class remains available for manual wiring, but it is not part
-of the Spring auto-configuration. When it is constructed with an `EventRetryStore`, it
-skips events that already have a `DELIVERY` or `PROCESSING` row, so the legacy and
-two-domain mechanisms cannot retry the same event twice.
 
 `RetryEventPublisher` classifies failures before retrying. The default
 `DefaultRetryClassifier` refuses configuration/programmer errors, serialization failures
@@ -787,6 +785,19 @@ Both durable schedulers are **opt-in** (`event-flow.publisher.lifecycle.retry.de
 and `...processing.enabled`, default `false`). When disabled, `FAILED`/`ACCEPTED` rows are
 not re-published automatically; they remain in the store for inspection and can be
 resurrected with `markForRetry(eventId)`.
+
+#### Batched lifecycle writes
+
+`ack-db-batching` coalesces the database writes produced by `SuccessAck`,
+`AcceptedAck` and the post-publish `UPDATE PUBLISHED` into one transaction and one
+JDBC batch, which removes round trips and per-event transactions from the hot path. It
+is disabled by default and is only wired when the active store is JDBC and its dialect
+returns reliable per-statement update counts: PostgreSQL, H2 and SQL Server qualify;
+MySQL stays on the per-item path because `rewriteBatchedStatements=true` aggregates the
+result and makes per-item counts untrustworthy. Stale acknowledgments are filtered
+inside the batch transaction using a batched retry-attempt prefetch. A failed batch is
+rolled back and retried per item, so a poisoned row cannot block the rest of the batch.
+Writes submitted after the batcher is closed are applied synchronously.
 
 #### Legacy manual flag (`retry = TRUE`)
 
@@ -935,7 +946,8 @@ the destination where applicable. Dead-letter transitions are logged at ERROR.
 
 #### Migration from the legacy retry scheduler
 
-The legacy `EventRetryScheduler` is no longer auto-configured.
+The legacy `EventRetryScheduler` was removed in 2.0.0; the two-domain durable
+schedulers are the only retry implementation.
 
 1. Deploy the new code with both new retry domains disabled.
 2. Enable `event-flow.publisher.lifecycle.retry.delivery.enabled=true`.
@@ -1238,11 +1250,20 @@ public class OrderEventHandler {
 }
 ```
 
-**Note:** When using `Envelope` as a handler parameter, you must specify the payload type in the annotation:
+**Note:** When using `Envelope` as a handler parameter, the payload type is
+inferred from the generic signature. The explicit annotation value is optional
+and is only needed when the parameter is intentionally generic:
 
 ```java
-@EventListener(OrderPlacedEvent.class)
+// Inferred: registered for OrderPlacedEvent
+@EventListener
 public void handleOrder(Envelope<OrderPlacedEvent> envelope) {
+    // Handle envelope
+}
+
+// Explicit: registered for OrderPlacedEvent even though the parameter is generic
+@EventListener(OrderPlacedEvent.class)
+public void handleAnyOrder(Envelope<Event> envelope) {
     // Handle envelope
 }
 ```
@@ -1343,6 +1364,16 @@ For detailed configuration examples, see:
 - **[Event Flow Core](event-flow-core/README.md)** — LocalQueue, Kafka, custom transports, serialization
 - **[Event Flow Spring](event-flow-spring/README.md)** — YAML auto-configuration, transactional publishing, retry support, lifecycle tracking
 
+### Publisher Database Executor
+
+Blocking publisher-side database work — lifecycle-store updates and after-commit
+transactional/outbox dispatch — runs on a shared bounded virtual-thread executor.
+Tune it with `event-flow.publisher.db-executor.parallelism` (default `32`). Keep
+the value close to the JDBC pool size (`maximumPoolSize`): a much larger value
+only queues virtual threads on the pool, while a much smaller value leaves
+connections idle. For multi-instance deployments, respect the database's total
+connection limit. The value is read once at startup; it is not hot-reloaded.
+
 ### Lifecycle Tracking Configuration
 
 | Property | Default | Description |
@@ -1352,6 +1383,11 @@ For detailed configuration examples, see:
 | `event-flow.publisher.lifecycle.store.type` | `db` | Store type: `db`, `in-memory`, or custom |
 | `event-flow.publisher.lifecycle.store.table-name` | `event_store` | Custom table name (for `db` type) |
 | `event-flow.publisher.lifecycle.store.auto-init-schema` | `false` | Auto-create table on startup (enable for development; manage DDL via Flyway in production) |
+| `event-flow.publisher.lifecycle.ack-db-batching.enabled` | `false` | Coalesce `SuccessAck`/`AcceptedAck` transitions and the post-publish `UPDATE PUBLISHED` into one transaction and JDBC batch. Only active for JDBC stores whose dialect reports reliable batch update counts (PostgreSQL/H2/SQL Server; MySQL stays per-item) |
+| `event-flow.publisher.lifecycle.ack-db-batching.max-batch-size` | `100` | Maximum lifecycle writes per JDBC batch |
+| `event-flow.publisher.lifecycle.ack-db-batching.flush-interval` | `10ms` | Maximum delay before a partially filled batch is flushed |
+| `event-flow.publisher.lifecycle.ack-db-batching.queue-capacity` | `10000` | Per-worker queue capacity; `submit()` blocks when full (backpressure) |
+| `event-flow.publisher.lifecycle.ack-db-batching.workers` | `1` | Sharded workers; writes for one event id always land on one worker |
 | `event-flow.publisher.lifecycle.retry.interval` | `30s` | Interval between delivery/processing retry cycles |
 | `event-flow.publisher.lifecycle.retry.ack-timeout` | `5m` | Wait time for `AcceptedAck` / final ack |
 | `event-flow.publisher.lifecycle.retry.batch-size` | `100` | Retry rows per delivery/processing cycle |

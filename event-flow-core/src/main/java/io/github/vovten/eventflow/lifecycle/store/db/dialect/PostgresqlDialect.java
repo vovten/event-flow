@@ -11,9 +11,9 @@ import io.github.vovten.eventflow.lifecycle.store.db.UuidType;
  * @author Vladimir Aleshkov
  * @since 1.2.0
  */
-public class PostgresqlDialect implements SqlDialect {
+final class PostgresqlDialect implements SqlDialect {
 
-    public static final SqlDialect INSTANCE = new PostgresqlDialect();
+    static final SqlDialect INSTANCE = new PostgresqlDialect();
 
     protected PostgresqlDialect() {
     }

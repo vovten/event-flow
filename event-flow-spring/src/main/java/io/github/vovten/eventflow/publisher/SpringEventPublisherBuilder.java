@@ -2,6 +2,8 @@ package io.github.vovten.eventflow.publisher;
 
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
+import io.github.vovten.eventflow.util.BlockingTaskExecutor;
+import io.github.vovten.eventflow.util.DbExecutors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -9,6 +11,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Executor;
 
 /**
  * Spring-aware fluent builder for creating configured {@link EventPublisher} instances.
@@ -64,6 +67,7 @@ public final class SpringEventPublisherBuilder extends EventPublisherBuilder<Spr
     private int logMaxPayloadLength = 500;
     private Set<String> logExcludedEventTypes = Collections.emptySet();
     private Map<String, String> logLevels = Collections.emptyMap();
+    private BlockingTaskExecutor dbTaskExecutor;
 
     /**
      * Start building a new SpringEventPublisher.
@@ -138,6 +142,28 @@ public final class SpringEventPublisherBuilder extends EventPublisherBuilder<Spr
      */
     public SpringEventPublisherBuilder outboxEnabled(boolean enabled) {
         this.outboxEnabled = enabled;
+        return this;
+    }
+
+    /**
+     * Sets the shared executor used for blocking publisher-side database work.
+     * <p>
+     * The executor is used both for lifecycle-store updates and for
+     * after-commit transactional/outbox dispatch. Its concurrency limit is the
+     * single control for all publisher database tasks; see
+     * {@link BlockingTaskExecutor}. When not set, the default shared executor
+     * from {@link DbExecutors} is used.
+     *
+     * @param dbTaskExecutor shared executor for blocking publisher database tasks,
+     *                       or {@code null} to use the default
+     * @return this builder
+     * @since 2.0.0
+     */
+    public SpringEventPublisherBuilder dbTaskExecutor(BlockingTaskExecutor dbTaskExecutor) {
+        this.dbTaskExecutor = dbTaskExecutor;
+        storeUpdater(dbTaskExecutor != null
+                ? dbTaskExecutor.named("event-flow-store-updater")
+                : DbExecutors.executor("event-flow-store-updater"));
         return this;
     }
 
@@ -220,14 +246,22 @@ public final class SpringEventPublisherBuilder extends EventPublisherBuilder<Spr
             EventLifecyclePublisher lifecyclePublisher = getLifecyclePublisher();
             if (outboxEnabled && lifecyclePublisher != null) {
                 log.debug("Applying outbox transactional decorator (persist in TX, dispatch after commit)");
-                result = new OutboxTransactionalEventPublisher(result, lifecyclePublisher);
+                result = new OutboxTransactionalEventPublisher(result, lifecyclePublisher,
+                        deferredExecutor("event-flow-outbox-publisher"));
             } else {
                 log.debug("Applying transactional decorator");
-                result = new TransactionalEventPublisher(result);
+                result = new TransactionalEventPublisher(result,
+                        deferredExecutor("event-flow-transactional-publisher"));
             }
         }
 
         return result;
+    }
+
+    private Executor deferredExecutor(String threadPrefix) {
+        return dbTaskExecutor != null
+                ? dbTaskExecutor.named(threadPrefix)
+                : DbExecutors.executor(threadPrefix);
     }
 
     /**

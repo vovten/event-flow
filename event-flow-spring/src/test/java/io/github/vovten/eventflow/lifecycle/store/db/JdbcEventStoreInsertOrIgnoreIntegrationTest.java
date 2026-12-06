@@ -2,7 +2,8 @@ package io.github.vovten.eventflow.lifecycle.store.db;
 
 import io.github.vovten.eventflow.lifecycle.store.EventStatus;
 import io.github.vovten.eventflow.lifecycle.store.StoredEvent;
-import io.github.vovten.eventflow.lifecycle.store.db.dialect.H2Dialect;
+import io.github.vovten.eventflow.lifecycle.store.db.dialect.DatabaseDialect;
+import io.github.vovten.eventflow.lifecycle.store.db.dialect.SqlDialect;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -36,7 +37,7 @@ class JdbcEventStoreInsertOrIgnoreIntegrationTest {
         dataSource.setUser("sa");
         dataSource.setPassword("");
         TransactionAwareDataSourceProxy proxy = new TransactionAwareDataSourceProxy(dataSource);
-        eventStore = new JdbcEventStore(proxy, "event_store", H2Dialect.INSTANCE, UuidType.NATIVE);
+        eventStore = new JdbcEventStore(proxy, "event_store", SqlDialect.forDialect(DatabaseDialect.H2), UuidType.NATIVE);
         transaction = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
     }
 

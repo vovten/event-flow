@@ -8,6 +8,7 @@ import io.github.vovten.eventflow.lifecycle.store.InMemoryEventStore;
 import io.github.vovten.eventflow.transport.OutTransport;
 import io.github.vovten.eventflow.transport.SendResult;
 import io.github.vovten.eventflow.transport.SendResults;
+import io.github.vovten.eventflow.util.DbExecutors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -17,6 +18,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -131,7 +133,42 @@ class OutboxTransactionalEventPublisherTest {
         }
     }
 
+    @Test
+    @DisplayName("Should dispatch after commit on the configured deferred executor")
+    void shouldDispatchOnConfiguredExecutor() {
+        AtomicBoolean executorUsed = new AtomicBoolean(false);
+        AtomicBoolean sendCalled = new AtomicBoolean(false);
+        InMemoryEventStore store = new InMemoryEventStore();
+        OutboxTransactionalEventPublisher publisher = publisher(store, sendCalled, task -> {
+            executorUsed.set(true);
+            task.run();
+        });
+        TestEvent event = TestEvent.create("custom-executor");
+
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            CompletableFuture<SendResults> future = publisher.publish(event);
+
+            for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
+                sync.afterCommit();
+            }
+            future.join();
+
+            assertThat(executorUsed)
+                    .as("After-commit dispatch must use the caller-supplied executor")
+                    .isTrue();
+            assertThat(sendCalled).isTrue();
+        } finally {
+            TransactionSynchronizationManager.setActualTransactionActive(false);
+        }
+    }
+
     private static OutboxTransactionalEventPublisher publisher(InMemoryEventStore store, AtomicBoolean sendCalled) {
+        return publisher(store, sendCalled, DbExecutors.executor("test-outbox-publisher"));
+    }
+
+    private static OutboxTransactionalEventPublisher publisher(InMemoryEventStore store, AtomicBoolean sendCalled,
+                                                               Executor deferredExecutor) {
         OutTransport transport = new OutTransport() {
             @Override
             public String name() {
@@ -148,6 +185,6 @@ class OutboxTransactionalEventPublisherTest {
         ChannelEventPublisher channelPublisher = new ChannelEventPublisher(List.of(channel));
         EventLifecyclePublisher lifecyclePublisher = new EventLifecyclePublisher(channelPublisher, store, "test-service");
         // Real wiring passes lifecyclePublisher as origin (dispatch chain already includes lifecycle).
-        return new OutboxTransactionalEventPublisher(lifecyclePublisher, lifecyclePublisher);
+        return new OutboxTransactionalEventPublisher(lifecyclePublisher, lifecyclePublisher, deferredExecutor);
     }
 }

@@ -237,16 +237,6 @@ public class EventSerializerFactory {
     }
 
     /**
-     * Get default JSON serializer.
-     *
-     * @return JSON serializer
-     * @throws EventSerializationException if no JSON serializer is registered
-     */
-    public EventSerializer getDefault() {
-        return getByName("json");
-    }
-
-    /**
      * Get JSON serializer.
      *
      * @return JSON serializer

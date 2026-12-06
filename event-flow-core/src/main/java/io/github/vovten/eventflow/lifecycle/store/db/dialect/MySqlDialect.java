@@ -11,9 +11,9 @@ package io.github.vovten.eventflow.lifecycle.store.db.dialect;
  * @author Vladimir Aleshkov
  * @since 1.2.0
  */
-public class MySqlDialect implements SqlDialect {
+final class MySqlDialect implements SqlDialect {
 
-    public static final SqlDialect INSTANCE = new MySqlDialect();
+    static final SqlDialect INSTANCE = new MySqlDialect();
 
     protected MySqlDialect() {
     }
@@ -36,6 +36,14 @@ public class MySqlDialect implements SqlDialect {
     @Override
     public boolean supportsIfNotExistsForTable() {
         return true;
+    }
+
+    @Override
+    public boolean batchUpdateCountsReliable() {
+        // Connector/J with rewriteBatchedStatements=true aggregates a rewritten
+        // batch into one result mapped to 0/SUCCESS_NO_INFO per item, so a
+        // positive per-statement count cannot be trusted.
+        return false;
     }
 
     @Override

@@ -110,6 +110,25 @@ public interface SqlDialect {
     }
 
     /**
+     * Whether {@link java.sql.Statement#executeBatch()} returns reliable
+     * per-statement update counts for this database.
+     * <p>
+     * PostgreSQL, H2 and SQL Server return the affected row count for every
+     * statement. MySQL Connector/J with {@code rewriteBatchedStatements=true}
+     * rewrites the batch into a single multi-row statement and reports an
+     * aggregate result mapped to {@code 0} or {@link java.sql.Statement#SUCCESS_NO_INFO}
+     * ({@code -2}); a positive per-item count can therefore not be trusted.
+     * Lifecycle ack batching relies on {@code count > 0} meaning "applied", so
+     * it must be disabled for such dialects.
+     *
+     * @return {@code true} when per-statement update counts are reliable
+     * @since 2.0.0
+     */
+    default boolean batchUpdateCountsReliable() {
+        return true;
+    }
+
+    /**
      * Whether the database supports {@code CREATE TABLE IF NOT EXISTS}.
      * <p>
      * Used by the auto-DDL initializers to make table creation idempotent and
@@ -247,6 +266,28 @@ public interface SqlDialect {
     String selectByIdStatement();
 
     /**
+     * SELECT of event ids and their owning service for a set of ids.
+     * <p>
+     * Used by the ack write batcher to prefetch event existence and ownership
+     * before a batched transition without loading the event payload.
+     *
+     * @param eventCount number of event ids in the IN clause
+     * @return SELECT SQL with {@code eventCount} placeholders and one {@code %s}
+     *         table placeholder
+     * @since 2.0.0
+     */
+    default String selectServicesByIdsStatement(int eventCount) {
+        StringBuilder placeholders = new StringBuilder();
+        for (int i = 0; i < eventCount; i++) {
+            if (i > 0) {
+                placeholders.append(", ");
+            }
+            placeholders.append("?");
+        }
+        return "SELECT event_id, service FROM %s WHERE event_id IN (" + placeholders + ")";
+    }
+
+    /**
      * UPDATE status only (without retry increment).
      *
      * @return UPDATE SQL with placeholders for status, error_details, updated_at, event_id
@@ -350,24 +391,6 @@ public interface SqlDialect {
                 %s
                 """;
         return String.format(template, placeholders, booleanLiteral(true), limitClause());
-    }
-
-    /**
-     * UPDATE recording a failed retry attempt: stores the error, advances the
-     * timestamp used for backoff, increments the retry counter unless the event
-     * is a manual retry, and clears the manual retry flag.
-     *
-     * @return UPDATE SQL with placeholders for error details, updated_at, event_id
-     * @since 1.4.0
-     */
-    default String recordRetryFailureStatement() {
-        return """
-                UPDATE %s
-                SET error_details = ?, updated_at = ?,
-                    retry_count = CASE WHEN %s THEN retry_count ELSE retry_count + 1 END,
-                    retry = %s
-                WHERE event_id = ?
-                """.formatted("%s", booleanPredicate("retry"), booleanLiteral(false));
     }
 
     /**
@@ -599,6 +622,28 @@ public interface SqlDialect {
                 FROM %s
                 WHERE event_id = ? AND retry_kind = ?
                 """;
+    }
+
+    /**
+     * SELECT of retry row attempts for a set of event ids and one retry kind.
+     * <p>
+     * Used by the ack write batcher to filter stale acknowledgments before a
+     * batched transition, and to detect an existing processing watchdog row.
+     *
+     * @param eventCount number of event ids in the IN clause
+     * @return SELECT SQL with placeholders for kind and {@code eventCount} event ids
+     * @since 2.0.0
+     */
+    default String selectRetryAttemptsStatement(int eventCount) {
+        StringBuilder placeholders = new StringBuilder();
+        for (int i = 0; i < eventCount; i++) {
+            if (i > 0) {
+                placeholders.append(", ");
+            }
+            placeholders.append("?");
+        }
+        return "SELECT event_id, attempt FROM %s WHERE retry_kind = ? AND event_id IN ("
+                + placeholders + ")";
     }
 
     /**

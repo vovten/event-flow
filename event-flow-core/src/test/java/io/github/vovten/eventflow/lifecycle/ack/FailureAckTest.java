@@ -56,27 +56,11 @@ class FailureAckTest {
     }
 
     @Test
-    @DisplayName("Should apply legacy constructor defaults")
-    void shouldApplyLegacyConstructorDefaults() {
-        FailureAck ack = new FailureAck(
-                EVENT_ID, ORIGINAL_EVENT_ID, EVENT_TYPE, SERVICE, ERROR,
-                CHANNELS, PROCESS_ID, OCCURRED_AT);
-
-        assertThat(ack.retryKind()).isEqualTo(RetryKind.PROCESSING);
-        assertThat(ack.attempt()).isEqualTo(1);
-        assertThat(ack.retryable()).isTrue();
-        assertThat(ack.failedHandlers()).isEmpty();
-        assertThat(ack.errorType()).isNull();
-        assertThat(ack.retryAfterMs()).isZero();
-        assertThat(ack.policyName()).isNull();
-    }
-
-    @Test
     @DisplayName("Should implement lifecycle ack and traceable event contracts")
     void shouldImplementLifecycleAckAndTraceableEvent() {
         FailureAck ack = new FailureAck(
                 EVENT_ID, ORIGINAL_EVENT_ID, EVENT_TYPE, SERVICE, ERROR,
-                CHANNELS, PROCESS_ID, OCCURRED_AT);
+                CHANNELS, PROCESS_ID, OCCURRED_AT, RetryKind.PROCESSING, 1, true, List.of(), null, 0L, null);
 
         assertThat(ack).isInstanceOf(LifecycleAckEvent.class);
         assertThat(ack.type()).isEqualTo(FailureAck.class);

@@ -16,7 +16,7 @@ import java.util.concurrent.LinkedBlockingDeque;
  * @author Vladimir Aleshkov
  * @since 1.0.0
  */
-public class DefaultLocalQueueProvider implements LocalQueueProvider {
+public class DefaultLocalQueueProvider {
 
     private final int capacity;
     private final Map<String, BlockingDeque<Event>> queues;
@@ -31,12 +31,22 @@ public class DefaultLocalQueueProvider implements LocalQueueProvider {
         this.queues = new ConcurrentHashMap<>();
     }
 
-    @Override
+    /**
+     * Gets the queue for the given transport, creating it on demand.
+     *
+     * @param transportName transport name
+     * @return event queue
+     */
     public BlockingDeque<Event> getQueue(String transportName) {
         return queues.computeIfAbsent(transportName, k -> new LinkedBlockingDeque<>(capacity));
     }
 
-    @Override
+    /**
+     * Checks whether a queue already exists for the given transport.
+     *
+     * @param transportName transport name
+     * @return true if the transport has a queue
+     */
     public boolean hasTransport(String transportName) {
         return queues.containsKey(transportName);
     }

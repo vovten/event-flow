@@ -1,7 +1,8 @@
 package io.github.vovten.eventflow;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
+import io.github.vovten.eventflow.util.EventUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.DisplayName;
 
@@ -33,7 +34,7 @@ class EventTest {
         TestEvent event = new TestEvent("test-data");
 
         // Act
-        String json = event.asJson();
+        String json = EventUtils.toJson(event);
 
         // Assert
         assertNotNull(json);
@@ -43,7 +44,7 @@ class EventTest {
     /**
      * Test event implementation.
      */
-    private static class TestEvent extends AbstractTraceableEvent {
+    private static class TestEvent extends AbstractTestEvent {
         private final String data;
 
         TestEvent(String data) {
@@ -54,11 +55,6 @@ class EventTest {
         @Override
         public Class<? extends Event> type() {
             return TestEvent.class;
-        }
-
-        @Override
-        public String asJson() {
-            return "{\"data\":\"" + data + "\"}";
         }
     }
 }

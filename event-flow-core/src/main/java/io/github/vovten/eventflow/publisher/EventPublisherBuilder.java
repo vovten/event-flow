@@ -4,8 +4,10 @@ import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisherOptions;
 import io.github.vovten.eventflow.lifecycle.LifecycleResolver;
+import io.github.vovten.eventflow.lifecycle.ack.AckWriteBatcher;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
+import io.github.vovten.eventflow.util.DbExecutors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -13,6 +15,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.Executor;
 
 /**
  * Fluent builder for creating configured {@link EventPublisher} instances.
@@ -73,6 +76,8 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
     private EventLifecyclePublisher lifecyclePublisher;
     private EventLifecyclePublisher.InsertStrategy insertStrategy = EventLifecyclePublisher.InsertStrategy.AUTO;
     private LifecycleResolver lifecycleResolver = LifecycleResolver.standard();
+    private Executor storeUpdater;
+    private AckWriteBatcher publishResultBatcher;
 
     protected EventPublisherBuilder() {
     }
@@ -239,7 +244,7 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
      * {@link EventLifecyclePublisher.InsertStrategy#AUTO} uses an atomic
      * insert-or-ignore when the configured {@link EventStore} supports it;
      * {@link EventLifecyclePublisher.InsertStrategy#SELECT_FIRST} forces the
-     * legacy find-first path. Has no effect when lifecycle-aware publishing is
+     * find-first path. Has no effect when lifecycle-aware publishing is
      * not configured.
      *
      * @param insertStrategy insert strategy (must not be null)
@@ -271,6 +276,44 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
     @SuppressWarnings("unchecked")
     public T lifecycleResolver(LifecycleResolver lifecycleResolver) {
         this.lifecycleResolver = Objects.requireNonNull(lifecycleResolver, "lifecycleResolver must not be null");
+        return (T) this;
+    }
+
+    /**
+     * Sets the executor that runs blocking lifecycle-store updates after a
+     * publish completes.
+     * <p>
+     * Transports may complete their publish future on an IO thread (Kafka
+     * producer callback, Netty event loop), so the executor must run store
+     * updates elsewhere. Defaults to the shared bounded executor from
+     * {@link DbExecutors}. Has no effect when lifecycle-aware publishing is not
+     * configured.
+     *
+     * @param storeUpdater executor for blocking lifecycle-store updates (must not be null)
+     * @return this builder
+     * @since 2.0.0
+     */
+    @SuppressWarnings("unchecked")
+    public T storeUpdater(Executor storeUpdater) {
+        this.storeUpdater = Objects.requireNonNull(storeUpdater, "storeUpdater must not be null");
+        return (T) this;
+    }
+
+    /**
+     * Sets the batcher used for post-publish status updates.
+     * <p>
+     * When set, a successful lifecycle-managed publish submits a
+     * {@code PublishedWrite} instead of updating the store on the store updater
+     * thread. Has no effect when lifecycle-aware publishing is not configured.
+     *
+     * @param publishResultBatcher batcher for publish-result writes, or null to
+     *                             keep per-event updates
+     * @return this builder
+     * @since 2.0.0
+     */
+    @SuppressWarnings("unchecked")
+    public T publishResultBatcher(AckWriteBatcher publishResultBatcher) {
+        this.publishResultBatcher = publishResultBatcher;
         return (T) this;
     }
 
@@ -327,15 +370,19 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
 
         // Apply lifecycle-aware publisher if configured (wraps retry, so save/status update happens once)
         if (persistentStore != null) {
+            Executor updater = storeUpdater != null
+                    ? storeUpdater
+                    : DbExecutors.executor("event-flow-store-updater");
             EventLifecyclePublisher lifecycle;
             if (persistentRepository != null && persistentOptions != null) {
                 lifecycle = new EventLifecyclePublisher(publisher, persistentStore,
-                        persistentService, lifecycleResolver, persistentRepository, persistentOptions, insertStrategy);
+                        persistentService, lifecycleResolver, persistentRepository, persistentOptions,
+                        insertStrategy, updater, publishResultBatcher);
                 log.debug("Applied retry-aware EventLifecyclePublisher decorator (insertStrategy={}, resolver={})",
                         insertStrategy, lifecycleResolver.getClass().getSimpleName());
             } else {
                 lifecycle = new EventLifecyclePublisher(publisher, persistentStore, persistentService,
-                        lifecycleResolver, insertStrategy);
+                        lifecycleResolver, null, null, insertStrategy, updater, publishResultBatcher);
                 log.debug("Applied EventLifecyclePublisher decorator (insertStrategy={}, resolver={})",
                         insertStrategy, lifecycleResolver.getClass().getSimpleName());
             }
@@ -383,15 +430,6 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
      */
     protected EventLifecyclePublisher getLifecyclePublisher() {
         return lifecyclePublisher;
-    }
-
-    /**
-     * Returns true when a lifecycle publisher instance was created by this builder.
-     *
-     * @return {@code true} if lifecycle publisher exists
-     */
-    protected boolean isLifecycleAware() {
-        return lifecyclePublisher != null;
     }
 
     /**

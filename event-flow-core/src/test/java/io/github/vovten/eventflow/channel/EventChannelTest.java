@@ -4,7 +4,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.transport.OutTransport;
 import io.github.vovten.eventflow.transport.SendResult;
@@ -237,7 +237,7 @@ class EventChannelTest {
         }
     }
 
-    static class TestEvent extends AbstractTraceableEvent {
+    static class TestEvent extends AbstractTestEvent {
         @Override
         public Class<? extends Event> type() {
             return TestEvent.class;

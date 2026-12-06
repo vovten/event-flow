@@ -159,15 +159,6 @@ public record ResolvedRetryPolicy(
     }
 
     /**
-     * Returns whether this policy allows at least one retry.
-     *
-     * @return {@code true} if {@code totalRetries > 0}
-     */
-    public boolean hasRetries() {
-        return totalRetries > 0;
-    }
-
-    /**
      * Computes the jittered backoff for the given retry number.
      *
      * @param retryNumber 1-based retry number (1 = first retry)

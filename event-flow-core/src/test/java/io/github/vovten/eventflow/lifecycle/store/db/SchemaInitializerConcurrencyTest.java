@@ -2,7 +2,6 @@ package io.github.vovten.eventflow.lifecycle.store.db;
 
 import io.github.vovten.eventflow.lifecycle.retry.store.jdbc.RetrySchemaInitializer;
 import io.github.vovten.eventflow.lifecycle.store.db.dialect.DatabaseDialect;
-import io.github.vovten.eventflow.lifecycle.store.db.dialect.H2Dialect;
 import io.github.vovten.eventflow.lifecycle.store.db.dialect.SqlDialect;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.DisplayName;
@@ -203,7 +202,7 @@ class SchemaInitializerConcurrencyTest {
             for (int i = 0; i < instances; i++) {
                 futures.add(pool.submit(() -> {
                     barrier.await(10, TimeUnit.SECONDS);
-                    new SchemaInitializer(dataSource, TABLE, H2Dialect.INSTANCE, UuidType.NATIVE)
+                    new SchemaInitializer(dataSource, TABLE, SqlDialect.forDialect(DatabaseDialect.H2), UuidType.NATIVE)
                             .ensureSchema();
                     return null;
                 }));

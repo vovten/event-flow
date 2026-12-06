@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `event-flow.publisher.lifecycle.ack-db-batching.*` coalesces `SuccessAck`/`AcceptedAck` database writes into one transaction and one JDBC batch (`max-batch-size` 100, `flush-interval` 10 ms, bounded queue, sharded workers). Disabled by default; only wired for JDBC stores whose dialect returns reliable batch update counts (PostgreSQL/H2/SQL Server; MySQL stays per-item). The same batcher also coalesces the post-publish `UPDATE PUBLISHED`, so a successful managed publish no longer performs a separate per-event status transaction. Stale acks are filtered inside the batch transaction using a batched retry-attempt prefetch instead of one `SELECT` per ack, and the accepted-write prefetch reads only `event_id, service`. A failed batch is rolled back and retried per item with the same stale check.
+- `event-flow.publisher.db-executor.parallelism` configures the shared bounded virtual-thread executor used for blocking publisher-side database work (lifecycle-store updates and after-commit transactional/outbox dispatch). It replaces the previous implicit bound with an explicit, documented setting and defaults to `32`. The legacy `event-flow.db-executor.parallelism` system property remains as a fallback for core and non-Spring applications.
+
 ### Fixed
 
 - `ManualRetryFlagBridge` no longer rolls back the event transition when the target retry row is already `IN_PROGRESS` on PostgreSQL. The bridge now checks for an existing row before inserting, so a duplicate-key error cannot abort the transaction that moves the event to `NEW`.
@@ -23,15 +28,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Custom code compiling against old package names must update imports.
 - **Spring property rename**: `event-flow.dispatcher.lifecycle.retry.*` → `event-flow.dispatcher.processing-retry.*`. The publisher-side durable execution remains under `event-flow.publisher.lifecycle.retry.delivery.*` / `.processing.*`.
 - **Lifecycle ACK protocol expanded**: managed lifecycle now uses four ack types: `AcceptedAck`, `SuccessAck`, `FailureAck`, `NoHandlerAck` (all in `lifecycle.ack`). `AckHandler` routes all four. Integrations that pattern-match/deserialize only `SuccessAck`/`FailureAck` must handle `AcceptedAck` and `NoHandlerAck`.
-- **ACK payload/schema changes**: `SuccessAck` and `FailureAck` carry `retryKind` and `attempt`; `FailureAck` additionally carries `retryable`, `failedHandlers`, `errorType`, `retryAfterMs`, `policyName`; `AcceptedAck` carries `attempt` and `maxProcessingMs`. Legacy constructors are kept for `SuccessAck`/`FailureAck` for source compatibility, but serialized/new protocol consumers should expect the new fields.
+- **ACK payload/schema changes**: `SuccessAck` and `FailureAck` carry `retryKind` and `attempt`; `FailureAck` additionally carries `retryable`, `failedHandlers`, `errorType`, `retryAfterMs`, `policyName`; `AcceptedAck` carries `attempt` and `maxProcessingMs`. The deprecated backward-compatibility constructors of `SuccessAck`/`FailureAck` (which defaulted to `retryKind = PROCESSING`, `attempt = 1`) were removed — use the canonical constructors so the retry context is always explicit.
 - **Event status model expanded**: `EventStatus.ACCEPTED` and `EventStatus.DEAD` added. Storage/status consumers must handle new status codes/transitions.
 - **SPI/API extensions** (source-compatible for most users, breaking for implementers): `EventStore` adds conditional transition/manual-retry/ID-deletion/query methods with defaults; `EventDispatcher` adds `maxProcessingMs(Event)` default and `start(AsyncEventConsumer)`; `EventHandler` adds `resolvedRetryPolicy()` default; `EventHandlerRegistry` adds `retryPolicyFor(EventHandler)` default. Custom implementations should review new contracts.
 - **Retry policy rename**: processing policy budget attribute renamed from `maxRetries` to `totalRetries` (config/code naming aligned).
 
+### Removed
+
+- `Event.asJson()` — removed in favor of `toString()`/`EventUtils.toJson(...)`.
+- `AbstractTraceableEvent` — removed; extend nothing (implement `TraceableEvent`) or, preferably, wrap POJO/record payloads in `Envelope`.
+- `EventRetryScheduler` — removed; use `DeliveryRetryScheduler` and `ProcessingRetryScheduler`.
+- `BroadcastKafkaOutTransportFactory(EventSerializerFactory)` — removed; use the two-argument constructor with a `BeanFactory`.
+- `SuccessAck`/`FailureAck` backward-compatibility constructors without retry metadata — use the canonical record constructors.
+- `HandlerResult(boolean, String, Throwable, String)` and `EventListenerRegistry.MethodInvokingEventHandler(Object, Method)` — unused compatibility constructors removed.
+- `StoredEvent.isReadyForRetry(Duration)` — removed together with the legacy scheduler; durable backoff is computed by the retry store.
+- `EventStore.recordRetryFailure(UUID, String)` — removed from the SPI together with its JDBC/in-memory/dialect/mapper implementations; it was only used by the legacy scheduler.
+- `ResultAggregate` moved from `io.github.vovten.eventflow.util` to `io.github.vovten.eventflow.internal`; it is an internal implementation detail, not a supported public API.
+- Dead API removed: `EventDispatcherException`, `LocalQueueProvider` (local-queue transports take a `BlockingDeque` directly), `EventPublisherBuilder.isLifecycleAware()`, `DbExecutors.parallelismLimit()`, `EventSerializerFactory.getDefault()` (use `getJson()`), `EventTypeRegistry.getAllowedClasses()`, `SpringEventListenerRegistry.getScanPackage()`, `HandlerResults.hasOnlyPermanentFailures()` and `ResolvedRetryPolicy.hasRetries()`.
+- Built-in `SqlDialect` implementations and `RetryTaskMapper` are now package-private implementation details; use `SqlDialect.forDialect(DatabaseDialect)` to obtain a dialect.
+
 ### Migration from 1.3.x
 
 1. **Bump dependency** to `2.0.0`.
-2. **Update imports** moved by the package reorganization (see Breaking Changes). A simple IDE "Optimize Imports"/text replace for old package prefixes is usually enough.
+2. **Update imports** moved by the package reorganization (see Breaking Changes). A simple IDE "Optimize Imports"/text replace for old package prefixes is usually enough. Replace removed APIs listed under [Removed](#removed): `Event.asJson()`, `AbstractTraceableEvent`, `EventRetryScheduler`, the single-argument `BroadcastKafkaOutTransportFactory` constructor and the legacy ack constructors.
 3. **Rename config**: `event-flow.dispatcher.lifecycle.retry.*` → `event-flow.dispatcher.processing-retry.*`.
 4. **Review ACK integrations**: if you consume lifecycle acks externally, handle `AcceptedAck` and `NoHandlerAck`; persist/deserialize new ack fields (`retryKind`, `attempt`, etc.).
 5. **Review custom SPI implementations**: `EventStore`, `EventDispatcher`, `EventHandler`, `EventHandlerRegistry` gained default methods; verify behavior, especially if you rely on status transitions or dispatch start contracts.
@@ -39,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `@EventListener` now infers the payload type from an `Envelope<T>` parameter signature, so `@EventListener public void handle(Envelope<OrderShipped> event)` registers for `OrderShipped` without repeating the type in the annotation. An explicit annotation value still takes precedence; raw/wildcard envelopes without an explicit value fail fast with a clear message.
 - Kafka partition keys via `EventKeyResolver`: the record key can now be resolved from the event's `processId`, event type, `Envelope` metadata, or a custom resolver. This lets all events of the same process/saga or type land in the same Kafka partition (ordering guarantee). The default `none` strategy preserves the previous round-robin behavior. Spring auto-configuration exposes the `key` transport option (`none`, `process-id`, `event-type`, `metadata:<name>`, `bean:<beanName>`).
 - `AcceptedAck`: a consumer-side delivery confirmation published before handler execution. Together with `SuccessAck` / `FailureAck` it separates "was the event delivered?" from "was the event processed?".
 - `NoHandlerAck`: published when a managed event is received but no listener is resolved. The event moves to the terminal `DEAD` status instead of being treated as successfully handled.

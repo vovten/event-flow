@@ -2,12 +2,24 @@ package io.github.vovten.eventflow.autoconfig.config;
 
 import io.github.vovten.eventflow.autoconfig.EventFlowProperties;
 import io.github.vovten.eventflow.autoconfig.transport.outgoing.LocalQueueOutTransportFactory;
+import io.github.vovten.eventflow.channel.EventChannel;
+import io.github.vovten.eventflow.channel.InternalEventChannel;
+import io.github.vovten.eventflow.support.AbstractTestEvent;
+import io.github.vovten.eventflow.event.Event;
+import io.github.vovten.eventflow.lifecycle.EventLifecycle;
+import io.github.vovten.eventflow.lifecycle.store.EventStatus;
+import io.github.vovten.eventflow.lifecycle.store.EventStore;
+import io.github.vovten.eventflow.lifecycle.store.StoredEvent;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.publisher.LoggingEventPublisher;
 import io.github.vovten.eventflow.publisher.OutboxTransactionalEventPublisher;
 import io.github.vovten.eventflow.publisher.TransactionalEventPublisher;
+import io.github.vovten.eventflow.transport.OutTransport;
+import io.github.vovten.eventflow.transport.SendResult;
+import io.github.vovten.eventflow.util.BlockingTaskExecutor;
 import org.h2.jdbcx.JdbcDataSource;
 import javax.sql.DataSource;
+import java.time.Duration;
 import java.util.UUID;
 import io.github.vovten.eventflow.transport.DefaultLocalQueueProvider;
 import org.junit.jupiter.api.DisplayName;
@@ -22,6 +34,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.springframework.test.context.support.TestPropertySourceUtils.addInlinedPropertiesToEnvironment;
 
 /**
@@ -255,6 +268,106 @@ class PublisherConfigurationTest {
 
             assertThat(publisher).isInstanceOf(TransactionalEventPublisher.class);
             assertThat(publisher).isNotInstanceOf(OutboxTransactionalEventPublisher.class);
+        }
+    }
+
+    @Test
+    @DisplayName("Should create the shared DB task executor with configured parallelism")
+    void shouldCreateDbTaskExecutorWithConfiguredParallelism() {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            addInlinedPropertiesToEnvironment(context, "event-flow.enabled=true");
+            addInlinedPropertiesToEnvironment(context, "event-flow.publisher.enabled=true");
+            EventFlowProperties properties = new EventFlowProperties();
+            properties.getPublisher().getDbExecutor().setParallelism(5);
+            properties.getPublisher().setTransactional(false);
+
+            EventFlowProperties.ChannelConfig channelConfig = new EventFlowProperties.ChannelConfig();
+            channelConfig.setName("internal");
+            EventFlowProperties.TransportConfig transportConfig = new EventFlowProperties.TransportConfig();
+            transportConfig.setName("local-queue");
+            channelConfig.getTransports().add(transportConfig);
+            properties.getPublisher().getChannels().add(channelConfig);
+
+            context.registerBean(EventFlowProperties.class, () -> properties);
+            context.registerBean(DefaultLocalQueueProvider.class, () -> new DefaultLocalQueueProvider(1000));
+            context.registerBean("testOutgoingTransportFactory", LocalQueueOutTransportFactory.class,
+                    () -> new LocalQueueOutTransportFactory(context.getBean(DefaultLocalQueueProvider.class)));
+            context.registerBean(SerializerConfiguration.class, () -> new SerializerConfiguration(Map.of(), properties));
+            context.register(ChannelConfiguration.class);
+            context.register(PublisherConfiguration.class);
+            context.refresh();
+
+            BlockingTaskExecutor executor = context.getBean(BlockingTaskExecutor.class);
+
+            assertThat(executor.parallelism()).isEqualTo(5);
+            assertThat(context.getBean(EventPublisher.class)).isNotNull();
+        }
+    }
+
+    @Test
+    @DisplayName("Should batch publish-result updates through the ack write batcher")
+    void shouldBatchPublishResultThroughAckWriteBatcher() {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            addInlinedPropertiesToEnvironment(context,
+                    "event-flow.enabled=true",
+                    "event-flow.publisher.enabled=true",
+                    "event-flow.publisher.lifecycle.enabled=true",
+                    "event-flow.publisher.lifecycle.retry.delivery.enabled=true",
+                    "event-flow.publisher.lifecycle.ack-db-batching.enabled=true");
+
+            EventFlowProperties properties = new EventFlowProperties();
+            properties.getPublisher().setEnabled(true);
+            properties.getPublisher().setTransactional(false);
+            properties.getPublisher().getLifecycle().setEnabled(true);
+            properties.getPublisher().getLifecycle().setServiceName("test-service");
+            properties.getPublisher().getLifecycle().getStore().setAutoInitSchema(true);
+            properties.getPublisher().getLifecycle().getRetry().getDelivery().setEnabled(true);
+            properties.getPublisher().getLifecycle().getAckDbBatching().setEnabled(true);
+
+            OutTransport transport = new OutTransport() {
+                @Override
+                public String name() {
+                    return "test";
+                }
+
+                @Override
+                public CompletableFuture<SendResult> send(Event event) {
+                    return CompletableFuture.completedFuture(SendResult.success("test"));
+                }
+            };
+            EventChannel channel = new InternalEventChannel(transport);
+
+            context.registerBean(EventFlowProperties.class, () -> properties);
+            context.registerBean(EventChannel.class, () -> channel);
+            context.registerBean(DataSource.class, () -> {
+                JdbcDataSource ds = new JdbcDataSource();
+                ds.setURL("jdbc:h2:mem:pub-publish-batch-" + UUID.randomUUID()
+                        + ";DB_CLOSE_DELAY=-1");
+                ds.setUser("sa");
+                return ds;
+            });
+            context.register(LifecycleConfiguration.class);
+            context.register(PublisherConfiguration.class);
+            context.refresh();
+
+            EventStore store = context.getBean(EventStore.class);
+            EventPublisher publisher = context.getBean(EventPublisher.class);
+            ManagedTestEvent event = new ManagedTestEvent();
+
+            publisher.publish(event).join();
+
+            await().atMost(Duration.ofSeconds(2)).until(() ->
+                    store.findById(event.eventId())
+                            .map(StoredEvent::status)
+                            .orElse(null) == EventStatus.PUBLISHED);
+        }
+    }
+
+    @io.github.vovten.eventflow.event.annotation.Event(lifecycle = EventLifecycle.MANAGED)
+    static class ManagedTestEvent extends AbstractTestEvent {
+        @Override
+        public Class<? extends Event> type() {
+            return ManagedTestEvent.class;
         }
     }
 

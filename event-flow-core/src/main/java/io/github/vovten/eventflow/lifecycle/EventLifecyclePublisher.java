@@ -1,6 +1,8 @@
 package io.github.vovten.eventflow.lifecycle;
 
+import io.github.vovten.eventflow.lifecycle.ack.AckWriteBatcher;
 import io.github.vovten.eventflow.lifecycle.ack.LifecycleAckEvent;
+import io.github.vovten.eventflow.lifecycle.ack.PublishedWrite;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
@@ -12,6 +14,7 @@ import io.github.vovten.eventflow.lifecycle.store.StoredEvent;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.retry.RetryMetadata;
 import io.github.vovten.eventflow.transport.SendResults;
+import io.github.vovten.eventflow.util.DbExecutors;
 import io.github.vovten.eventflow.util.EventUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
@@ -21,8 +24,6 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
-import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 /**
@@ -51,17 +52,24 @@ import java.util.stream.Collectors;
  * scheduled, because it would duplicate delivery to the destinations that already
  * received the event; an operator decides how to recover.
  * <p>
- * Lifecycle-store updates after a publish complete are executed on a dedicated
- * daemon executor ({@code event-flow-store-updater-*}), so transport completion
+ * Lifecycle-store updates after a publish complete are executed on a bounded
+ * virtual-thread executor ({@link DbExecutors}), so transport completion
  * threads (Kafka producer callbacks, Netty event loops) are never blocked by a
- * synchronous JDBC update.
+ * synchronous JDBC update and the number of blocking database tasks is capped.
+ * Spring wiring supplies a shared executor configured by
+ * {@code event-flow.publisher.db-executor.parallelism}; other callers get the
+ * default shared executor.
  * <p>
  * <b>Publish contract:</b> the future returned by {@link #publish(Event)}
- * completes with the transport {@link SendResults} as soon as delivery finishes.
- * The status transition that follows runs on the store updater, so it may be
- * applied <b>after</b> the future completes. Do not assert on the stored status
- * immediately after {@code join()}; rely on lifecycle acknowledgments or read
- * the store again when the persisted state matters.
+ * carries the transport {@link SendResults}. Its completion also covers the
+ * post-publish store-update callback: without batching the status transition
+ * has been applied when the future completes; with an active write batcher the
+ * write may only have been queued, so the stored status can still change after
+ * completion. Do not assert on the stored status immediately after
+ * {@code join()}; rely on lifecycle acknowledgments or read the store again
+ * when the persisted state matters. If a transactional/outbox decorator wraps
+ * this publisher, the future completes only after commit; do not call
+ * {@code join()} inside that transaction.
  *
  * @author Vladimir Aleshkov
  * @since 1.2.0
@@ -71,19 +79,6 @@ public final class EventLifecyclePublisher implements EventPublisher {
     private static final Logger log = LoggerFactory.getLogger(EventLifecyclePublisher.class);
 
     private static final String PUBLISHER_SERVICE_KEY = "pubSrv";
-
-    private static final AtomicInteger UPDATER_THREADS = new AtomicInteger();
-
-    /**
-     * Dedicated daemon executor for lifecycle-store updates. Transports may
-     * complete their publish future on an IO thread (Kafka producer callback,
-     * Netty event loop); a blocking JDBC update must never run there.
-     */
-    private static final Executor STORE_UPDATER = Executors.newCachedThreadPool(task -> {
-        Thread thread = new Thread(task, "event-flow-store-updater-" + UPDATER_THREADS.incrementAndGet());
-        thread.setDaemon(true);
-        return thread;
-    });
 
     /**
      * Statuses from which a retry publish may reset the event to {@code NEW}.
@@ -114,6 +109,8 @@ public final class EventLifecyclePublisher implements EventPublisher {
     private final LifecycleRepository lifecycleRepository;
     private final EventLifecyclePublisherOptions options;
     private final InsertStrategy insertStrategy;
+    private final Executor storeUpdater;
+    private final AckWriteBatcher publishResultBatcher;
 
     /**
      * Creates a new EventLifecyclePublisher with the standard lifecycle resolver.
@@ -212,8 +209,8 @@ public final class EventLifecyclePublisher implements EventPublisher {
      * @param service             the service name for ack filtering and retry ownership
      *                            (must not be blank when retry routing is enabled)
      * @param lifecycleResolver   the lifecycle resolver strategy (must not be null)
-     * @param lifecycleRepository transactional lifecycle facade, or null for legacy mode
-     * @param options             publisher retry options, or null for legacy mode
+     * @param lifecycleRepository transactional lifecycle facade, or null to disable durable retry routing
+     * @param options             publisher retry options, or null to disable durable retry routing
      */
     public EventLifecyclePublisher(EventPublisher origin, EventStore eventStore, String service,
                                    LifecycleResolver lifecycleResolver,
@@ -231,8 +228,8 @@ public final class EventLifecyclePublisher implements EventPublisher {
      * @param service             the service name for ack filtering and retry ownership
      *                            (must not be blank when retry routing is enabled)
      * @param lifecycleResolver   the lifecycle resolver strategy (must not be null)
-     * @param lifecycleRepository transactional lifecycle facade, or null for legacy mode
-     * @param options             publisher retry options, or null for legacy mode
+     * @param lifecycleRepository transactional lifecycle facade, or null to disable durable retry routing
+     * @param options             publisher retry options, or null to disable durable retry routing
      * @param insertStrategy      strategy used for the fresh-insert path
      */
     public EventLifecyclePublisher(EventPublisher origin, EventStore eventStore, String service,
@@ -240,6 +237,67 @@ public final class EventLifecyclePublisher implements EventPublisher {
                                    LifecycleRepository lifecycleRepository,
                                    EventLifecyclePublisherOptions options,
                                    InsertStrategy insertStrategy) {
+        this(origin, eventStore, service, lifecycleResolver, lifecycleRepository, options, insertStrategy,
+                DbExecutors.executor("event-flow-store-updater"));
+    }
+
+    /**
+     * Creates a retry-aware publisher with a custom lifecycle resolver, an
+     * explicit insert strategy and a caller-supplied store-update executor.
+     * <p>
+     * The executor must run blocking store updates away from transport
+     * completion threads. Spring wiring passes the shared publisher database
+     * executor so the concurrency limit is configured by
+     * {@code event-flow.publisher.db-executor.parallelism}.
+     *
+     * @param origin              the underlying publisher to delegate to
+     * @param eventStore          the event store for persistence
+     * @param service             the service name for ack filtering and retry ownership
+     *                            (must not be blank when retry routing is enabled)
+     * @param lifecycleResolver   the lifecycle resolver strategy (must not be null)
+     * @param lifecycleRepository transactional lifecycle facade, or null to disable durable retry routing
+     * @param options             publisher retry options, or null to disable durable retry routing
+     * @param insertStrategy      strategy used for the fresh-insert path
+     * @param storeUpdater        executor for blocking lifecycle-store updates (must not be null)
+     * @since 2.0.0
+     */
+    public EventLifecyclePublisher(EventPublisher origin, EventStore eventStore, String service,
+                                   LifecycleResolver lifecycleResolver,
+                                   LifecycleRepository lifecycleRepository,
+                                   EventLifecyclePublisherOptions options,
+                                   InsertStrategy insertStrategy,
+                                   Executor storeUpdater) {
+        this(origin, eventStore, service, lifecycleResolver, lifecycleRepository, options,
+                insertStrategy, storeUpdater, null);
+    }
+
+    /**
+     * Creates a retry-aware publisher that may batch post-publish status updates.
+     * <p>
+     * When {@code publishResultBatcher} is set, a successful publish submits a
+     * {@link PublishedWrite} so the {@code UPDATE PUBLISHED} is coalesced with
+     * acknowledgment transitions. When it is {@code null}, the update runs on
+     * the store updater thread as before.
+     *
+     * @param origin               the underlying publisher to delegate to
+     * @param eventStore           the event store for persistence
+     * @param service              the service name for ack filtering and retry ownership
+     *                             (must not be blank when retry routing is enabled)
+     * @param lifecycleResolver    the lifecycle resolver strategy (must not be null)
+     * @param lifecycleRepository  transactional lifecycle facade, or null to disable durable retry routing
+     * @param options              publisher retry options, or null to disable durable retry routing
+     * @param insertStrategy       strategy used for the fresh-insert path
+     * @param storeUpdater         executor for blocking lifecycle-store updates (must not be null)
+     * @param publishResultBatcher optional batcher for publish-result status updates
+     * @since 2.0.0
+     */
+    public EventLifecyclePublisher(EventPublisher origin, EventStore eventStore, String service,
+                                   LifecycleResolver lifecycleResolver,
+                                   LifecycleRepository lifecycleRepository,
+                                   EventLifecyclePublisherOptions options,
+                                   InsertStrategy insertStrategy,
+                                   Executor storeUpdater,
+                                   AckWriteBatcher publishResultBatcher) {
         this.service = service;
         this.origin = Objects.requireNonNull(origin, "origin must not be null");
         this.eventStore = Objects.requireNonNull(eventStore, "eventStore must not be null");
@@ -254,18 +312,23 @@ public final class EventLifecyclePublisher implements EventPublisher {
         this.lifecycleRepository = lifecycleRepository;
         this.options = options;
         this.insertStrategy = Objects.requireNonNull(insertStrategy, "insertStrategy must not be null");
+        this.storeUpdater = Objects.requireNonNull(storeUpdater, "storeUpdater must not be null");
+        this.publishResultBatcher = publishResultBatcher;
     }
 
     /**
      * Publishes the event and persists its lifecycle state.
      * <p>
-     * The returned future tracks transport delivery only. The persisted status
-     * may be updated after the future completes, on the dedicated store updater
-     * thread. A publish that is not eligible for retry completes with empty
-     * results and leaves the stored status unchanged.
+     * The returned future carries the transport result and completes after the
+     * post-publish store-update callback. Without batching the status transition
+     * has been applied by then; with an active write batcher the write may only
+     * be queued and the stored status can still change. A publish that is not
+     * eligible for retry completes with empty results and leaves the stored
+     * status unchanged.
      *
      * @param event the event to publish
-     * @return the delivery result; the lifecycle state is updated asynchronously
+     * @return the delivery result; lifecycle updates may still be in flight when
+     *         the future completes
      */
     @Override
     public CompletableFuture<SendResults> publish(Event event) {
@@ -328,17 +391,19 @@ public final class EventLifecyclePublisher implements EventPublisher {
                 UUID eventId = resolveEventId(event);
                 yield origin.publish(event)
                         .whenCompleteAsync((result, error) ->
-                                runStoreUpdate(eventId, () -> completePersistedRetry(eventId)), STORE_UPDATER);
+                                runStoreUpdate(eventId, () -> completePersistedRetry(eventId)), storeUpdater);
             }
             case MANAGED -> {
                 UUID eventId = resolveEventId(event);
+                String eventType = resolveEventType(event);
                 int attempt = RetryMetadata.attempt(event);
                 boolean schedulerInitiated = RetryMetadata.hasContext(event);
                 yield origin.publish(event)
                         .whenCompleteAsync((result, error) ->
                                         runStoreUpdate(eventId, () ->
-                                                updatePublishResult(eventId, attempt, schedulerInitiated, result, error)),
-                                STORE_UPDATER);
+                                                updatePublishResult(eventId, eventType, attempt,
+                                                        schedulerInitiated, result, error)),
+                                storeUpdater);
             }
         };
     }
@@ -480,7 +545,8 @@ public final class EventLifecyclePublisher implements EventPublisher {
                 EventUtils.toJson(event), resolveChannels(event), resolveProcessId(event), status);
     }
 
-    private void updatePublishResult(UUID eventId, int attempt, boolean schedulerInitiated,
+    private void updatePublishResult(UUID eventId, String eventType, int attempt,
+                                     boolean schedulerInitiated,
                                      SendResults result, Throwable error) {
         if (error != null) {
             updatePublishFailed(eventId, schedulerInitiated,
@@ -499,7 +565,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
         if (options != null && !options.requireAcceptedAck()) {
             acceptAfterPublish(eventId, attempt);
         } else {
-            markPublished(eventId);
+            markPublished(eventId, eventType, attempt);
         }
     }
 
@@ -539,7 +605,13 @@ public final class EventLifecyclePublisher implements EventPublisher {
                 result.getSuccessfulCount(), result.getTotalCount(), failed);
     }
 
-    private void markPublished(UUID eventId) {
+    private void markPublished(UUID eventId, String eventType, int attempt) {
+        if (publishResultBatcher != null) {
+            publishResultBatcher.submit(new PublishedWrite(eventId, eventType, attempt));
+            log.debug("Event {} publish result queued for batched persistence ({})",
+                    eventId, eventType);
+            return;
+        }
         boolean applied = eventStore.transitionStatus(
                 eventId, PUBLISH_RESULT_SOURCES, EventStatus.PUBLISHED, null);
         if (applied) {

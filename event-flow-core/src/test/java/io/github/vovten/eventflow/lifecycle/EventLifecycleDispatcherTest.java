@@ -8,7 +8,7 @@ import io.github.vovten.eventflow.transport.AsyncEventConsumer;
 import io.github.vovten.eventflow.dispatcher.EventDispatcher;
 import io.github.vovten.eventflow.dispatcher.HandlerResult;
 import io.github.vovten.eventflow.dispatcher.HandlerResults;
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.publisher.EventPublisher;
@@ -397,7 +397,7 @@ class EventLifecycleDispatcherTest {
         EventLifecycleDispatcher dispatcher = new EventLifecycleDispatcher(origin, ackPublisher);
         SuccessAck ackEvent = new SuccessAck(
                 UUID.randomUUID(), event.eventId(), "TestEvent", null,
-                List.of(), null, java.time.Instant.now());
+                List.of(), null, java.time.Instant.now(), RetryKind.PROCESSING, 1);
 
         dispatcher.dispatch(ackEvent).join();
 
@@ -542,7 +542,7 @@ class EventLifecycleDispatcherTest {
     }
 
     @io.github.vovten.eventflow.event.annotation.Event(lifecycle = EventLifecycle.MANAGED)
-    private static class TestEvent extends AbstractTraceableEvent {
+    private static class TestEvent extends AbstractTestEvent {
         private final String data;
 
         TestEvent(String data) {

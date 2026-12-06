@@ -2,7 +2,7 @@ package io.github.vovten.eventflow.registry;
 
 import io.github.vovten.eventflow.EventHandler;
 import io.github.vovten.eventflow.EventSubscriber;
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.support.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -179,7 +179,7 @@ class SpringEventSubscriberRegistryTest {
         }
     }
 
-    static class TestEvent extends AbstractTraceableEvent {
+    static class TestEvent extends AbstractTestEvent {
         @Override
         public Class<? extends Event> type() {
             return TestEvent.class;
@@ -197,7 +197,7 @@ class SpringEventSubscriberRegistryTest {
         }
     }
 
-    static class SpecificEvent extends AbstractTraceableEvent {
+    static class SpecificEvent extends AbstractTestEvent {
         @Override
         public Class<? extends Event> type() {
             return SpecificEvent.class;

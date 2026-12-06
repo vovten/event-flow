@@ -4,7 +4,6 @@ import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.channel.InternalEventChannel;
 import io.github.vovten.eventflow.lifecycle.EventLifecycle;
-import io.github.vovten.eventflow.util.EventUtils;
 
 import java.util.List;
 
@@ -51,17 +50,5 @@ public interface Event {
      */
     default EventLifecycle lifecycle() {
         return EventLifecycle.PERSISTED;
-    }
-
-    /**
-     * Returns the event as JSON string.
-     * Used for logging purposes.
-     *
-     * @return the event as JSON
-     * @deprecated Use {@code toString()} instead. This method will be removed in a future version.
-     */
-    @Deprecated(forRemoval = true)
-    default String asJson() {
-        return EventUtils.toJson(this);
     }
 }

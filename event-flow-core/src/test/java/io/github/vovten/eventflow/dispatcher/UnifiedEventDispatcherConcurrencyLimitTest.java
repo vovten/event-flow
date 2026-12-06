@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.dispatcher;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.EventSubscriber;
 import io.github.vovten.eventflow.registry.EventHandlerRegistry;
@@ -197,7 +197,7 @@ class UnifiedEventDispatcherConcurrencyLimitTest {
         }
     }
 
-    static class ConcurrencyTestEvent extends AbstractTraceableEvent {
+    static class ConcurrencyTestEvent extends AbstractTestEvent {
         private final int index;
 
         ConcurrencyTestEvent(int index) {

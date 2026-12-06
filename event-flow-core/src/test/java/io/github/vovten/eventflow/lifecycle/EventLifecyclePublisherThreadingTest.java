@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.lifecycle;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import io.github.vovten.eventflow.publisher.EventPublisher;
@@ -12,6 +12,8 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -61,7 +63,32 @@ class EventLifecyclePublisherThreadingTest {
                 .startsWith("event-flow-store-updater");
     }
 
-    static class TestEvent extends AbstractTraceableEvent {
+    @Test
+    @DisplayName("Should use the configured store updater executor")
+    void shouldUseConfiguredStoreUpdater() {
+        EventStore store = mock(EventStore.class);
+        when(store.findById(any())).thenReturn(Optional.empty());
+        when(store.transitionStatus(any(), anySet(), any(), any())).thenReturn(true);
+        AtomicBoolean executorUsed = new AtomicBoolean();
+        Executor storeUpdater = task -> {
+            executorUsed.set(true);
+            task.run();
+        };
+        EventPublisher origin = event -> CompletableFuture.completedFuture(
+                SendResults.of(List.of(SendResult.success("dest"))));
+
+        EventLifecyclePublisher publisher = new EventLifecyclePublisher(origin, store, "test-service",
+                LifecycleResolver.standard(), null, null,
+                EventLifecyclePublisher.InsertStrategy.AUTO, storeUpdater);
+
+        publisher.publish(new TestEvent()).join();
+
+        assertThat(executorUsed)
+                .as("Store updates must run on the caller-supplied executor")
+                .isTrue();
+    }
+
+    static class TestEvent extends AbstractTestEvent {
 
         TestEvent() {
             super();

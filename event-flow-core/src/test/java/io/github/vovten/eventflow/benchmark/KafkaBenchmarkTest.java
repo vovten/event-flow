@@ -4,7 +4,7 @@ import io.github.vovten.eventflow.EventListener;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.channel.ExternalEventChannel;
 import io.github.vovten.eventflow.dispatcher.UnifiedEventDispatcher;
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.publisher.ChannelEventPublisher;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.publisher.LoggingEventPublisher;
@@ -187,7 +187,7 @@ class KafkaBenchmarkTest {
         System.out.println("╚══════════════════════════════════════════════════════════════╝");
     }
 
-    static class BenchmarkEvent extends AbstractTraceableEvent {
+    static class BenchmarkEvent extends AbstractTestEvent {
         private String id;
         private String message;
 

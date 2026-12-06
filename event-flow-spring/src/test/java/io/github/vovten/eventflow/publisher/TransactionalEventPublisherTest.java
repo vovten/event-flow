@@ -10,6 +10,7 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -141,6 +142,32 @@ class TransactionalEventPublisherTest {
             assertThatThrownBy(future::join)
                     .hasCauseInstanceOf(EventPublisherException.class)
                     .hasRootCauseInstanceOf(IllegalStateException.class);
+        } finally {
+            TransactionSynchronizationManager.setActualTransactionActive(false);
+        }
+    }
+
+    @Test
+    @DisplayName("Should run after-commit publication on the configured deferred executor")
+    void shouldRunDeferredPublicationOnConfiguredExecutor() {
+        AtomicBoolean executorUsed = new AtomicBoolean(false);
+        Executor deferredExecutor = task -> {
+            executorUsed.set(true);
+            task.run();
+        };
+        EventPublisher origin = event -> CompletableFuture.completedFuture(SendResults.empty());
+        TransactionalEventPublisher publisher = new TransactionalEventPublisher(origin, deferredExecutor);
+
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            CompletableFuture<SendResults> future = publisher.publish(TestEvent.create("custom executor"));
+            TransactionSynchronizationManager.getSynchronizations().getFirst().afterCommit();
+
+            future.join();
+
+            assertThat(executorUsed)
+                    .as("After-commit publication must use the caller-supplied executor")
+                    .isTrue();
         } finally {
             TransactionSynchronizationManager.setActualTransactionActive(false);
         }

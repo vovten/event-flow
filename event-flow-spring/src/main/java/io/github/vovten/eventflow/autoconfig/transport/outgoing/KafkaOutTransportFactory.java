@@ -92,16 +92,7 @@ public class KafkaOutTransportFactory implements OutTransportFactory {
 
     @Override
     public void validate(EventFlowProperties.TransportConfig config) {
-        if (config.getServers() == null) {
-            throw new IllegalStateException(
-                    "Kafka transport requires 'servers' configuration (e.g., 'localhost:9092' or 'kafka1:9092,kafka2:9092')"
-            );
-        }
-        if (config.getTopics() == null) {
-            throw new IllegalStateException(
-                    "Kafka transport requires topics configuration"
-            );
-        }
+        KafkaTransportValidation.validateRequiredFields(config, "Kafka");
         // Resolving through the builder doubles as validation: an unknown or malformed
         // 'key' (including a missing bean reference) fails at startup, not on first send.
         createKeyResolver(config.getKey());

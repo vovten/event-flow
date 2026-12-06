@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.serialization.msgpack;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.serialization.EventSerializationException;
 import io.github.vovten.eventflow.serialization.json.JsonEventSerializer;
@@ -71,8 +71,8 @@ class MsgPackEventSerializerTest {
     }
 
     @Test
-    @DisplayName("Should serialize and deserialize AbstractTraceableEvent with all fields")
-    void shouldSerializeAndDeserializeAbstractTraceableEvent() {
+    @DisplayName("Should serialize and deserialize a traceable test event with all fields")
+    void shouldSerializeAndDeserializeTraceableTestEvent() {
         UUID fixedUid = UUID.randomUUID();
         UUID fixedProcessId = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
         Instant fixedInstant = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
@@ -136,7 +136,7 @@ class MsgPackEventSerializerTest {
         assertEquals(100, deserialized.nested.count);
     }
 
-    static class SimpleEvent extends AbstractTraceableEvent {
+    static class SimpleEvent extends AbstractTestEvent {
 
         public String id;
         public int value;
@@ -157,7 +157,7 @@ class MsgPackEventSerializerTest {
         }
     }
 
-    static class TraceableTestEvent extends AbstractTraceableEvent {
+    static class TraceableTestEvent extends AbstractTestEvent {
 
         public String data;
 
@@ -181,7 +181,7 @@ class MsgPackEventSerializerTest {
         }
     }
 
-    static class ComplexTraceableEvent extends AbstractTraceableEvent {
+    static class ComplexTraceableEvent extends AbstractTestEvent {
 
         public String data;
         public int value;

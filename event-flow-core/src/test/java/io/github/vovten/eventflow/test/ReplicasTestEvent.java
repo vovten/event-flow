@@ -1,6 +1,5 @@
 package io.github.vovten.eventflow.test;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.channel.ExternalEventChannel;
@@ -14,7 +13,7 @@ import java.util.UUID;
  * Test event for replicas dispatcher
  * @since 1.0.0
  */
-public class ReplicasTestEvent extends AbstractTraceableEvent {
+public class ReplicasTestEvent extends AbstractTestEvent {
 
     private String id;
     private String data;

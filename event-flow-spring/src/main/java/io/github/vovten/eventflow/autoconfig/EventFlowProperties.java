@@ -2,6 +2,7 @@ package io.github.vovten.eventflow.autoconfig;
 
 import io.github.vovten.eventflow.transport.incoming.KafkaInTransport;
 import io.github.vovten.eventflow.transport.incoming.kafka.KafkaOffsetCommitter;
+import io.github.vovten.eventflow.util.BlockingTaskExecutor;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.time.Duration;
@@ -186,6 +187,7 @@ public class EventFlowProperties {
         private LoggingConfig logging = new LoggingConfig();
         private RetryConfig retry = new RetryConfig();
         private LifecyclePublisherConfig lifecycle = new LifecyclePublisherConfig();
+        private DbExecutorConfig dbExecutor = new DbExecutorConfig();
         private List<ChannelConfig> channels = new ArrayList<>();
 
         public boolean isEnabled() {
@@ -236,12 +238,65 @@ public class EventFlowProperties {
             this.lifecycle = lifecycle;
         }
 
+        public DbExecutorConfig getDbExecutor() {
+            return dbExecutor;
+        }
+
+        public void setDbExecutor(DbExecutorConfig dbExecutor) {
+            this.dbExecutor = dbExecutor;
+        }
+
         public List<ChannelConfig> getChannels() {
             return channels;
         }
 
         public void setChannels(List<ChannelConfig> channels) {
             this.channels = channels;
+        }
+    }
+
+    /**
+     * Shared executor configuration for blocking publisher-side database work.
+     * <p>
+     * The same limit covers lifecycle-store updates and after-commit
+     * transactional/outbox dispatch. Keep it close to the JDBC connection pool
+     * size ({@code maximumPoolSize}): a much larger value only queues virtual
+     * threads on the pool, while a much smaller value leaves connections idle.
+     * For multi-instance deployments also respect the database's total
+     * connection limit.
+     * <p>
+     * The value is read once at startup; it is not hot-reloaded.
+     */
+    public static class DbExecutorConfig {
+
+        /**
+         * Maximum number of concurrent blocking publisher database tasks.
+         */
+        private int parallelism = BlockingTaskExecutor.DEFAULT_PARALLELISM;
+
+        public int getParallelism() {
+            return parallelism;
+        }
+
+        /**
+         * Sets the maximum number of concurrent blocking publisher database tasks.
+         *
+         * @param parallelism positive concurrency limit
+         * @throws IllegalArgumentException when {@code parallelism} is less than 1
+         */
+        public void setParallelism(int parallelism) {
+            if (parallelism < 1) {
+                throw new IllegalArgumentException(
+                        "event-flow.publisher.db-executor.parallelism must be >= 1, got " + parallelism);
+            }
+            this.parallelism = parallelism;
+        }
+
+        @Override
+        public String toString() {
+            return "DbExecutorConfig{" +
+                    "parallelism=" + parallelism +
+                    '}';
         }
     }
 
@@ -264,6 +319,7 @@ public class EventFlowProperties {
         private StoreConfig store = new StoreConfig();
         private PublisherRetryConfig retry = new PublisherRetryConfig();
         private CleanupConfig cleanup = new CleanupConfig();
+        private AckDbBatchingConfig ackDbBatching = new AckDbBatchingConfig();
 
         public boolean isEnabled() {
             return enabled;
@@ -305,6 +361,14 @@ public class EventFlowProperties {
             this.cleanup = cleanup;
         }
 
+        public AckDbBatchingConfig getAckDbBatching() {
+            return ackDbBatching;
+        }
+
+        public void setAckDbBatching(AckDbBatchingConfig ackDbBatching) {
+            this.ackDbBatching = ackDbBatching;
+        }
+
         @Override
         public String toString() {
             return "LifecyclePublisherConfig{" +
@@ -313,6 +377,7 @@ public class EventFlowProperties {
                     ", store=" + store +
                     ", retry=" + retry +
                     ", cleanup=" + cleanup +
+                    ", ackDbBatching=" + ackDbBatching +
                     '}';
         }
 
@@ -490,6 +555,94 @@ public class EventFlowProperties {
                         ", maxAge=" + maxAge +
                         ", batchSize=" + batchSize +
                         ", pauseBetweenBatches=" + pauseBetweenBatches +
+                        '}';
+            }
+        }
+
+        /**
+         * Batched persistence of lifecycle database writes.
+         * <p>
+         * Coalesces {@code SuccessAck}/{@code AcceptedAck} transitions and the
+         * post-publish {@code UPDATE PUBLISHED} into one transaction and one
+         * JDBC batch. Disabled by default; the batcher is only created when the
+         * active repository is JDBC and the database returns reliable
+         * per-statement batch update counts.
+         */
+        public static class AckDbBatchingConfig {
+            /**
+             * Enable batched lifecycle-write persistence.
+             */
+            private boolean enabled = false;
+
+            /**
+             * Maximum number of ack writes per JDBC batch.
+             */
+            private int maxBatchSize = 100;
+
+            /**
+             * Maximum delay before a partially filled batch is flushed.
+             */
+            private Duration flushInterval = Duration.ofMillis(10);
+
+            /**
+             * Per-worker queue capacity used for backpressure.
+             */
+            private int queueCapacity = 10_000;
+
+            /**
+             * Number of sharded workers; writes for one event id always land on
+             * the same worker.
+             */
+            private int workers = 1;
+
+            public boolean isEnabled() {
+                return enabled;
+            }
+
+            public void setEnabled(boolean enabled) {
+                this.enabled = enabled;
+            }
+
+            public int getMaxBatchSize() {
+                return maxBatchSize;
+            }
+
+            public void setMaxBatchSize(int maxBatchSize) {
+                this.maxBatchSize = maxBatchSize;
+            }
+
+            public Duration getFlushInterval() {
+                return flushInterval;
+            }
+
+            public void setFlushInterval(Duration flushInterval) {
+                this.flushInterval = flushInterval;
+            }
+
+            public int getQueueCapacity() {
+                return queueCapacity;
+            }
+
+            public void setQueueCapacity(int queueCapacity) {
+                this.queueCapacity = queueCapacity;
+            }
+
+            public int getWorkers() {
+                return workers;
+            }
+
+            public void setWorkers(int workers) {
+                this.workers = workers;
+            }
+
+            @Override
+            public String toString() {
+                return "AckDbBatchingConfig{" +
+                        "enabled=" + enabled +
+                        ", maxBatchSize=" + maxBatchSize +
+                        ", flushInterval=" + flushInterval +
+                        ", queueCapacity=" + queueCapacity +
+                        ", workers=" + workers +
                         '}';
             }
         }

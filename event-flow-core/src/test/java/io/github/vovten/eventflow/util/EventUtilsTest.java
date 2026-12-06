@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.util;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.lifecycle.EventLifecycle;
@@ -146,7 +146,7 @@ class EventUtilsTest {
         }
     }
 
-    static class SimpleEvent extends AbstractTraceableEvent {
+    static class SimpleEvent extends AbstractTestEvent {
         public String id;
         public int value;
 
@@ -166,7 +166,7 @@ class EventUtilsTest {
         }
     }
 
-    static class ComplexEvent extends AbstractTraceableEvent {
+    static class ComplexEvent extends AbstractTestEvent {
         public String orderId;
         public List<String> items;
         public Instant timestamp;

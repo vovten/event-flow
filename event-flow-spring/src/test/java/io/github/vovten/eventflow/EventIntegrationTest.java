@@ -2,6 +2,7 @@ package io.github.vovten.eventflow;
 
 import io.github.vovten.eventflow.channel.InternalEventChannel;
 import io.github.vovten.eventflow.event.Event;
+import io.github.vovten.eventflow.util.EventUtils;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -23,7 +24,7 @@ class EventIntegrationTest {
         TestEvent originalEvent = new TestEvent("Serialization test");
 
         // when
-        String json = originalEvent.asJson();
+        String json = EventUtils.toJson(originalEvent);
 
         // then
         assertNotNull(json);
@@ -70,8 +71,8 @@ class EventIntegrationTest {
         TestEvent event2 = new TestEvent(sameUid, sameProcessId, "same-id", "same-message", dateTime);
 
         // when
-        String json1 = event1.asJson();
-        String json2 = event2.asJson();
+        String json1 = EventUtils.toJson(event1);
+        String json2 = EventUtils.toJson(event2);
 
         // then
         assertEquals(json1, json2);

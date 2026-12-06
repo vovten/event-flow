@@ -4,7 +4,6 @@ import io.github.vovten.eventflow.autoconfig.EventFlowProperties;
 import io.github.vovten.eventflow.lifecycle.ack.AckHandler;
 import io.github.vovten.eventflow.lifecycle.retry.DeliveryRetryScheduler;
 import io.github.vovten.eventflow.lifecycle.EventCleanupScheduler;
-import io.github.vovten.eventflow.lifecycle.EventRetryScheduler;
 import io.github.vovten.eventflow.lifecycle.ack.FailureAck;
 import io.github.vovten.eventflow.retry.RetryKind;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
@@ -306,20 +305,6 @@ class LifecycleConfigurationTest {
             ctx.refresh();
 
             assertThat(ctx.getBeanNamesForType(ManualRetryFlagBridge.class)).isEmpty();
-        }
-    }
-
-    @Test
-    @DisplayName("Should not create the legacy EventRetryScheduler bean")
-    void shouldNotCreateLegacyScheduler() {
-        try (AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext()) {
-            addInlinedPropertiesToEnvironment(ctx,
-                    "event-flow.publisher.lifecycle.enabled=true");
-            ctx.registerBean("properties", EventFlowProperties.class, LifecycleConfigurationTest::inMemoryProps);
-            ctx.register(LifecycleConfiguration.class);
-            ctx.refresh();
-
-            assertThat(ctx.getBeanNamesForType(EventRetryScheduler.class)).isEmpty();
         }
     }
 

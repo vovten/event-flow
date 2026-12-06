@@ -1,7 +1,6 @@
 package io.github.vovten.eventflow.dispatcher;
 
-import io.github.vovten.eventflow.retry.FailureKind;
-import io.github.vovten.eventflow.util.ResultAggregate;
+import io.github.vovten.eventflow.internal.ResultAggregate;
 
 import java.util.List;
 import java.util.Objects;
@@ -179,17 +178,6 @@ public final class HandlerResults {
      */
     public boolean hasRetryableFailure() {
         return getFailures().stream().anyMatch(HandlerResult::retryable);
-    }
-
-    /**
-     * Returns whether there is at least one failure and every failure is permanent.
-     *
-     * @return true if all failures are permanent
-     */
-    public boolean hasOnlyPermanentFailures() {
-        List<HandlerResult> failures = getFailures();
-        return !failures.isEmpty()
-                && failures.stream().allMatch(r -> r.failureKind() == FailureKind.PERMANENT);
     }
 
     /**

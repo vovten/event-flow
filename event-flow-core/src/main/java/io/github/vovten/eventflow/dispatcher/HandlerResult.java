@@ -45,23 +45,6 @@ public record HandlerResult(
     }
 
     /**
-     * Legacy constructor retained for backward compatibility.
-     * <p>
-     * A legacy failure is treated as retryable with an exhausted local budget so
-     * that existing durable-retry behaviour is preserved.
-     *
-     * @param success      true if handler executed successfully
-     * @param handlerName  name of the handler
-     * @param error        exception if handler failed, null otherwise
-     * @param errorDetails error message if handler failed, null otherwise
-     */
-    public HandlerResult(boolean success, String handlerName, Throwable error, String errorDetails) {
-        this(success, handlerName, error, errorDetails,
-                success ? FailureKind.NONE : FailureKind.TRANSIENT_EXHAUSTED,
-                !success, 1, null, 0L);
-    }
-
-    /**
      * Creates a successful handler result with one attempt.
      *
      * @param handlerName name of the handler
@@ -84,8 +67,8 @@ public record HandlerResult(
     }
 
     /**
-     * Creates a legacy failed handler result. The failure is retryable and has
-     * no explicit policy context.
+     * Creates a failed handler result that is retryable and has no explicit
+     * policy context.
      *
      * @param handlerName name of the handler
      * @param error       exception that caused the failure
@@ -97,7 +80,7 @@ public record HandlerResult(
     }
 
     /**
-     * Creates a legacy failed handler result without an exception.
+     * Creates a failed handler result without an exception.
      *
      * @param handlerName  name of the handler
      * @param errorDetails error message

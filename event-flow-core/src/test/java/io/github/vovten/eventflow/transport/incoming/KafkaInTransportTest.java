@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.transport.incoming;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.serialization.EventSerializerFactory;
 import io.github.vovten.eventflow.serialization.json.JsonEventSerializer;
@@ -925,7 +925,7 @@ class KafkaInTransportTest {
                 .orElse(-1L);
     }
 
-    static class TestEvent extends AbstractTraceableEvent {
+    static class TestEvent extends AbstractTestEvent {
         public String id;
         public String message;
 
