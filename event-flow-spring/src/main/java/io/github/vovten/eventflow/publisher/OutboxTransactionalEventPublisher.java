@@ -30,6 +30,13 @@ import java.util.concurrent.Executor;
  * and immediate after-commit dispatch without polling on the happy path.
  * <p>
  * When no transaction is active, publishing is delegated to the wrapped publisher as-is.
+ * <p>
+ * <b>Important: do not block on the returned future inside the transaction.</b>
+ * The future completes only after the transaction commits and the deferred
+ * dispatch runs. Calling {@link java.util.concurrent.CompletableFuture#join()}
+ * or {@code get()} inside the transaction deadlocks, because the transaction
+ * cannot commit until the method returns. Use {@code whenComplete}/
+ * {@code thenAccept} callbacks, or await the result outside the transaction.
  */
 public class OutboxTransactionalEventPublisher implements EventPublisher {
 

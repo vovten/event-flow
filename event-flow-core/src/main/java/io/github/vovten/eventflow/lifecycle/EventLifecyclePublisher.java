@@ -61,11 +61,15 @@ import java.util.stream.Collectors;
  * default shared executor.
  * <p>
  * <b>Publish contract:</b> the future returned by {@link #publish(Event)}
- * completes with the transport {@link SendResults} as soon as delivery finishes.
- * The status transition that follows runs on the store updater, so it may be
- * applied <b>after</b> the future completes. Do not assert on the stored status
- * immediately after {@code join()}; rely on lifecycle acknowledgments or read
- * the store again when the persisted state matters.
+ * carries the transport {@link SendResults}. Its completion also covers the
+ * post-publish store-update callback: without batching the status transition
+ * has been applied when the future completes; with an active write batcher the
+ * write may only have been queued, so the stored status can still change after
+ * completion. Do not assert on the stored status immediately after
+ * {@code join()}; rely on lifecycle acknowledgments or read the store again
+ * when the persisted state matters. If a transactional/outbox decorator wraps
+ * this publisher, the future completes only after commit; do not call
+ * {@code join()} inside that transaction.
  *
  * @author Vladimir Aleshkov
  * @since 1.2.0
@@ -315,13 +319,16 @@ public final class EventLifecyclePublisher implements EventPublisher {
     /**
      * Publishes the event and persists its lifecycle state.
      * <p>
-     * The returned future tracks transport delivery only. The persisted status
-     * may be updated after the future completes, on the dedicated store updater
-     * thread. A publish that is not eligible for retry completes with empty
-     * results and leaves the stored status unchanged.
+     * The returned future carries the transport result and completes after the
+     * post-publish store-update callback. Without batching the status transition
+     * has been applied by then; with an active write batcher the write may only
+     * be queued and the stored status can still change. A publish that is not
+     * eligible for retry completes with empty results and leaves the stored
+     * status unchanged.
      *
      * @param event the event to publish
-     * @return the delivery result; the lifecycle state is updated asynchronously
+     * @return the delivery result; lifecycle updates may still be in flight when
+     *         the future completes
      */
     @Override
     public CompletableFuture<SendResults> publish(Event event) {

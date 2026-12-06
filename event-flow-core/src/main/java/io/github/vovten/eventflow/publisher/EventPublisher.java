@@ -14,6 +14,14 @@ import java.util.concurrent.CompletableFuture;
  * <p>
  * Implementations handle event delivery to configured channels (internal queues, external brokers).
  * Publishing is always asynchronous to avoid blocking the caller.
+ * <p>
+ * <b>Do not block on the returned future inside a transaction.</b>
+ * Transactional and outbox decorators complete the future only after the
+ * enclosing transaction commits. Calling {@link CompletableFuture#join()} or
+ * {@code get()} from within that transaction deadlocks: the method cannot
+ * return until the future completes, and the future cannot complete until the
+ * transaction commits. Use {@code thenAccept}/{@code whenComplete} callbacks,
+ * or await the result outside the transaction.
  *
  * @author Vladimir Aleshkov
  * @since 1.0.0
@@ -24,10 +32,12 @@ public interface EventPublisher {
      * Publish the event asynchronously.
      * <p>
      * The returned future completes with the transport delivery result. A
-     * lifecycle-tracking decorator may persist the event state on a separate
-     * thread, so the stored status is not guaranteed to reflect the outcome when
-     * the future completes. Use lifecycle acknowledgments (or read the store
-     * again) when the persisted state matters.
+     * lifecycle-tracking decorator may persist or batch the event state on a
+     * separate thread, so the stored status is not guaranteed to reflect the
+     * outcome when the future completes. Use lifecycle acknowledgments (or read
+     * the store again) when the persisted state matters. When a transactional
+     * or outbox decorator is active, this future completes only after the
+     * transaction commits — see the type-level note on blocking.
      *
      * @param event the event to publish
      * @return CompletableFuture that completes with SendResults
