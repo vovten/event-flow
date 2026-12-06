@@ -230,7 +230,8 @@ class AckHandlerTest {
     void shouldDeclareEventTypes() {
         List<Class<?>> events = handler.events();
         assertThat(events).containsExactlyInAnyOrder(
-                AcceptedAck.class, NoHandlerAck.class, SuccessAck.class, FailureAck.class);
+                AcceptedAck.class, NoHandlerAck.class, SuccessAck.class, FailureAck.class,
+                AckBatchEvent.class);
     }
 
     @Test

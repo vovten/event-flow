@@ -121,13 +121,15 @@ public final class AckHandler implements EventSubscriber {
 
     @Override
     public List<Class<?>> events() {
-        return List.of(AcceptedAck.class, NoHandlerAck.class, SuccessAck.class, FailureAck.class);
+        return List.of(AcceptedAck.class, NoHandlerAck.class, SuccessAck.class, FailureAck.class,
+                AckBatchEvent.class);
     }
 
     @Override
     public void onEvent(Event event) {
         try {
             switch (event) {
+                case AckBatchEvent batch -> batch.acks().forEach(this::onEvent);
                 case AcceptedAck acceptedAck -> handle(acceptedAck);
                 case NoHandlerAck noHandlerAck -> handle(noHandlerAck);
                 case SuccessAck successAck -> handle(successAck);
