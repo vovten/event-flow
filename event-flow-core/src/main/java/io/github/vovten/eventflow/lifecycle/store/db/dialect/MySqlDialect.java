@@ -11,9 +11,9 @@ package io.github.vovten.eventflow.lifecycle.store.db.dialect;
  * @author Vladimir Aleshkov
  * @since 1.2.0
  */
-public class MySqlDialect implements SqlDialect {
+final class MySqlDialect implements SqlDialect {
 
-    public static final SqlDialect INSTANCE = new MySqlDialect();
+    static final SqlDialect INSTANCE = new MySqlDialect();
 
     protected MySqlDialect() {
     }

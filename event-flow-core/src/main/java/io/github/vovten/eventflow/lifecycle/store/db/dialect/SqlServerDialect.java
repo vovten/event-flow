@@ -11,9 +11,9 @@ package io.github.vovten.eventflow.lifecycle.store.db.dialect;
  * @author Vladimir Aleshkov
  * @since 1.2.0
  */
-public class SqlServerDialect implements SqlDialect {
+final class SqlServerDialect implements SqlDialect {
 
-    public static final SqlDialect INSTANCE = new SqlServerDialect();
+    static final SqlDialect INSTANCE = new SqlServerDialect();
 
     protected SqlServerDialect() {
     }

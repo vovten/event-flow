@@ -13,8 +13,8 @@ import io.github.vovten.eventflow.lifecycle.retry.store.jdbc.JdbcEventRetryStore
 import io.github.vovten.eventflow.lifecycle.store.EventStatus;
 import io.github.vovten.eventflow.lifecycle.store.StoredEvent;
 import io.github.vovten.eventflow.lifecycle.store.db.JdbcEventStore;
-import io.github.vovten.eventflow.lifecycle.store.db.dialect.H2Dialect;
-import io.github.vovten.eventflow.lifecycle.store.db.dialect.MySqlDialect;
+import io.github.vovten.eventflow.lifecycle.store.db.dialect.DatabaseDialect;
+import io.github.vovten.eventflow.lifecycle.store.db.dialect.SqlDialect;
 import io.github.vovten.eventflow.retry.RetryKind;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.AfterEach;
@@ -338,8 +338,8 @@ class JdbcLifecycleRepositoryAckBatchTest {
     @DisplayName("Should report reliable batch update counts for H2 and not for MySQL")
     void shouldReportBatchUpdateCountCapability() {
         assertThat(eventStore.supportsBatchUpdateCounts()).isTrue();
-        assertThat(H2Dialect.INSTANCE.batchUpdateCountsReliable()).isTrue();
-        assertThat(MySqlDialect.INSTANCE.batchUpdateCountsReliable()).isFalse();
+        assertThat(SqlDialect.forDialect(DatabaseDialect.H2).batchUpdateCountsReliable()).isTrue();
+        assertThat(SqlDialect.forDialect(DatabaseDialect.MYSQL).batchUpdateCountsReliable()).isFalse();
     }
 
     @Test

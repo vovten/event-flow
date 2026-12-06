@@ -25,10 +25,8 @@ import org.springframework.context.annotation.Configuration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Function;
 
 import static java.util.stream.Collectors.joining;
-import static java.util.stream.Collectors.toMap;
 
 /**
  * Auto-configuration for event publisher.
@@ -48,7 +46,7 @@ public class PublisherConfiguration {
     public PublisherConfiguration(EventFlowProperties properties,
                                   List<OutTransportFactory> publisherTransportFactories) {
         this.properties = properties;
-        this.publisherTransportFactories = collect(publisherTransportFactories);
+        this.publisherTransportFactories = TransportFactories.collect(publisherTransportFactories);
         log.info("Registered publisher transport factories: {}", this.publisherTransportFactories.keySet());
     }
 
@@ -193,23 +191,4 @@ public class PublisherConfiguration {
         log.info(msg, eventChannels.size(), channelNames);
     }
 
-    /**
-     * Collect unique map of publisher transport factories.
-     *
-     * @param publisherTransportFactories list of factories
-     * @return map of factories by type
-     */
-    private static Map<String, OutTransportFactory> collect(List<OutTransportFactory> publisherTransportFactories) {
-        return publisherTransportFactories.stream()
-                .collect(toMap(
-                        OutTransportFactory::getName,
-                        Function.identity(),
-                        (existing, replacement) -> {
-                            throw new IllegalStateException(
-                                    "Duplicate publisher transport factory for type '" + existing.getName()
-                                            + "': " + existing.getClass().getName()
-                                            + " and " + replacement.getClass().getName());
-                        }
-                ));
-    }
 }

@@ -24,7 +24,7 @@ import java.util.UUID;
  * @author Vladimir Aleshkov
  * @since 1.4.0
  */
-public final class RetryTaskMapper {
+final class RetryTaskMapper {
 
     private static final Calendar UTC = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
 
@@ -35,7 +35,7 @@ public final class RetryTaskMapper {
      *
      * @param uuidType UUID storage strategy
      */
-    public RetryTaskMapper(UuidType uuidType) {
+    RetryTaskMapper(UuidType uuidType) {
         this.uuidType = uuidType;
     }
 
@@ -46,7 +46,7 @@ public final class RetryTaskMapper {
      * @param task retry task
      * @throws SQLException on JDBC error
      */
-    public void setInsertParameters(PreparedStatement ps, RetryTask task) throws SQLException {
+    void setInsertParameters(PreparedStatement ps, RetryTask task) throws SQLException {
         setUuid(ps, 1, task.eventId());
         ps.setString(2, task.service());
         ps.setString(3, task.retryKind().name());
@@ -70,7 +70,7 @@ public final class RetryTaskMapper {
      * @param task retry task
      * @throws SQLException on JDBC error
      */
-    public void setUpdateParameters(PreparedStatement ps, RetryTask task) throws SQLException {
+    void setUpdateParameters(PreparedStatement ps, RetryTask task) throws SQLException {
         ps.setString(1, task.service());
         ps.setInt(2, task.attempt());
         ps.setString(3, task.state().name());
@@ -93,7 +93,7 @@ public final class RetryTaskMapper {
      * @return the retry task
      * @throws SQLException on JDBC error
      */
-    public RetryTask mapRow(ResultSet rs) throws SQLException {
+    RetryTask mapRow(ResultSet rs) throws SQLException {
         return new RetryTask(
                 getUuid(rs, "event_id"),
                 rs.getString("service"),
@@ -119,7 +119,7 @@ public final class RetryTaskMapper {
      * @param instant timestamp value
      * @throws SQLException on JDBC error
      */
-    public void setTimestamp(PreparedStatement ps, int index, Instant instant) throws SQLException {
+    void setTimestamp(PreparedStatement ps, int index, Instant instant) throws SQLException {
         ps.setTimestamp(index, Timestamp.from(instant), UTC);
     }
 
@@ -131,7 +131,7 @@ public final class RetryTaskMapper {
      * @param instant timestamp value, may be null
      * @throws SQLException on JDBC error
      */
-    public void setOptionalTimestamp(PreparedStatement ps, int index, Instant instant) throws SQLException {
+    void setOptionalTimestamp(PreparedStatement ps, int index, Instant instant) throws SQLException {
         if (instant != null) {
             setTimestamp(ps, index, instant);
         } else {
@@ -147,7 +147,7 @@ public final class RetryTaskMapper {
      * @param uuid  UUID value
      * @throws SQLException on JDBC error
      */
-    public void setUuid(PreparedStatement ps, int index, UUID uuid) throws SQLException {
+    void setUuid(PreparedStatement ps, int index, UUID uuid) throws SQLException {
         if (uuidType == UuidType.NATIVE) {
             ps.setObject(index, uuid);
         } else {
@@ -163,7 +163,7 @@ public final class RetryTaskMapper {
      * @return UUID value
      * @throws SQLException on JDBC error
      */
-    public UUID getUuid(ResultSet rs, String column) throws SQLException {
+    UUID getUuid(ResultSet rs, String column) throws SQLException {
         if (uuidType == UuidType.NATIVE) {
             return rs.getObject(column, UUID.class);
         }
@@ -188,7 +188,7 @@ public final class RetryTaskMapper {
      * @param value string value, may be null
      * @throws SQLException on JDBC error
      */
-    public void setOptionalString(PreparedStatement ps, int index, String value) throws SQLException {
+    void setOptionalString(PreparedStatement ps, int index, String value) throws SQLException {
         if (value != null) {
             ps.setString(index, value);
         } else {

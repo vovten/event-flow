@@ -9,7 +9,7 @@ import io.github.vovten.eventflow.lifecycle.retry.repository.jdbc.JdbcLifecycleR
 import io.github.vovten.eventflow.lifecycle.retry.store.jdbc.JdbcEventRetryStore;
 import io.github.vovten.eventflow.lifecycle.store.db.JdbcEventStore;
 import io.github.vovten.eventflow.lifecycle.store.db.UuidType;
-import io.github.vovten.eventflow.lifecycle.store.db.dialect.H2Dialect;
+import io.github.vovten.eventflow.lifecycle.store.db.dialect.DatabaseDialect;
 import io.github.vovten.eventflow.lifecycle.store.db.dialect.SqlDialect;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.transport.SendResults;
@@ -169,7 +169,7 @@ class AckDbBatchingConfigurationTest {
                         return false;
                     }
                     try {
-                        return method.invoke(H2Dialect.INSTANCE, args);
+                        return method.invoke(SqlDialect.forDialect(DatabaseDialect.H2), args);
                     } catch (InvocationTargetException e) {
                         throw e.getCause();
                     }

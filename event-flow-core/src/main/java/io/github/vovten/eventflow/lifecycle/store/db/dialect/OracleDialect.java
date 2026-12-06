@@ -12,9 +12,9 @@ import io.github.vovten.eventflow.lifecycle.store.db.UuidType;
  * @author Vladimir Aleshkov
  * @since 1.2.0
  */
-public class OracleDialect implements SqlDialect {
+final class OracleDialect implements SqlDialect {
 
-    public static final SqlDialect INSTANCE = new OracleDialect();
+    static final SqlDialect INSTANCE = new OracleDialect();
 
     protected OracleDialect() {
     }

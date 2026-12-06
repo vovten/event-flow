@@ -2,7 +2,6 @@ package io.github.vovten.eventflow.lifecycle.retry;
 
 import io.github.vovten.eventflow.lifecycle.retry.payload.PayloadFailure;
 import java.time.Duration;
-import java.util.Objects;
 
 /**
  * Configuration for the {@link DeliveryRetryScheduler}.
@@ -55,57 +54,7 @@ public record DeliveryRetryOptions(
     }
 
     public DeliveryRetryOptions {
-        if (service == null || service.isBlank()) {
-            throw new IllegalArgumentException("service must not be null or blank");
-        }
-        Objects.requireNonNull(interval, "interval must not be null");
-        Objects.requireNonNull(ackTimeout, "ackTimeout must not be null");
-        Objects.requireNonNull(retryDelay, "retryDelay must not be null");
-        Objects.requireNonNull(maxRetryDelay, "maxRetryDelay must not be null");
-        if (interval.isZero() || interval.isNegative()) {
-            throw new IllegalArgumentException("interval must be positive");
-        }
-        if (ackTimeout.isZero() || ackTimeout.isNegative()) {
-            throw new IllegalArgumentException("ackTimeout must be positive");
-        }
-        if (retryDelay.isNegative()) {
-            throw new IllegalArgumentException("retryDelay must not be negative");
-        }
-        if (!Double.isFinite(multiplier) || multiplier < 1.0) {
-            throw new IllegalArgumentException("multiplier must be >= 1.0");
-        }
-        if (!Double.isFinite(jitter) || jitter < 0.0 || jitter > 1.0) {
-            throw new IllegalArgumentException("jitter must be between 0 and 1");
-        }
-        if (maxRetryDelay.compareTo(retryDelay) < 0) {
-            throw new IllegalArgumentException("maxRetryDelay must not be shorter than retryDelay");
-        }
-        if (maxRetries < 0) {
-            throw new IllegalArgumentException("maxRetries must be >= 0");
-        }
-        if (batchSize <= 0) {
-            throw new IllegalArgumentException("batchSize must be positive");
-        }
-        if (payloadRetryThreshold < 1) {
-            throw new IllegalArgumentException("payloadRetryThreshold must be >= 1");
-        }
-    }
-
-    /**
-     * Computes the exponential backoff for a failed attempt.
-     * <p>
-     * The delay is {@code min(retryDelay × multiplier^(attempt-1), maxRetryDelay)}.
-     *
-     * @param attempt 1-based attempt number that failed
-     * @return the backoff delay
-     * @throws IllegalArgumentException if {@code attempt} is less than 1
-     */
-    public Duration backoff(int attempt) {
-        if (attempt < 1) {
-            throw new IllegalArgumentException("attempt must be >= 1");
-        }
-        double millis = retryDelay.toMillis() * Math.pow(multiplier, attempt - 1);
-        long capped = Math.min((long) millis, maxRetryDelay.toMillis());
-        return Duration.ofMillis(capped);
+        RetryOptionsValidator.validate(service, interval, ackTimeout, retryDelay, multiplier, jitter,
+                maxRetryDelay, maxRetries, batchSize, payloadRetryThreshold);
     }
 }

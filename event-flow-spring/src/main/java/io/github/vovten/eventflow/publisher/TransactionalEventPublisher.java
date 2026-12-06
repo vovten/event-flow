@@ -10,7 +10,6 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 
 /**
@@ -180,20 +179,11 @@ public class TransactionalEventPublisher implements EventPublisher {
         origin.publish(event).whenComplete((results, error) -> {
             if (error != null) {
                 resultFuture.completeExceptionally(
-                        asPublisherException("Deferred event publication failed", error));
+                        PublisherExceptions.asPublisherException("Deferred event publication failed", error));
                 return;
             }
             resultFuture.complete(results);
         });
-    }
-
-    private static EventPublisherException asPublisherException(String message, Throwable error) {
-        Throwable cause = error instanceof CompletionException && error.getCause() != null
-                ? error.getCause()
-                : error;
-        return cause instanceof EventPublisherException publisherException
-                ? publisherException
-                : new EventPublisherException(message, cause);
     }
 
     /**

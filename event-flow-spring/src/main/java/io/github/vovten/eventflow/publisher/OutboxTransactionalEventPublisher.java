@@ -11,7 +11,6 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 
 /**
@@ -127,20 +126,11 @@ public class OutboxTransactionalEventPublisher implements EventPublisher {
                                   EventLifecyclePublisher.PersistDecision decision) {
         lifecyclePublisher.dispatchPhase(decision).whenComplete((results, error) -> {
             if (error != null) {
-                resultFuture.completeExceptionally(asPublisherException("Deferred outbox dispatch failed", error));
+                resultFuture.completeExceptionally(PublisherExceptions.asPublisherException("Deferred outbox dispatch failed", error));
                 return;
             }
             resultFuture.complete(results);
         });
-    }
-
-    private static EventPublisherException asPublisherException(String message, Throwable error) {
-        Throwable cause = error instanceof CompletionException && error.getCause() != null
-                ? error.getCause()
-                : error;
-        return cause instanceof EventPublisherException publisherException
-                ? publisherException
-                : new EventPublisherException(message, cause);
     }
 
     private static final class DeferredOutboxSynchronization implements TransactionSynchronization {

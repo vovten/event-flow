@@ -27,7 +27,6 @@ class ResolvedRetryPolicyTest {
         assertThat(policy.multiplier()).isEqualTo(2.0);
         assertThat(policy.maxDelay()).isEqualTo(Duration.ofMinutes(10));
         assertThat(policy.jitter()).isEqualTo(0.5);
-        assertThat(policy.hasRetries()).isTrue();
     }
 
     @Test

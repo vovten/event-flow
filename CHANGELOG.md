@@ -44,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `StoredEvent.isReadyForRetry(Duration)` — removed together with the legacy scheduler; durable backoff is computed by the retry store.
 - `EventStore.recordRetryFailure(UUID, String)` — removed from the SPI together with its JDBC/in-memory/dialect/mapper implementations; it was only used by the legacy scheduler.
 - `ResultAggregate` moved from `io.github.vovten.eventflow.util` to `io.github.vovten.eventflow.internal`; it is an internal implementation detail, not a supported public API.
+- Dead API removed: `EventDispatcherException`, `LocalQueueProvider` (local-queue transports take a `BlockingDeque` directly), `EventPublisherBuilder.isLifecycleAware()`, `DbExecutors.parallelismLimit()`, `EventSerializerFactory.getDefault()` (use `getJson()`), `EventTypeRegistry.getAllowedClasses()`, `SpringEventListenerRegistry.getScanPackage()`, `HandlerResults.hasOnlyPermanentFailures()` and `ResolvedRetryPolicy.hasRetries()`.
+- Built-in `SqlDialect` implementations and `RetryTaskMapper` are now package-private implementation details; use `SqlDialect.forDialect(DatabaseDialect)` to obtain a dialect.
 
 ### Migration from 1.3.x
 

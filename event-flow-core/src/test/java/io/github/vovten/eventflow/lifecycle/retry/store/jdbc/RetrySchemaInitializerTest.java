@@ -1,7 +1,8 @@
 package io.github.vovten.eventflow.lifecycle.retry.store.jdbc;
 
 import io.github.vovten.eventflow.lifecycle.store.db.UuidType;
-import io.github.vovten.eventflow.lifecycle.store.db.dialect.H2Dialect;
+import io.github.vovten.eventflow.lifecycle.store.db.dialect.DatabaseDialect;
+import io.github.vovten.eventflow.lifecycle.store.db.dialect.SqlDialect;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -96,7 +97,7 @@ class RetrySchemaInitializerTest {
     }
 
     private RetrySchemaInitializer initializer(String tableName) {
-        return new RetrySchemaInitializer(dataSource, tableName, H2Dialect.INSTANCE, UuidType.NATIVE);
+        return new RetrySchemaInitializer(dataSource, tableName, SqlDialect.forDialect(DatabaseDialect.H2), UuidType.NATIVE);
     }
 
     private boolean tableExists(String tableName) throws SQLException {

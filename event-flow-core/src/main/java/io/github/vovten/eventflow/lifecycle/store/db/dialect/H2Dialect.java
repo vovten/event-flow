@@ -12,9 +12,9 @@ import io.github.vovten.eventflow.lifecycle.store.db.UuidType;
  * @author Vladimir Aleshkov
  * @since 1.2.0
  */
-public class H2Dialect implements SqlDialect {
+final class H2Dialect implements SqlDialect {
 
-    public static final SqlDialect INSTANCE = new H2Dialect();
+    static final SqlDialect INSTANCE = new H2Dialect();
 
     protected H2Dialect() {
     }

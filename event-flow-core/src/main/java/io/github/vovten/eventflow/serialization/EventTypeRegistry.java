@@ -115,15 +115,6 @@ public final class EventTypeRegistry {
     }
 
     /**
-     * Get all allowed event classes.
-     *
-     * @return unmodifiable set of allowed event classes
-     */
-    public static Set<Class<? extends Event>> getAllowedClasses() {
-        return Collections.unmodifiableSet(ALLOWED_CLASSES);
-    }
-
-    /**
      * Clear all allowed packages and classes, then reset to defaults.
      * <p>
      * Package-private method intended for testing purposes only.

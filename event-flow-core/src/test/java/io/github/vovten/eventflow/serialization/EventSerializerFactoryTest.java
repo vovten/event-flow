@@ -285,7 +285,6 @@ class EventSerializerFactoryTest {
 
         assertThrows(EventSerializationException.class, empty::getJson);
         assertThrows(EventSerializationException.class, empty::getMsgPack);
-        assertThrows(EventSerializationException.class, empty::getDefault);
     }
 
     @Test

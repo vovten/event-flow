@@ -8,7 +8,8 @@ import io.github.vovten.eventflow.lifecycle.EventLifecycle;
 import io.github.vovten.eventflow.lifecycle.store.EventStatus;
 import io.github.vovten.eventflow.lifecycle.store.db.JdbcEventStore;
 import io.github.vovten.eventflow.lifecycle.store.db.SchemaInitializer;
-import io.github.vovten.eventflow.lifecycle.store.db.dialect.H2Dialect;
+import io.github.vovten.eventflow.lifecycle.store.db.dialect.DatabaseDialect;
+import io.github.vovten.eventflow.lifecycle.store.db.dialect.SqlDialect;
 import io.github.vovten.eventflow.transport.OutTransport;
 import io.github.vovten.eventflow.transport.SendResult;
 import io.github.vovten.eventflow.transport.SendResults;
@@ -42,7 +43,7 @@ class OutboxTransactionalJdbcIntegrationTest {
         dataSource.setURL("jdbc:h2:mem:outbox-it-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
         dataSource.setUser("sa");
         dataSource.setPassword("");
-        new SchemaInitializer(dataSource, "event_store", H2Dialect.INSTANCE, io.github.vovten.eventflow.lifecycle.store.db.UuidType.NATIVE).ensureSchema();
+        new SchemaInitializer(dataSource, "event_store", SqlDialect.forDialect(DatabaseDialect.H2), io.github.vovten.eventflow.lifecycle.store.db.UuidType.NATIVE).ensureSchema();
 
         DataSourceTransactionManager tm = new DataSourceTransactionManager(dataSource);
         tx = new TransactionTemplate(tm);

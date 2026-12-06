@@ -2,7 +2,6 @@ package io.github.vovten.eventflow.lifecycle.store.db;
 
 import io.github.vovten.eventflow.lifecycle.retry.store.jdbc.RetrySchemaInitializer;
 import io.github.vovten.eventflow.lifecycle.store.db.dialect.DatabaseDialect;
-import io.github.vovten.eventflow.lifecycle.store.db.dialect.OracleDialect;
 import io.github.vovten.eventflow.lifecycle.store.db.dialect.SqlDialect;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -80,7 +79,7 @@ class SchemaUuidTypeTest {
     @Test
     @DisplayName("DEFECT-2.2: Dialect default maps NATIVE to UUID and BINARY to BINARY(16)")
     void shouldExposeUuidDdlTypePerDialect() {
-        assertThat(OracleDialect.INSTANCE.uuidDdlType(UuidType.BINARY)).isEqualTo("RAW(16)");
+        assertThat(SqlDialect.forDialect(DatabaseDialect.ORACLE).uuidDdlType(UuidType.BINARY)).isEqualTo("RAW(16)");
         assertThat(SqlDialect.forDialect(DatabaseDialect.POSTGRESQL).uuidDdlType(UuidType.NATIVE))
                 .isEqualTo("UUID");
         assertThat(SqlDialect.forDialect(DatabaseDialect.MYSQL).uuidDdlType(UuidType.BINARY))

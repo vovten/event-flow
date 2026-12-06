@@ -433,15 +433,6 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
     }
 
     /**
-     * Returns true when a lifecycle publisher instance was created by this builder.
-     *
-     * @return {@code true} if lifecycle publisher exists
-     */
-    protected boolean isLifecycleAware() {
-        return lifecyclePublisher != null;
-    }
-
-    /**
      * Returns true when lifecycle-aware publishing is configured for this builder.
      *
      * @return {@code true} when lifecycle store configuration is present

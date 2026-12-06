@@ -65,9 +65,19 @@ public interface RetrySchedulerOptions {
 
     /**
      * Computes the exponential backoff for a failed attempt.
+     * <p>
+     * The delay is {@code min(retryDelay × multiplier^(attempt-1), maxRetryDelay)}.
      *
      * @param attempt 1-based attempt number that failed
      * @return the backoff delay
+     * @throws IllegalArgumentException if {@code attempt} is less than 1
      */
-    Duration backoff(int attempt);
+    default Duration backoff(int attempt) {
+        if (attempt < 1) {
+            throw new IllegalArgumentException("attempt must be >= 1");
+        }
+        double millis = retryDelay().toMillis() * Math.pow(multiplier(), attempt - 1);
+        long capped = Math.min((long) millis, maxRetryDelay().toMillis());
+        return Duration.ofMillis(capped);
+    }
 }

@@ -51,15 +51,6 @@ public final class DbExecutors {
     }
 
     /**
-     * Returns the configured parallelism (for diagnostics and tests).
-     *
-     * @return maximum number of concurrent blocking tasks
-     */
-    public static int parallelismLimit() {
-        return defaultExecutor().parallelism();
-    }
-
-    /**
      * Resolves the effective parallelism from the system property.
      *
      * @return positive parallelism value
