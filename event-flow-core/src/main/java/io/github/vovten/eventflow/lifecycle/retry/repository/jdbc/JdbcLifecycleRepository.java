@@ -3,6 +3,7 @@ package io.github.vovten.eventflow.lifecycle.retry.repository.jdbc;
 import io.github.vovten.eventflow.lifecycle.ack.AcceptedWrite;
 import io.github.vovten.eventflow.lifecycle.ack.AckWrite;
 import io.github.vovten.eventflow.lifecycle.ack.HandledWrite;
+import io.github.vovten.eventflow.lifecycle.ack.PublishedWrite;
 import io.github.vovten.eventflow.lifecycle.store.db.JdbcEventStore;
 import io.github.vovten.eventflow.lifecycle.store.db.StatusTransition;
 import io.github.vovten.eventflow.lifecycle.retry.store.jdbc.JdbcEventRetryStore;
@@ -46,7 +47,7 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
 
     private static final Logger log = LoggerFactory.getLogger(JdbcLifecycleRepository.class);
 
-    private static final Set<EventStatus> PUBLISH_FAILURE_SOURCES =
+    private static final Set<EventStatus> PUBLISH_SOURCES =
             Set.of(EventStatus.NEW, EventStatus.FAILED);
 
     private static final Set<EventStatus> ACCEPTANCE_SOURCES =
@@ -88,12 +89,20 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
                                 Instant nextAttemptAt, String errorType, String error) {
         inTransaction(conn -> {
             boolean applied = eventStore.transitionStatus(
-                    conn, eventId, PUBLISH_FAILURE_SOURCES, EventStatus.FAILED, error);
+                    conn, eventId, PUBLISH_SOURCES, EventStatus.FAILED, error);
             if (applied) {
                 schedule(conn, eventId, service, RetryKind.DELIVERY, 1,
                         reason, nextAttemptAt, null, errorType, error);
             }
         });
+    }
+
+    @Override
+    public boolean tryOnPublished(UUID eventId) {
+        AtomicBoolean applied = new AtomicBoolean(false);
+        inTransaction(conn -> applied.set(eventStore.transitionStatus(
+                conn, eventId, PUBLISH_SOURCES, EventStatus.PUBLISHED, null)));
+        return applied.get();
     }
 
     @Override
@@ -227,25 +236,28 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
     }
 
     /**
-     * Applies acknowledgment writes in one transaction with JDBC batches.
+     * Applies acknowledgment and publish-result writes in one transaction with
+     * JDBC batches.
      * <p>
-     * Stale writes are filtered inside the transaction: the retry row attempts
-     * for the whole batch are prefetched with one query per retry kind, and a
-     * write is dropped when {@code write.attempt() < retryRow.attempt()}.
-     * Filtered writes do not change status, complete retry rows or seed a
-     * watchdog.
+     * Stale acknowledgment writes are filtered inside the transaction: the retry
+     * row attempts for the whole batch are prefetched with one query per retry
+     * kind, and a write is dropped when
+     * {@code write.attempt() < retryRow.attempt()}. Filtered writes do not
+     * change status, complete retry rows or seed a watchdog. A
+     * {@link PublishedWrite} is never stale-filtered: its conditional
+     * {@code NEW/FAILED -> PUBLISHED} transition already rejects late results.
      * <p>
-     * Writes are grouped by type. {@code HandledWrite} and {@code AcceptedWrite}
-     * converge regardless of their relative order for the same event: a final
-     * {@code HANDLED} transition clears any processing watchdog row seeded by
-     * an accepted write.
+     * Writes are grouped by type. {@code PublishedWrite}, {@code HandledWrite}
+     * and {@code AcceptedWrite} converge regardless of their relative order for
+     * the same event: a final {@code HANDLED} transition clears any processing
+     * watchdog row seeded by an accepted write.
      * <p>
      * On any SQL error the transaction is rolled back and the exception is
      * propagated. The caller ({@code AckWriteBatcher}) retries the batch
      * per-item by calling this method with a single write after the transaction
      * has been closed, isolating a poisoned row while repeating the stale check.
      *
-     * @param batch acknowledgment writes in arrival order
+     * @param batch lifecycle writes in arrival order
      * @return the number of writes that were applied
      * @since 2.0.0
      */
@@ -257,15 +269,22 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
         AtomicInteger applied = new AtomicInteger();
         inTransaction(conn -> {
             FilteredWrites filtered = filterStaleWrites(conn, batch);
+            List<PublishedWrite> published = new ArrayList<>();
             List<HandledWrite> handled = new ArrayList<>();
             List<AcceptedWrite> accepted = new ArrayList<>();
             for (AckWrite write : filtered.writes()) {
                 switch (write) {
+                    case PublishedWrite publishedWrite -> published.add(publishedWrite);
                     case HandledWrite handledWrite -> handled.add(handledWrite);
                     case AcceptedWrite acceptedWrite -> accepted.add(acceptedWrite);
                 }
             }
-            applied.set(applyHandledWrites(conn, handled)
+            // Handled before Accepted: a final HANDLED transition already
+            // clears both retry rows, and the accepted branch skips the
+            // watchdog when its transition was rejected, avoiding a pointless
+            // watchdog INSERT followed by DELETE.
+            applied.set(applyPublishedWrites(conn, published)
+                    + applyHandledWrites(conn, handled)
                     + applyAcceptedWrites(conn, accepted, filtered.processingAttempts()));
         });
         return applied.get();
@@ -275,10 +294,14 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
             throws SQLException {
         Map<RetryKind, Set<UUID>> eventIdsByKind = new EnumMap<>(RetryKind.class);
         for (AckWrite write : batch) {
-            eventIdsByKind.computeIfAbsent(retryKindOf(write), kind -> new HashSet<>())
+            RetryKind kind = retryKindOf(write);
+            if (kind == null) {
+                continue;
+            }
+            eventIdsByKind.computeIfAbsent(kind, ignored -> new HashSet<>())
                     .add(write.eventId());
             if (write instanceof AcceptedWrite accepted && accepted.processingDeadline() != null) {
-                eventIdsByKind.computeIfAbsent(RetryKind.PROCESSING, kind -> new HashSet<>())
+                eventIdsByKind.computeIfAbsent(RetryKind.PROCESSING, ignored -> new HashSet<>())
                         .add(accepted.eventId());
             }
         }
@@ -291,6 +314,10 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
         int stale = 0;
         for (AckWrite write : batch) {
             RetryKind kind = retryKindOf(write);
+            if (kind == null) {
+                fresh.add(write);
+                continue;
+            }
             Integer currentAttempt = attemptsByKind.getOrDefault(kind, Map.of())
                     .get(write.eventId());
             if (currentAttempt != null && write.attempt() < currentAttempt) {
@@ -313,7 +340,31 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
         return switch (write) {
             case HandledWrite handled -> handled.retryKind();
             case AcceptedWrite ignored -> RetryKind.DELIVERY;
+            case PublishedWrite ignored -> null;
         };
+    }
+
+    private int applyPublishedWrites(Connection conn, List<PublishedWrite> writes)
+            throws SQLException {
+        if (writes.isEmpty()) {
+            return 0;
+        }
+        List<StatusTransition> transitions = writes.stream()
+                .map(write -> new StatusTransition(write.eventId(), PUBLISH_SOURCES,
+                        EventStatus.PUBLISHED, null))
+                .toList();
+        int[] counts = eventStore.transitionStatusBatch(conn, transitions);
+        int applied = 0;
+        for (int i = 0; i < counts.length; i++) {
+            if (counts[i] > 0) {
+                applied++;
+            } else {
+                log.debug("Ignoring late publish success for event {}: "
+                                + "status is already newer or terminal",
+                        writes.get(i).eventId());
+            }
+        }
+        return applied;
     }
 
     private int applyHandledWrites(Connection conn, List<HandledWrite> writes)

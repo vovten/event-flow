@@ -560,16 +560,17 @@ public class EventFlowProperties {
         }
 
         /**
-         * Batched persistence of acknowledgment database writes.
+         * Batched persistence of lifecycle database writes.
          * <p>
-         * Coalesces {@code SuccessAck}/{@code AcceptedAck} lifecycle writes into
-         * one transaction and one JDBC batch. Disabled by default; the batcher
-         * is only created when the active repository is JDBC and the database
-         * returns reliable per-statement batch update counts.
+         * Coalesces {@code SuccessAck}/{@code AcceptedAck} transitions and the
+         * post-publish {@code UPDATE PUBLISHED} into one transaction and one
+         * JDBC batch. Disabled by default; the batcher is only created when the
+         * active repository is JDBC and the database returns reliable
+         * per-statement batch update counts.
          */
         public static class AckDbBatchingConfig {
             /**
-             * Enable batched ack persistence.
+             * Enable batched lifecycle-write persistence.
              */
             private boolean enabled = false;
 

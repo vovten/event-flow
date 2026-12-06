@@ -96,8 +96,8 @@ See [`event-flow.yml`](src/main/resources/event-flow.yml) for all available opti
 | `event-flow.publisher.retry.multiplier` | `2.0` | Exponential backoff multiplier |
 | `event-flow.publisher.lifecycle.retry.new-event-timeout` | `60s` | Watchdog timeout for stale `NEW` events (crash window after commit) |
 | `event-flow.publisher.lifecycle.store.insert-strategy` | `auto` | `auto` uses atomic insert-or-ignore when supported (PostgreSQL; H2 `MODE=PostgreSQL`); `select-first` forces the legacy find-first path |
-| `event-flow.publisher.lifecycle.ack-db-batching.enabled` | `false` | Coalesce `SuccessAck`/`AcceptedAck` DB writes into one transaction and JDBC batch. Only active for JDBC stores with reliable batch update counts (MySQL stays per-item) |
-| `event-flow.publisher.lifecycle.ack-db-batching.max-batch-size` | `100` | Maximum acknowledgment writes per JDBC batch |
+| `event-flow.publisher.lifecycle.ack-db-batching.enabled` | `false` | Coalesce `SuccessAck`/`AcceptedAck` transitions and the post-publish `UPDATE PUBLISHED` into one transaction and JDBC batch. Only active for JDBC stores with reliable batch update counts (MySQL stays per-item) |
+| `event-flow.publisher.lifecycle.ack-db-batching.max-batch-size` | `100` | Maximum lifecycle writes per JDBC batch |
 | `event-flow.publisher.lifecycle.ack-db-batching.flush-interval` | `10ms` | Maximum delay before a partially filled batch is flushed |
 | `event-flow.publisher.lifecycle.ack-db-batching.queue-capacity` | `10000` | Per-worker queue capacity; `submit()` blocks when full |
 | `event-flow.publisher.lifecycle.ack-db-batching.workers` | `1` | Sharded workers; writes for one event id always land on one worker |

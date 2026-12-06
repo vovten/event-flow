@@ -200,14 +200,15 @@ event-flow:
         # Pause between consecutive delete batches to spread database load
         pause-between-batches: 100ms
 
-      # Batched persistence of acknowledgment database writes (SuccessAck/AcceptedAck).
+      # Batched persistence of lifecycle database writes: acknowledgment transitions
+      # (SuccessAck/AcceptedAck) and the post-publish UPDATE PUBLISHED.
       # Coalesces lifecycle writes into one transaction and one JDBC batch.
       # Only created when the active repository is JDBC and the dialect returns
       # reliable batch update counts (PostgreSQL/H2/SQL Server; MySQL stays per-item).
       ack-db-batching:
-        # Enable batched acknowledgment persistence.
+        # Enable batched lifecycle-write persistence.
         enabled: false
-        # Maximum number of ack writes per JDBC batch.
+        # Maximum number of lifecycle writes per JDBC batch.
         max-batch-size: 100
         # Maximum delay before a partially filled batch is flushed.
         flush-interval: 10ms

@@ -8,12 +8,14 @@ import io.github.vovten.eventflow.publisher.SpringEventPublisherBuilder;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisherOptions;
 import io.github.vovten.eventflow.lifecycle.LifecycleResolver;
+import io.github.vovten.eventflow.lifecycle.ack.AckWriteBatcher;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import io.github.vovten.eventflow.util.BlockingTaskExecutor;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -79,6 +81,7 @@ public class PublisherConfiguration {
      * @param lifecycleResolver   optional lifecycle resolver (auto-injected); the standard
      *                            resolver is used when absent
      * @param dbTaskExecutor      shared executor for blocking publisher database tasks
+     * @param ackWriteBatcherProvider optional batcher for ack and publish-result writes
      * @return configured event publisher
      * @throws IllegalStateException if lifecycle is enabled but service-name is not configured
      */
@@ -89,7 +92,8 @@ public class PublisherConfiguration {
                                          @Autowired(required = false) EventStore eventStore,
                                          @Autowired(required = false) LifecycleRepository lifecycleRepository,
                                          @Autowired(required = false) LifecycleResolver lifecycleResolver,
-                                         BlockingTaskExecutor dbTaskExecutor) {
+                                         BlockingTaskExecutor dbTaskExecutor,
+                                         ObjectProvider<AckWriteBatcher> ackWriteBatcherProvider) {
         if (eventChannels.isEmpty()) {
             log.warn("""
 
@@ -114,6 +118,7 @@ public class PublisherConfiguration {
         // Use Spring-aware builder
         SpringEventPublisherBuilder builder = SpringEventPublisherBuilder.create(eventChannels);
         builder.dbTaskExecutor(dbTaskExecutor);
+        builder.publishResultBatcher(ackWriteBatcherProvider.getIfAvailable());
 
         // Apply a custom lifecycle resolver when the application declares one
         if (lifecycleResolver != null) {

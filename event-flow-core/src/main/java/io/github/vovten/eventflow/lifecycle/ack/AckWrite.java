@@ -11,12 +11,14 @@ import java.util.UUID;
  * carried for debug logging only and is <b>not</b> used by any SQL statement.
  * <p>
  * The write model exists so that {@link AckWriteBatcher} can coalesce many
- * acknowledgments into one JDBC batch and one transaction.
+ * lifecycle writes into one JDBC batch and one transaction. It also carries
+ * non-ack publish-result writes ({@link PublishedWrite}) so they share the
+ * same queue and worker.
  *
  * @author Vladimir Aleshkov
  * @since 2.0.0
  */
-public sealed interface AckWrite permits HandledWrite, AcceptedWrite {
+public sealed interface AckWrite permits HandledWrite, AcceptedWrite, PublishedWrite {
 
     /**
      * Event identifier the write applies to.

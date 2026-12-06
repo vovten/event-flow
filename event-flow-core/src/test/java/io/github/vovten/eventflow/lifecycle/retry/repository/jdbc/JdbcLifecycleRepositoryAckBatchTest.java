@@ -5,6 +5,7 @@ import io.github.vovten.eventflow.lifecycle.ack.AckDbBatchingOptions;
 import io.github.vovten.eventflow.lifecycle.ack.AckWrite;
 import io.github.vovten.eventflow.lifecycle.ack.AckWriteBatcher;
 import io.github.vovten.eventflow.lifecycle.ack.HandledWrite;
+import io.github.vovten.eventflow.lifecycle.ack.PublishedWrite;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryKey;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryReason;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryTask;
@@ -35,7 +36,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 @DisplayName("JdbcLifecycleRepository Ack Batch Tests")
 class JdbcLifecycleRepositoryAckBatchTest {
@@ -191,6 +194,58 @@ class JdbcLifecycleRepositoryAckBatchTest {
     }
 
     @Test
+    @DisplayName("Should apply a publish-result write")
+    void shouldApplyPublishedWrite() {
+        UUID eventId = saveEvent(EventStatus.NEW);
+
+        int applied = repository.applyAckBatch(List.of(published(eventId)));
+
+        assertThat(applied).isEqualTo(1);
+        assertThat(status(eventId)).isEqualTo(EventStatus.PUBLISHED);
+    }
+
+    @Test
+    @DisplayName("Should not overwrite a newer status with a publish-result write")
+    void shouldNotOverwriteNewerStatusWithPublishedWrite() {
+        UUID eventId = saveEvent(EventStatus.ACCEPTED);
+
+        int applied = repository.applyAckBatch(List.of(published(eventId)));
+
+        assertThat(applied).isZero();
+        assertThat(status(eventId)).isEqualTo(EventStatus.ACCEPTED);
+    }
+
+    @Test
+    @DisplayName("Should converge published-then-accepted to ACCEPTED")
+    void shouldConvergePublishedThenAcceptedToAccepted() {
+        UUID eventId = saveEvent(EventStatus.NEW);
+        schedule(eventId, RetryKind.DELIVERY);
+
+        int applied = repository.applyAckBatch(List.of(
+                published(eventId),
+                accepted(eventId, null)));
+
+        assertThat(applied).isEqualTo(2);
+        assertThat(status(eventId)).isEqualTo(EventStatus.ACCEPTED);
+        assertThat(retryStore.find(eventId, RetryKind.DELIVERY)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Should filter a stale ack but still apply a publish-result write")
+    void shouldFilterStaleAckButApplyPublishedWrite() {
+        UUID eventId = saveEvent(EventStatus.NEW);
+        schedule(eventId, RetryKind.DELIVERY, 5);
+
+        int applied = repository.applyAckBatch(List.of(
+                accepted(eventId, null, 1),
+                published(eventId)));
+
+        assertThat(applied).isEqualTo(1);
+        assertThat(status(eventId)).isEqualTo(EventStatus.PUBLISHED);
+        assertThat(retryStore.find(eventId, RetryKind.DELIVERY)).isPresent();
+    }
+
+    @Test
     @DisplayName("Should move accepted events to ACCEPTED, clear delivery and seed the watchdog")
     void shouldApplyAcceptedBatchAndSeedWatchdog() {
         UUID eventId = saveEvent(EventStatus.NEW);
@@ -222,6 +277,25 @@ class JdbcLifecycleRepositoryAckBatchTest {
         assertThat(status(eventId)).isEqualTo(EventStatus.HANDLED);
         assertThat(retryStore.find(eventId, RetryKind.DELIVERY)).isEmpty();
         assertThat(retryStore.find(eventId, RetryKind.PROCESSING)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Should not seed a watchdog when handled is in the same batch")
+    void shouldNotSeedWatchdogWhenHandledInSameBatch() throws SQLException {
+        UUID eventId = saveEvent(EventStatus.NEW);
+        schedule(eventId, RetryKind.DELIVERY);
+        JdbcEventRetryStore spiedRetryStore = spy(retryStore);
+        JdbcLifecycleRepository batchRepository =
+                new JdbcLifecycleRepository(dataSource, eventStore, spiedRetryStore);
+
+        int applied = batchRepository.applyAckBatch(List.of(
+                accepted(eventId, Instant.now().plusSeconds(600)),
+                handled(eventId)));
+
+        assertThat(applied).isEqualTo(2);
+        assertThat(status(eventId)).isEqualTo(EventStatus.HANDLED);
+        assertThat(retryStore.find(eventId, RetryKind.PROCESSING)).isEmpty();
+        verify(spiedRetryStore, never()).schedule(any(Connection.class), any(RetryTask.class));
     }
 
     @Test
@@ -322,6 +396,10 @@ class JdbcLifecycleRepositoryAckBatchTest {
 
     private static AcceptedWrite accepted(UUID eventId, Instant deadline, int attempt) {
         return new AcceptedWrite(eventId, "test.TestEvent", attempt, SERVICE, deadline);
+    }
+
+    private static PublishedWrite published(UUID eventId) {
+        return new PublishedWrite(eventId, "test.TestEvent", 1);
     }
 
     private static DataSource createH2DataSource(String url) {

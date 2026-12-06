@@ -1,6 +1,8 @@
 package io.github.vovten.eventflow.lifecycle;
 
+import io.github.vovten.eventflow.lifecycle.ack.AckWriteBatcher;
 import io.github.vovten.eventflow.lifecycle.ack.LifecycleAckEvent;
+import io.github.vovten.eventflow.lifecycle.ack.PublishedWrite;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
@@ -104,6 +106,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
     private final EventLifecyclePublisherOptions options;
     private final InsertStrategy insertStrategy;
     private final Executor storeUpdater;
+    private final AckWriteBatcher publishResultBatcher;
 
     /**
      * Creates a new EventLifecyclePublisher with the standard lifecycle resolver.
@@ -260,6 +263,37 @@ public final class EventLifecyclePublisher implements EventPublisher {
                                    EventLifecyclePublisherOptions options,
                                    InsertStrategy insertStrategy,
                                    Executor storeUpdater) {
+        this(origin, eventStore, service, lifecycleResolver, lifecycleRepository, options,
+                insertStrategy, storeUpdater, null);
+    }
+
+    /**
+     * Creates a retry-aware publisher that may batch post-publish status updates.
+     * <p>
+     * When {@code publishResultBatcher} is set, a successful publish submits a
+     * {@link PublishedWrite} so the {@code UPDATE PUBLISHED} is coalesced with
+     * acknowledgment transitions. When it is {@code null}, the update runs on
+     * the store updater thread as before.
+     *
+     * @param origin               the underlying publisher to delegate to
+     * @param eventStore           the event store for persistence
+     * @param service              the service name for ack filtering and retry ownership
+     *                             (must not be blank when retry routing is enabled)
+     * @param lifecycleResolver    the lifecycle resolver strategy (must not be null)
+     * @param lifecycleRepository  transactional lifecycle facade, or null for legacy mode
+     * @param options              publisher retry options, or null for legacy mode
+     * @param insertStrategy       strategy used for the fresh-insert path
+     * @param storeUpdater         executor for blocking lifecycle-store updates (must not be null)
+     * @param publishResultBatcher optional batcher for publish-result status updates
+     * @since 2.0.0
+     */
+    public EventLifecyclePublisher(EventPublisher origin, EventStore eventStore, String service,
+                                   LifecycleResolver lifecycleResolver,
+                                   LifecycleRepository lifecycleRepository,
+                                   EventLifecyclePublisherOptions options,
+                                   InsertStrategy insertStrategy,
+                                   Executor storeUpdater,
+                                   AckWriteBatcher publishResultBatcher) {
         this.service = service;
         this.origin = Objects.requireNonNull(origin, "origin must not be null");
         this.eventStore = Objects.requireNonNull(eventStore, "eventStore must not be null");
@@ -275,6 +309,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
         this.options = options;
         this.insertStrategy = Objects.requireNonNull(insertStrategy, "insertStrategy must not be null");
         this.storeUpdater = Objects.requireNonNull(storeUpdater, "storeUpdater must not be null");
+        this.publishResultBatcher = publishResultBatcher;
     }
 
     /**
@@ -353,12 +388,14 @@ public final class EventLifecyclePublisher implements EventPublisher {
             }
             case MANAGED -> {
                 UUID eventId = resolveEventId(event);
+                String eventType = resolveEventType(event);
                 int attempt = RetryMetadata.attempt(event);
                 boolean schedulerInitiated = RetryMetadata.hasContext(event);
                 yield origin.publish(event)
                         .whenCompleteAsync((result, error) ->
                                         runStoreUpdate(eventId, () ->
-                                                updatePublishResult(eventId, attempt, schedulerInitiated, result, error)),
+                                                updatePublishResult(eventId, eventType, attempt,
+                                                        schedulerInitiated, result, error)),
                                 storeUpdater);
             }
         };
@@ -501,7 +538,8 @@ public final class EventLifecyclePublisher implements EventPublisher {
                 EventUtils.toJson(event), resolveChannels(event), resolveProcessId(event), status);
     }
 
-    private void updatePublishResult(UUID eventId, int attempt, boolean schedulerInitiated,
+    private void updatePublishResult(UUID eventId, String eventType, int attempt,
+                                     boolean schedulerInitiated,
                                      SendResults result, Throwable error) {
         if (error != null) {
             updatePublishFailed(eventId, schedulerInitiated,
@@ -520,7 +558,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
         if (options != null && !options.requireAcceptedAck()) {
             acceptAfterPublish(eventId, attempt);
         } else {
-            markPublished(eventId);
+            markPublished(eventId, eventType, attempt);
         }
     }
 
@@ -560,7 +598,13 @@ public final class EventLifecyclePublisher implements EventPublisher {
                 result.getSuccessfulCount(), result.getTotalCount(), failed);
     }
 
-    private void markPublished(UUID eventId) {
+    private void markPublished(UUID eventId, String eventType, int attempt) {
+        if (publishResultBatcher != null) {
+            publishResultBatcher.submit(new PublishedWrite(eventId, eventType, attempt));
+            log.debug("Event {} publish result queued for batched persistence ({})",
+                    eventId, eventType);
+            return;
+        }
         boolean applied = eventStore.transitionStatus(
                 eventId, PUBLISH_RESULT_SOURCES, EventStatus.PUBLISHED, null);
         if (applied) {

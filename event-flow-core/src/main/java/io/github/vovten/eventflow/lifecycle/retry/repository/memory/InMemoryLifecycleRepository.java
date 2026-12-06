@@ -26,7 +26,7 @@ import java.util.UUID;
  */
 public final class InMemoryLifecycleRepository implements LifecycleRepository {
 
-    private static final Set<EventStatus> PUBLISH_FAILURE_SOURCES =
+    private static final Set<EventStatus> PUBLISH_SOURCES =
             Set.of(EventStatus.NEW, EventStatus.FAILED);
 
     private static final Set<EventStatus> ACCEPTANCE_SOURCES =
@@ -62,7 +62,7 @@ public final class InMemoryLifecycleRepository implements LifecycleRepository {
     public synchronized void onPublishFailed(UUID eventId, String service, RetryReason reason,
                                              Instant nextAttemptAt, String errorType, String error) {
         boolean applied = eventStore.transitionStatus(
-                eventId, PUBLISH_FAILURE_SOURCES, EventStatus.FAILED, error);
+                eventId, PUBLISH_SOURCES, EventStatus.FAILED, error);
         if (applied) {
             schedule(eventId, service, RetryKind.DELIVERY, 1, reason, nextAttemptAt, null,
                     errorType, error);
@@ -165,6 +165,12 @@ public final class InMemoryLifecycleRepository implements LifecycleRepository {
             retryStore.complete(eventId, RetryKind.PROCESSING);
         }
         return applied;
+    }
+
+    @Override
+    public synchronized boolean tryOnPublished(UUID eventId) {
+        return eventStore.transitionStatus(
+                eventId, PUBLISH_SOURCES, EventStatus.PUBLISHED, null);
     }
 
     @Override

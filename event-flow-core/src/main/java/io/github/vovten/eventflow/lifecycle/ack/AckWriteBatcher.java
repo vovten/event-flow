@@ -14,11 +14,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
 
 /**
- * Coalesces acknowledgment database writes into JDBC batches.
+ * Coalesces lifecycle database writes (acknowledgments and publish results)
+ * into JDBC batches.
  * <p>
- * Each ack that passed the service, stale and attempt filters is submitted as
- * an {@link AckWrite}. A bounded queue applies backpressure: {@link #submit}
- * blocks while the queue is full. A worker flushes a batch when it reaches
+ * Each acknowledgment that passed the service filter and each successful
+ * lifecycle-managed publish is submitted as an {@link AckWrite}. A bounded
+ * queue applies backpressure: {@link #submit} blocks while the queue is full.
+ * A worker flushes a batch when it reaches
  * {@link AckDbBatchingOptions#maxBatchSize()} or when
  * {@link AckDbBatchingOptions#flushInterval()} elapses.
  * <p>
@@ -67,7 +69,7 @@ public final class AckWriteBatcher implements AutoCloseable {
     }
 
     /**
-     * Submits an acknowledgment write for batched persistence.
+     * Submits a lifecycle write for batched persistence.
      * <p>
      * Blocks while the queue is full (backpressure). After {@link #close()}
      * the write is applied synchronously.
