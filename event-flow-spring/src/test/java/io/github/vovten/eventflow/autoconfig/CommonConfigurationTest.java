@@ -23,17 +23,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 class CommonConfigurationTest {
 
     @Test
-    @DisplayName("Should create executor service with custom properties")
-    void shouldCreateExecutorServiceWithCustomProperties() {
+    @DisplayName("Should create a virtual-thread dispatcher executor")
+    void shouldCreateVirtualThreadDispatcherExecutor() {
         // given
         try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
             TestPropertySourceUtils.addInlinedPropertiesToEnvironment(context, "event-flow.enabled=true");
 
             EventFlowProperties properties = new EventFlowProperties();
-            properties.getDispatcher().getThreadPool().setCoreSize(2);
-            properties.getDispatcher().getThreadPool().setMaxSize(8);
-            properties.getDispatcher().getThreadPool().setQueueCapacity(50);
-            properties.getDispatcher().getThreadPool().setKeepAliveSeconds(30);
 
             context.registerBean(EventFlowProperties.class, () -> properties);
             context.registerBean(SerializerConfiguration.class, () -> new SerializerConfiguration(Map.of(), properties));
@@ -138,24 +134,27 @@ class CommonConfigurationTest {
     }
 
     @Test
-    @DisplayName("Should not create duplicate executor when custom bean exists")
+    @DisplayName("Should not create the default dispatcher executor when a custom bean exists")
     void shouldNotCreateDuplicateExecutorWhenCustomBeanExists() {
         // given
         try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
             TestPropertySourceUtils.addInlinedPropertiesToEnvironment(context, "event-flow.enabled=true");
-            
+
             EventFlowProperties properties = new EventFlowProperties();
 
             context.registerBean(EventFlowProperties.class, () -> properties);
+            context.registerBean(SerializerConfiguration.class,
+                    () -> new SerializerConfiguration(Map.of(), properties));
             context.register(CustomExecutorConfig.class);
+            context.register(CommonConfiguration.class);
             context.refresh();
 
             // when
-            ExecutorService executor = context.getBean("customExecutor", ExecutorService.class);
+            ExecutorService executor = context.getBean("dispatcherExecutor", ExecutorService.class);
 
-            // then
-            assertThat(executor).isNotNull();
-            assertThat(context.containsBean("dispatcherExecutor")).isFalse();
+            // then - the application-provided platform pool wins over the virtual-thread default
+            assertThat(executor).isInstanceOf(java.util.concurrent.ThreadPoolExecutor.class);
+            executor.shutdownNow();
         }
     }
 
@@ -185,9 +184,11 @@ class CommonConfigurationTest {
 
     @Configuration
     static class CustomExecutorConfig {
-        @Bean(name = "customExecutor")
+        @Bean(name = "dispatcherExecutor")
         public ExecutorService customExecutor() {
-            return java.util.concurrent.Executors.newFixedThreadPool(4);
+            return new java.util.concurrent.ThreadPoolExecutor(
+                    1, 1, 0, java.util.concurrent.TimeUnit.SECONDS,
+                    new java.util.concurrent.LinkedBlockingQueue<>());
         }
     }
 

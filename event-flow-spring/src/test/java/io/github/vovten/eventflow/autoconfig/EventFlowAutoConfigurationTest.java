@@ -26,9 +26,8 @@ import static org.assertj.core.api.Assertions.assertThat;
     "event-flow.dispatcher.enabled=true",
     "event-flow.dispatcher.transports[0].name=local-queue",
     "event-flow.dispatcher.transports[0].capacity=1000",
-    "event-flow.dispatcher.thread-pool.core-size=2",
-    "event-flow.dispatcher.thread-pool.max-size=4",
-    "event-flow.dispatcher.thread-pool.queue-capacity=100"
+    "event-flow.dispatcher.thread-pool.concurrency-limit=2",
+    "event-flow.dispatcher.thread-pool.overload-policy=block"
 })
 class EventFlowAutoConfigurationTest {
 

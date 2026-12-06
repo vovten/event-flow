@@ -134,6 +134,25 @@ public interface SqlDialect {
     }
 
     /**
+     * Whether the database supports partial indexes
+     * ({@code CREATE INDEX ... WHERE predicate}).
+     * <p>
+     * Partial indexes keep only the rows matching the predicate, which makes
+     * them cheap to maintain and ideal for rare-flag lookups such as the
+     * manual retry flag scan. Databases without partial indexes (H2, MySQL,
+     * SQL Server, Oracle) fall back to a composite index on the same columns.
+     * <p>
+     * SQL Server filtered indexes are intentionally not used here: a filtered
+     * index is not reliably selected for parameterized predicates, while the
+     * bridge query binds {@code service} as a parameter.
+     *
+     * @return true when partial index DDL is supported
+     */
+    default boolean supportsPartialIndex() {
+        return false;
+    }
+
+    /**
      * SQL literal for the given boolean value.
      * <p>
      * Databases without a native boolean type (Oracle before 23c, SQL Server)
@@ -175,6 +194,43 @@ public interface SqlDialect {
      * @return INSERT SQL with {@code ?} placeholders for all columns
      */
     String insertStatement();
+
+    /**
+     * INSERT statement template that ignores a conflicting primary key instead
+     * of failing, or {@code null} when the dialect does not support it.
+     * <p>
+     * The statement must accept the same parameters as {@link #insertStatement()}
+     * and return {@code 0} affected rows when a row with the same {@code event_id}
+     * already exists, without aborting the surrounding transaction.
+     * <p>
+     * Only dialects with verified semantics override this method; callers must
+     * treat {@code null} as "not supported" and fall back to a select-first insert.
+     *
+     * @return insert-or-ignore SQL with {@code ?} placeholders, or {@code null}
+     * @since 2.0.0
+     */
+    default String insertOrIgnoreStatement() {
+        return null;
+    }
+
+    /**
+     * Whether {@link #insertOrIgnoreStatement()} is guaranteed to be accepted by
+     * every deployment of this dialect, not only under a specific compatibility
+     * mode.
+     * <p>
+     * The store verifies the statement against the real database and falls back
+     * to select-first when it is rejected. This flag only selects the log level:
+     * a rejection for a guaranteed dialect is an unexpected degradation and is
+     * logged at {@code WARN}, while a mode-dependent dialect (for example H2,
+     * which accepts {@code ON CONFLICT} only in PostgreSQL mode) falls back
+     * quietly at {@code DEBUG}.
+     *
+     * @return {@code true} when the statement is expected to work everywhere
+     * @since 2.0.0
+     */
+    default boolean insertOrIgnoreGuaranteed() {
+        return false;
+    }
 
     /**
      * SELECT by single status with updated_at cutoff.

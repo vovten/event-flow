@@ -86,11 +86,8 @@ import java.util.Map;
  *       max-size: 10000
  *       warn-on-duplicate: true
  *     thread-pool:
- *       core-size: 4
- *       max-size: 16
- *       queue-capacity: 100
- *       keep-alive-seconds: 60
  *       concurrency-limit: 50
+ *       overload-policy: block
  *     transports:
  *       - name: local-queue
  *         capacity: 1000
@@ -185,6 +182,7 @@ public class EventFlowProperties {
     public static class PublisherConfig {
         private boolean enabled = false;
         private boolean transactional = true;
+        private boolean outboxEnabled = true;
         private LoggingConfig logging = new LoggingConfig();
         private RetryConfig retry = new RetryConfig();
         private LifecyclePublisherConfig lifecycle = new LifecyclePublisherConfig();
@@ -204,6 +202,14 @@ public class EventFlowProperties {
 
         public void setTransactional(boolean transactional) {
             this.transactional = transactional;
+        }
+
+        public boolean isOutboxEnabled() {
+            return outboxEnabled;
+        }
+
+        public void setOutboxEnabled(boolean outboxEnabled) {
+            this.outboxEnabled = outboxEnabled;
         }
 
         public LoggingConfig getLogging() {
@@ -332,6 +338,17 @@ public class EventFlowProperties {
              */
             private boolean autoInitSchema = false;
 
+            /**
+             * Strategy for the lifecycle fresh-insert path:
+             * <ul>
+             *   <li>{@code auto} (default) — use an atomic insert-or-ignore when the
+             *       database supports it, otherwise fall back to select-first</li>
+             *   <li>{@code select-first} — always check for an existing row before
+             *       inserting (legacy path)</li>
+             * </ul>
+             */
+            private String insertStrategy = "auto";
+
             public String getType() {
                 return type;
             }
@@ -356,12 +373,21 @@ public class EventFlowProperties {
                 this.autoInitSchema = autoInitSchema;
             }
 
+            public String getInsertStrategy() {
+                return insertStrategy;
+            }
+
+            public void setInsertStrategy(String insertStrategy) {
+                this.insertStrategy = insertStrategy;
+            }
+
             @Override
             public String toString() {
                 return "StoreConfig{" +
                         "type='" + type + '\'' +
                         ", tableName='" + tableName + '\'' +
                         ", autoInitSchema=" + autoInitSchema +
+                        ", insertStrategy='" + insertStrategy + '\'' +
                         '}';
             }
         }
@@ -802,13 +828,9 @@ public class EventFlowProperties {
     }
 
     /**
-     * Thread pool configuration for dispatcher.
+     * Concurrency and overload configuration for the dispatcher.
      */
     public static class ThreadPoolConfig {
-        private int coreSize = 4;
-        private int maxSize = 16;
-        private int queueCapacity = 100;
-        private int keepAliveSeconds = 60;
         /**
          * Maximum number of concurrent handler executions.
          * Provides backpressure when using virtual thread executors.
@@ -823,37 +845,20 @@ public class EventFlowProperties {
          */
         private int concurrencyLimit = 0;
 
-        public int getCoreSize() {
-            return coreSize;
-        }
-
-        public void setCoreSize(int coreSize) {
-            this.coreSize = coreSize;
-        }
-
-        public int getMaxSize() {
-            return maxSize;
-        }
-
-        public void setMaxSize(int maxSize) {
-            this.maxSize = maxSize;
-        }
-
-        public int getQueueCapacity() {
-            return queueCapacity;
-        }
-
-        public void setQueueCapacity(int queueCapacity) {
-            this.queueCapacity = queueCapacity;
-        }
-
-        public int getKeepAliveSeconds() {
-            return keepAliveSeconds;
-        }
-
-        public void setKeepAliveSeconds(int keepAliveSeconds) {
-            this.keepAliveSeconds = keepAliveSeconds;
-        }
+        /**
+         * Overload policy applied when the concurrency limit is exhausted on a
+         * transport dispatch:
+         * <ul>
+         *   <li>{@code block} (default) — the transport poll loop waits for a
+         *       slot (real backpressure, zero loss);</li>
+         *   <li>{@code reject} — never blocks the poll loop; a rejected event
+         *       goes to the durable retry with lifecycle tracking enabled, and
+         *       is lost for that handler without it (opt-in).</li>
+         * </ul>
+         * Requires {@code concurrency-limit > 0} — REJECT with no limit fails
+         * the context startup.
+         */
+        private String overloadPolicy = "block";
 
         public int getConcurrencyLimit() {
             return concurrencyLimit;
@@ -861,6 +866,14 @@ public class EventFlowProperties {
 
         public void setConcurrencyLimit(int concurrencyLimit) {
             this.concurrencyLimit = concurrencyLimit;
+        }
+
+        public String getOverloadPolicy() {
+            return overloadPolicy;
+        }
+
+        public void setOverloadPolicy(String overloadPolicy) {
+            this.overloadPolicy = overloadPolicy;
         }
     }
 
@@ -873,25 +886,51 @@ public class EventFlowProperties {
         private int capacity = 1000;
         private String topics;
         private String servers;
+
+        /**
+         * Incoming Kafka only: Kafka consumer group id ({@code group.id}).
+         * <p>
+         * Consumers that share a group split the topic partitions between them
+         * (competing consumers): each record is processed by exactly one member.
+         * Use a distinct group per logical service so every service receives
+         * every event. A group without committed offsets starts from the
+         * configured {@code auto.offset.reset} policy (earliest), so changing the
+         * id can re-deliver records.
+         */
         private String consumerGroup = "event-flow-group";
 
         /**
-         * Incoming Kafka only: upper bound for a single offset commit.
-         * Kept well below {@code max.poll.interval.ms} so a slow broker cannot
-         * block the consume loop long enough to trigger rebalances.
+         * Incoming Kafka only: upper bound for a single offset commit via
+         * {@code commitSync} (default 5 seconds).
+         * <p>
+         * A timed-out commit is not lost: the contiguous frontier is retained and
+         * retried on a later cycle, but the records may be re-delivered after a
+         * restart. Keep the timeout well below {@code max.poll.interval.ms} so a
+         * slow broker cannot block the consume loop long enough to trigger
+         * rebalances.
          */
         private Duration commitTimeout = KafkaOffsetCommitter.DEFAULT_COMMIT_TIMEOUT;
 
         /**
-         * Incoming Kafka only: per-partition in-flight record limit before the
-         * partition is paused.
+         * Incoming Kafka only: per-partition in-flight record limit (default
+         * 5000).
+         * <p>
+         * In-flight records are those whose handler processing future has not
+         * completed yet. When a partition reaches this count it is paused (no new
+         * records are polled) and resumes after the count drops, bounding how many
+         * records are processed concurrently per partition.
          */
         private int maxInFlightRecordsPerPartition =
                 KafkaInTransport.DEFAULT_MAX_IN_FLIGHT_RECORDS_PER_PARTITION;
 
         /**
-         * Incoming Kafka only: hard per-partition buffer cap (in-flight plus
-         * queued records). Must be at least the in-flight limit.
+         * Incoming Kafka only: hard per-partition buffer cap (default 10000).
+         * <p>
+         * Buffered records are tracked records whose offsets are not committed
+         * yet; this includes in-flight records and completed-but-not-yet-committed
+         * ones, so the cap bounds per-partition memory. It must be at least
+         * {@link #maxInFlightRecordsPerPartition}. When reached, the partition is
+         * paused and resumes once commits prune the buffer.
          */
         private int maxBufferedRecordsPerPartition =
                 KafkaInTransport.DEFAULT_MAX_BUFFERED_RECORDS_PER_PARTITION;
@@ -1038,6 +1077,12 @@ public class EventFlowProperties {
         private Duration ackTimeout = Duration.ofMinutes(5);
 
         /**
+         * Age after which a NEW event is considered stuck (dispatch did not complete after commit).
+         * Used by watchdog recovery; keep conservative to avoid racing normal after-commit dispatch.
+         */
+        private Duration newEventTimeout = Duration.ofSeconds(60);
+
+        /**
          * Maximum number of retry rows handled per cycle.
          */
         private int batchSize = 100;
@@ -1072,6 +1117,14 @@ public class EventFlowProperties {
 
         public void setAckTimeout(Duration ackTimeout) {
             this.ackTimeout = ackTimeout;
+        }
+
+        public Duration getNewEventTimeout() {
+            return newEventTimeout;
+        }
+
+        public void setNewEventTimeout(Duration newEventTimeout) {
+            this.newEventTimeout = newEventTimeout;
         }
 
         public int getBatchSize() {

@@ -46,6 +46,42 @@ public interface EventStore {
     void save(StoredEvent event);
 
     /**
+     * Whether this store can insert an event only when its ID is not present yet,
+     * in a single atomic statement (insert-or-ignore).
+     * <p>
+     * When supported, the lifecycle publisher can skip the preliminary
+     * {@link #findById(UUID)} lookup on the fresh-insert path and instead detect a
+     * duplicate from the affected-row count of {@link #saveOrIgnore(StoredEvent)}.
+     * The default is {@code false} so custom stores keep the existing
+     * find-first behavior without any changes.
+     *
+     * @return {@code true} when {@link #saveOrIgnore(StoredEvent)} is atomic
+     * @since 2.0.0
+     */
+    default boolean supportsInsertOrIgnore() {
+        return false;
+    }
+
+    /**
+     * Persists the event only when no event with the same ID exists.
+     * <p>
+     * The default implementation delegates to {@link #save(StoredEvent)} and
+     * reports a successful insert, preserving backward compatibility with custom
+     * stores. Stores that report {@link #supportsInsertOrIgnore()} must override
+     * this method with an atomic insert-or-ignore statement that does not abort
+     * the surrounding transaction on a duplicate key.
+     *
+     * @param event the event to save (must not be null)
+     * @return {@code true} if the event was inserted, {@code false} if a row with
+     *         the same ID already exists
+     * @since 2.0.0
+     */
+    default boolean saveOrIgnore(StoredEvent event) {
+        save(event);
+        return true;
+    }
+
+    /**
      * Updates the status of an existing event.
      * <p>
      * If the new status is {@link EventStatus#NEW}, the event is reset for retry

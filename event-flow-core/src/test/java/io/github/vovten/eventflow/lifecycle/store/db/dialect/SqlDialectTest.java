@@ -265,6 +265,33 @@ class SqlDialectTest {
     }
 
     @Test
+    @DisplayName("Should target the event_id conflict in PostgreSQL insert-or-ignore")
+    void postgresqlInsertOrIgnoreTargetsEventId() {
+        SqlDialect dialect = SqlDialect.forDialect(DatabaseDialect.POSTGRESQL);
+        String sql = dialect.insertOrIgnoreStatement().formatted("event_store");
+        assertThat(sql).contains("ON CONFLICT (event_id) DO NOTHING");
+        assertThat(dialect.insertOrIgnoreGuaranteed()).isTrue();
+    }
+
+    @Test
+    @DisplayName("Should use an un-targeted conflict clause for H2 insert-or-ignore")
+    void h2InsertOrIgnoreHasNoConflictTarget() {
+        SqlDialect dialect = SqlDialect.forDialect(DatabaseDialect.H2);
+        String sql = dialect.insertOrIgnoreStatement().formatted("event_store");
+        assertThat(sql).contains("ON CONFLICT DO NOTHING");
+        assertThat(sql).doesNotContain("(event_id)");
+        assertThat(dialect.insertOrIgnoreGuaranteed()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Should not offer insert-or-ignore for dialects with unverified semantics")
+    void unverifiedDialectsHaveNoInsertOrIgnore() {
+        assertThat(SqlDialect.forDialect(DatabaseDialect.MYSQL).insertOrIgnoreStatement()).isNull();
+        assertThat(SqlDialect.forDialect(DatabaseDialect.ORACLE).insertOrIgnoreStatement()).isNull();
+        assertThat(SqlDialect.forDialect(DatabaseDialect.SQLSERVER).insertOrIgnoreStatement()).isNull();
+    }
+
+    @Test
     @DisplayName("Should produce valid SELECT BY STATUSES when formatted with table name")
     void selectByStatusesWithTableName() {
         SqlDialect dialect = SqlDialect.forDialect(DatabaseDialect.POSTGRESQL);

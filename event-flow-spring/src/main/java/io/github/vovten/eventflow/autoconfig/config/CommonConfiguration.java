@@ -42,11 +42,14 @@ public class CommonConfiguration {
     /**
      * Creates executor service for async event delivery.
      * <p>
-     * Uses virtual threads by default for optimal I/O-bound performance.
+     * Uses virtual threads by default for optimal I/O-bound performance. The bean
+     * is created only when the application does not provide its own
+     * {@code dispatcherExecutor}.
      *
      * @return executor service for dispatcher
      */
     @Bean("dispatcherExecutor")
+    @ConditionalOnMissingBean(name = "dispatcherExecutor")
     public ExecutorService dispatcherExecutor() {
         log.info("Creating dispatcher executor with virtual threads");
         return Executors.newVirtualThreadPerTaskExecutor();

@@ -36,3 +36,8 @@ CREATE INDEX idx_event_store_status
 -- If the index already exists, run: DROP INDEX idx_event_store_service ON event_store;
 CREATE INDEX idx_event_store_service
     ON event_store(service);
+
+-- Index for the manual-retry bridge scan (WHERE retry = TRUE AND service = ?).
+-- If the index already exists, run: DROP INDEX idx_event_store_service_retry ON event_store;
+CREATE INDEX idx_event_store_service_retry
+    ON event_store(service, retry);

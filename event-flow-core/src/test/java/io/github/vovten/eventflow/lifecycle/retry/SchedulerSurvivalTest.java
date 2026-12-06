@@ -101,7 +101,7 @@ class SchedulerSurvivalTest {
         RetryWatchdog watchdog = new RetryWatchdog(
                 eventStore, mock(EventRetryStore.class),
                 new RetryWatchdogOptions(SERVICE, INTERVAL, Duration.ofSeconds(30),
-                        Duration.ofSeconds(30), 100, true, true));
+                        Duration.ofSeconds(30), Duration.ofSeconds(30), 100, true, true));
 
         try {
             watchdog.start();

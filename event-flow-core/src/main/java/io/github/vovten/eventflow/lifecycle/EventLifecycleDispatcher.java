@@ -91,15 +91,20 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
 
     @Override
     public CompletableFuture<HandlerResults> dispatch(Event event) {
+        return dispatch(event, DispatchOrigin.INTERNAL);
+    }
+
+    @Override
+    public CompletableFuture<HandlerResults> dispatch(Event event, DispatchOrigin dispatchOrigin) {
         // Prevent infinite loop — don't publish acks for ack events
         if (event instanceof LifecycleAckEvent) {
             log.trace("Passing through lifecycle ack event without wrapping: {}", event);
-            return origin.dispatch(event);
+            return origin.dispatch(event, dispatchOrigin);
         }
         String originalService = extractOriginalService(event);
         RetryContext retryContext = resolveRetryContext(event);
         publishAcceptedAck(event, originalService, retryContext);
-        return origin.dispatch(event)
+        return origin.dispatch(event, dispatchOrigin)
                 .whenComplete((results, error) ->
                         publishLifecycleAck(event, originalService, retryContext, results, error));
     }

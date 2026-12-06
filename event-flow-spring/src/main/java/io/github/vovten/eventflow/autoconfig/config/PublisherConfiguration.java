@@ -5,7 +5,9 @@ import io.github.vovten.eventflow.autoconfig.transport.OutTransportFactory;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.publisher.SpringEventPublisherBuilder;
+import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisherOptions;
+import io.github.vovten.eventflow.lifecycle.LifecycleResolver;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import org.apache.commons.lang3.StringUtils;
@@ -53,6 +55,8 @@ public class PublisherConfiguration {
      * @param eventChannels list of event channels to configure
      * @param eventStore    optional event store for persistent publishing (auto-injected)
      * @param lifecycleRepository optional transactional lifecycle repository (auto-injected)
+     * @param lifecycleResolver   optional lifecycle resolver (auto-injected); the standard
+     *                            resolver is used when absent
      * @return configured event publisher
      * @throws IllegalStateException if lifecycle is enabled but service-name is not configured
      */
@@ -61,7 +65,8 @@ public class PublisherConfiguration {
     @ConditionalOnProperty(prefix = "event-flow.publisher", name = "enabled", havingValue = "true")
     public EventPublisher eventPublisher(List<EventChannel> eventChannels,
                                          @Autowired(required = false) EventStore eventStore,
-                                         @Autowired(required = false) LifecycleRepository lifecycleRepository) {
+                                         @Autowired(required = false) LifecycleRepository lifecycleRepository,
+                                         @Autowired(required = false) LifecycleResolver lifecycleResolver) {
         if (eventChannels.isEmpty()) {
             log.warn("""
 
@@ -86,6 +91,12 @@ public class PublisherConfiguration {
         // Use Spring-aware builder
         SpringEventPublisherBuilder builder = SpringEventPublisherBuilder.create(eventChannels);
 
+        // Apply a custom lifecycle resolver when the application declares one
+        if (lifecycleResolver != null) {
+            builder.lifecycleResolver(lifecycleResolver);
+            log.debug("Using custom lifecycle resolver: {}", lifecycleResolver.getClass().getName());
+        }
+
         // Apply retry if enabled
         var retry = publisherConfig.getRetry();
         if (retry.isEnabled()) {
@@ -96,6 +107,7 @@ public class PublisherConfiguration {
         // Apply transactional if enabled
         if (publisherConfig.isTransactional()) {
             builder.transactional();
+            builder.outboxEnabled(publisherConfig.isOutboxEnabled());
         }
 
         // Apply logging if enabled
@@ -106,15 +118,20 @@ public class PublisherConfiguration {
                     loggingConfig.getLogLevels());
         }
 
-        // Apply lifecycle-aware publishing via the builder so that persistence is wrapped
-        // INSIDE the transactional decorator. This keeps the outbox guarantee: when both are
-        // enabled, the event is persisted and delivered only after the transaction commits.
+        // Apply lifecycle-aware publishing via the builder.
+        // When outbox mode is enabled (transactional + lifecycle), lifecycle intent is persisted
+        // in the business transaction and dispatch is deferred until after commit (no polling on happy path).
+        // When outbox mode is disabled, legacy transactional behavior is used.
         if (eventStore != null && publisherConfig.getLifecycle().isEnabled()) {
             String service = publisherConfig.getLifecycle().getServiceName();
             if (StringUtils.isEmpty(service)) {
                 throw new IllegalStateException(
                         "event-flow.publisher.lifecycle.service-name must be configured when lifecycle tracking is enabled");
             }
+            EventLifecyclePublisher.InsertStrategy insertStrategy = EventLifecyclePublisher.InsertStrategy.fromConfig(
+                    publisherConfig.getLifecycle().getStore().getInsertStrategy());
+            builder.insertStrategy(insertStrategy);
+            log.debug("Lifecycle event store insert strategy: {}", insertStrategy);
             var delivery = publisherConfig.getLifecycle().getRetry().getDelivery();
             if (lifecycleRepository != null && delivery.isEnabled()) {
                 builder.lifecycleAware(eventStore, lifecycleRepository,

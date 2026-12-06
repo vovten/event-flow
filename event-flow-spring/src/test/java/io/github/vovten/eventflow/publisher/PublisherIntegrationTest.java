@@ -4,7 +4,6 @@ import io.github.vovten.eventflow.channel.InternalEventChannel;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.TestEvent;
 import io.github.vovten.eventflow.lifecycle.store.InMemoryEventStore;
-import io.github.vovten.eventflow.lifecycle.store.StoredEvent;
 import io.github.vovten.eventflow.transport.OutTransport;
 import io.github.vovten.eventflow.transport.SendResult;
 import io.github.vovten.eventflow.transport.SendResults;
@@ -16,7 +15,6 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Duration;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -116,8 +114,8 @@ class PublisherIntegrationTest {
     }
 
     @Test
-    @DisplayName("Should defer both persistence and delivery until commit when lifecycle and transactional are combined")
-    void shouldPersistAndDeliverOnlyAfterCommit() {
+    @DisplayName("Should persist in transaction and defer delivery until after commit (outbox mode)")
+    void shouldPersistBeforeCommitAndDeliverOnlyAfterCommit() {
         AtomicBoolean sendCalled = new AtomicBoolean(false);
         OutTransport transport = createMockTransport(sendCalled);
         InternalEventChannel channel = new InternalEventChannel(transport);
@@ -135,9 +133,9 @@ class PublisherIntegrationTest {
         try {
             CompletableFuture<SendResults> future = publisher.publish(event);
 
-            // Nothing happens before the transaction completes
+            // Outbox: durable intent is persisted in the business transaction; dispatch is deferred.
             assertThat(sendCalled.get()).isFalse();
-            assertThat(store.findById(event.eventId())).isEmpty();
+            assertThat(store.findById(event.eventId())).isPresent();
 
             for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
                 sync.afterCommit();
@@ -146,16 +144,51 @@ class PublisherIntegrationTest {
             future.join();
 
             assertThat(sendCalled.get()).isTrue();
-            Optional<StoredEvent> stored = store.findById(event.eventId());
-            assertThat(stored).isPresent();
+            assertThat(store.findById(event.eventId())).isPresent();
         } finally {
             TransactionSynchronizationManager.setActualTransactionActive(false);
         }
     }
 
     @Test
-    @DisplayName("Should not persist or deliver when lifecycle and transactional are combined and transaction rolls back")
-    void shouldNotPersistOrDeliverWhenTransactionRolledBack() {
+    @DisplayName("Should keep legacy behavior when outbox is disabled (persist+deliver deferred until after commit)")
+    void shouldUseLegacyBehaviorWhenOutboxDisabled() {
+        AtomicBoolean sendCalled = new AtomicBoolean(false);
+        OutTransport transport = createMockTransport(sendCalled);
+        InternalEventChannel channel = new InternalEventChannel(transport);
+        InMemoryEventStore store = new InMemoryEventStore();
+
+        EventPublisher publisher = SpringEventPublisherBuilder.create(channel)
+                .transactional()
+                .outboxEnabled(false)
+                .lifecycleAware(store)
+                .service("test-service")
+                .build();
+
+        TestEvent event = TestEvent.create("Legacy lifecycle transaction test event");
+
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            CompletableFuture<SendResults> future = publisher.publish(event);
+
+            assertThat(sendCalled.get()).isFalse();
+            assertThat(store.findById(event.eventId())).isEmpty();
+
+            for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
+                sync.afterCommit();
+            }
+            future.join();
+
+            assertThat(sendCalled.get()).isTrue();
+            assertThat(store.findById(event.eventId())).isPresent();
+        } finally {
+            TransactionSynchronizationManager.setActualTransactionActive(false);
+        }
+    }
+
+    @Test
+    @DisplayName("Should not dispatch and should fail future when outbox publish rolls back before commit")
+    void shouldNotDispatchWhenOutboxTransactionRolledBack() {
         AtomicBoolean sendCalled = new AtomicBoolean(false);
         OutTransport transport = createMockTransport(sendCalled);
         InternalEventChannel channel = new InternalEventChannel(transport);
@@ -174,6 +207,44 @@ class PublisherIntegrationTest {
             AtomicReference<CompletableFuture<SendResults>> capturedFuture = new AtomicReference<>();
             capturedFuture.set(publisher.publish(event));
 
+            // Outbox Phase A persists intent before commit (DB rollback atomicity is verified in JDBC TX tests).
+            assertThat(sendCalled.get()).isFalse();
+            assertThat(store.findById(event.eventId())).isPresent();
+
+            for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
+                sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
+            }
+
+            assertThat(sendCalled.get()).isFalse();
+            assertThat(capturedFuture.get().isDone()).isTrue();
+            assertThat(capturedFuture.get().isCompletedExceptionally()).isTrue();
+        } finally {
+            TransactionSynchronizationManager.setActualTransactionActive(false);
+        }
+    }
+
+    @Test
+    @DisplayName("Should keep legacy rollback behavior when outbox is disabled (no persist, no dispatch)")
+    void shouldNotPersistOrDispatchWhenLegacyTransactionalRolledBack() {
+        AtomicBoolean sendCalled = new AtomicBoolean(false);
+        OutTransport transport = createMockTransport(sendCalled);
+        InternalEventChannel channel = new InternalEventChannel(transport);
+        InMemoryEventStore store = new InMemoryEventStore();
+
+        EventPublisher publisher = SpringEventPublisherBuilder.create(channel)
+                .transactional()
+                .outboxEnabled(false)
+                .lifecycleAware(store)
+                .service("test-service")
+                .build();
+
+        TestEvent event = TestEvent.create("Legacy lifecycle rollback test event");
+
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            AtomicReference<CompletableFuture<SendResults>> capturedFuture = new AtomicReference<>();
+            capturedFuture.set(publisher.publish(event));
+
             assertThat(sendCalled.get()).isFalse();
             assertThat(store.findById(event.eventId())).isEmpty();
 
@@ -181,7 +252,6 @@ class PublisherIntegrationTest {
                 sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
             }
 
-            // No delivery and no persistence: no phantom events for a rolled-back operation
             assertThat(sendCalled.get()).isFalse();
             assertThat(store.findById(event.eventId())).isEmpty();
             assertThat(capturedFuture.get().isDone()).isTrue();

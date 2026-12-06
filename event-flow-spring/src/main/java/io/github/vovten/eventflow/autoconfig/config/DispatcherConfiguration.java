@@ -2,9 +2,11 @@ package io.github.vovten.eventflow.autoconfig.config;
 
 import io.github.vovten.eventflow.autoconfig.EventFlowProperties;
 import io.github.vovten.eventflow.autoconfig.transport.InTransportFactory;
+import io.github.vovten.eventflow.dispatcher.DispatcherOverloadPolicy;
 import io.github.vovten.eventflow.dispatcher.EventDispatcher;
 import io.github.vovten.eventflow.dispatcher.EventDispatcherBuilder;
 import io.github.vovten.eventflow.lifecycle.EventLifecycleDispatcher;
+import io.github.vovten.eventflow.lifecycle.LifecycleResolver;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.registry.EventHandlerRegistry;
 import io.github.vovten.eventflow.retry.local.RetryDelayScheduler;
@@ -61,6 +63,8 @@ public class DispatcherConfiguration {
      * @param inTransports            list of dispatcher transports
      * @param ackPublisher            optional publisher for lifecycle ack events
      * @param retryDelayScheduler     non-blocking scheduler for local retry delays
+     * @param lifecycleResolver       optional lifecycle resolver (auto-injected); the standard
+     *                                resolver is used when absent
      * @return event dispatcher instance
      */
     @Bean(destroyMethod = "stop")
@@ -71,7 +75,8 @@ public class DispatcherConfiguration {
                                            @Qualifier("eventHandlerRegistry") EventHandlerRegistry eventHandlerRegistry,
                                            @Qualifier("dispatcherTransports") List<InTransport> inTransports,
                                            @Autowired(required = false) EventPublisher ackPublisher,
-                                           @Autowired(required = false) RetryDelayScheduler retryDelayScheduler) {
+                                           @Autowired(required = false) RetryDelayScheduler retryDelayScheduler,
+                                           @Autowired(required = false) LifecycleResolver lifecycleResolver) {
         RetryDelayScheduler delayScheduler = retryDelayScheduler != null
                 ? retryDelayScheduler
                 : RetryDelayScheduler.defaultScheduler();
@@ -84,7 +89,16 @@ public class DispatcherConfiguration {
         int concurrencyLimit = properties.getDispatcher().getThreadPool().getConcurrencyLimit();
         if (concurrencyLimit > 0) {
             builder.concurrencyLimit(concurrencyLimit);
+        } else {
+            log.warn("Dispatcher concurrency-limit is 0 (unlimited): dispatcher backpressure is disabled. "
+                    + "Virtual-thread executors accept an unbounded number of handler tasks; set "
+                    + "event-flow.dispatcher.thread-pool.concurrency-limit to protect downstream systems.");
         }
+        DispatcherOverloadPolicy overloadPolicy = DispatcherOverloadPolicy.fromConfig(
+                properties.getDispatcher().getThreadPool().getOverloadPolicy());
+        builder.overloadPolicy(overloadPolicy);
+        log.info("Dispatcher overload policy: {} (limit {})", overloadPolicy,
+                concurrencyLimit > 0 ? concurrencyLimit : "unlimited");
         if (properties.getDispatcher().getIdempotent().isEnabled()) {
             EventFlowProperties.IdempotentConfig config = properties.getDispatcher().getIdempotent();
             builder.idempotent(config.getTtl(), config.getMaxSize(), config.isWarnOnDuplicate());
@@ -99,8 +113,12 @@ public class DispatcherConfiguration {
 
         // Wrap with lifecycle tracking if enabled and ack publisher is available
         if (ackPublisher != null && properties.getDispatcher().getLifecycle().isEnabled()) {
-            dispatcher = new EventLifecycleDispatcher(dispatcher, ackPublisher);
-            log.info("Wrapped EventDispatcher with EventLifecycleDispatcher (ack publisher available)");
+            LifecycleResolver resolver = lifecycleResolver != null
+                    ? lifecycleResolver
+                    : LifecycleResolver.standard();
+            dispatcher = new EventLifecycleDispatcher(dispatcher, ackPublisher, resolver);
+            log.info("Wrapped EventDispatcher with EventLifecycleDispatcher (ack publisher available, resolver={})",
+                    resolver.getClass().getSimpleName());
         } else if (properties.getDispatcher().getLifecycle().isEnabled()) {
             log.warn("Lifecycle tracking enabled but no EventPublisher available for ack events");
         }
@@ -111,7 +129,12 @@ public class DispatcherConfiguration {
                 properties.getDispatcher().getLogging().isEnabled() ? "enabled" : "disabled",
                 properties.getDispatcher().getLifecycle().isEnabled() ? "enabled" : "disabled"
         );
-        dispatcher.start(dispatcher::dispatch);
+        // Transport consume loops pay for waiting: the TRANSPORT origin makes the
+        // dispatcher acquire the concurrency permit before submitting the handler
+        // task, so a saturated limit blocks the poll loop (real backpressure).
+        EventDispatcher startedDispatcher = dispatcher;
+        dispatcher.start(event ->
+                startedDispatcher.dispatch(event, EventDispatcher.DispatchOrigin.TRANSPORT));
         return dispatcher;
     }
 

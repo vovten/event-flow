@@ -62,6 +62,7 @@ public class JdbcEventStore implements EventStore {
     private final SqlDialect sqlDialect;
     private final StoredEventMapper mapper;
     private final String insertSql;
+    private final String insertOrIgnoreSql;
     private final String selectByStatusSql;
     private final String selectByIdSql;
     private final String updateStatusOnlySql;
@@ -168,6 +169,7 @@ public class JdbcEventStore implements EventStore {
         } else {
             schemaInitializer.verifyTableExists();
         }
+        this.insertOrIgnoreSql = resolveInsertOrIgnoreSql();
     }
 
     @Override
@@ -191,6 +193,58 @@ public class JdbcEventStore implements EventStore {
             ps.executeUpdate();
         } catch (SQLException e) {
             throw mapper.mapSaveError(e, event);
+        }
+    }
+
+    @Override
+    public boolean supportsInsertOrIgnore() {
+        return insertOrIgnoreSql != null;
+    }
+
+    @Override
+    public boolean saveOrIgnore(StoredEvent event) {
+        if (insertOrIgnoreSql == null) {
+            save(event);
+            return true;
+        }
+        try (Connection conn = dataSource.getConnection();
+                PreparedStatement ps = conn.prepareStatement(insertOrIgnoreSql)) {
+            mapper.setInsertParameters(ps, event);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw mapper.mapSaveError(e, event);
+        }
+    }
+
+    /**
+     * Resolves the insert-or-ignore statement for this database, or {@code null}
+     * when the dialect does not provide one or the database rejects the syntax.
+     * <p>
+     * The capability is verified against the real database (after schema
+     * initialization) rather than trusted from the dialect alone: H2, for
+     * example, accepts {@code ON CONFLICT} only in PostgreSQL compatibility
+     * mode. A rejected statement safely falls back to the select-first path.
+     *
+     * @return the verified insert-or-ignore SQL, or {@code null}
+     */
+    private String resolveInsertOrIgnoreSql() {
+        String template = sqlDialect.insertOrIgnoreStatement();
+        if (template == null) {
+            return null;
+        }
+        String sql = template.formatted(tableName);
+        try (Connection conn = dataSource.getConnection();
+                PreparedStatement ignored = conn.prepareStatement(sql)) {
+            return sql;
+        } catch (SQLException e) {
+            if (sqlDialect.insertOrIgnoreGuaranteed()) {
+                log.warn("Insert-or-ignore is guaranteed for this dialect but was rejected for table '{}'; "
+                        + "falling back to select-first: {}", tableName, e.getMessage());
+            } else {
+                log.debug("Insert-or-ignore is not supported for table '{}'; using select-first: {}",
+                        tableName, e.getMessage());
+            }
+            return null;
         }
     }
 

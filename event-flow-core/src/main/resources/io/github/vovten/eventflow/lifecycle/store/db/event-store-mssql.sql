@@ -36,6 +36,12 @@ CREATE INDEX idx_event_store_status
 CREATE INDEX idx_event_store_service
     ON event_store(service);
 
+-- Index for the manual-retry bridge scan (WHERE retry = 1 AND service = ?).
+-- Note: SQL Server supports filtered indexes, but they are not reliably used
+-- for parameterized predicates, so a composite index is created instead.
+CREATE INDEX idx_event_store_service_retry
+    ON event_store(service, retry);
+
 -- ============================================================================
 -- Extended properties (column/table comments for SQL Server)
 -- Adjust the schema name (@level0name) if it differs from 'dbo'.

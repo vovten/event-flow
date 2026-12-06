@@ -3,6 +3,7 @@ package io.github.vovten.eventflow.publisher;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisherOptions;
+import io.github.vovten.eventflow.lifecycle.LifecycleResolver;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import org.slf4j.Logger;
@@ -11,6 +12,7 @@ import org.slf4j.LoggerFactory;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Fluent builder for creating configured {@link EventPublisher} instances.
@@ -68,6 +70,9 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
     private EventLifecyclePublisherOptions persistentOptions;
     private final List<EventChannel> channels = new ArrayList<>();
     private final List<DecoratorFunction> decorators = new ArrayList<>();
+    private EventLifecyclePublisher lifecyclePublisher;
+    private EventLifecyclePublisher.InsertStrategy insertStrategy = EventLifecyclePublisher.InsertStrategy.AUTO;
+    private LifecycleResolver lifecycleResolver = LifecycleResolver.standard();
 
     protected EventPublisherBuilder() {
     }
@@ -229,6 +234,47 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
     }
 
     /**
+     * Sets the insert strategy for the lifecycle persistence phase.
+     * <p>
+     * {@link EventLifecyclePublisher.InsertStrategy#AUTO} uses an atomic
+     * insert-or-ignore when the configured {@link EventStore} supports it;
+     * {@link EventLifecyclePublisher.InsertStrategy#SELECT_FIRST} forces the
+     * legacy find-first path. Has no effect when lifecycle-aware publishing is
+     * not configured.
+     *
+     * @param insertStrategy insert strategy (must not be null)
+     * @return this builder
+     */
+    @SuppressWarnings("unchecked")
+    public T insertStrategy(EventLifecyclePublisher.InsertStrategy insertStrategy) {
+        this.insertStrategy = Objects.requireNonNull(insertStrategy, "insertStrategy must not be null");
+        return (T) this;
+    }
+
+    /**
+     * Sets the lifecycle resolver used by lifecycle-aware publishing.
+     * <p>
+     * Defaults to {@link LifecycleResolver#standard()}. Override to change how
+     * an event's {@link io.github.vovten.eventflow.lifecycle.EventLifecycle} is
+     * resolved — for example, to make {@code MANAGED} the default instead of
+     * {@code PERSISTED}. Has no effect when lifecycle-aware publishing is not
+     * configured.
+     * <p>
+     * The same resolver should also be supplied to the dispatcher
+     * ({@code EventLifecycleDispatcher}) so that acknowledgment generation agrees
+     * with the persistence decision.
+     *
+     * @param lifecycleResolver lifecycle resolver (must not be null)
+     * @return this builder
+     * @since 2.0.0
+     */
+    @SuppressWarnings("unchecked")
+    public T lifecycleResolver(LifecycleResolver lifecycleResolver) {
+        this.lifecycleResolver = Objects.requireNonNull(lifecycleResolver, "lifecycleResolver must not be null");
+        return (T) this;
+    }
+
+    /**
      * Add a custom decorator to the publisher chain.
      * Decorators are applied in the order they are added.
      *
@@ -276,16 +322,25 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
                     retryConfig.jitter);
         }
 
+        // Allow subclasses to decorate dispatch chain before lifecycle wrapping.
+        publisher = decorateBeforeLifecycle(publisher);
+
         // Apply lifecycle-aware publisher if configured (wraps retry, so save/status update happens once)
         if (persistentStore != null) {
+            EventLifecyclePublisher lifecycle;
             if (persistentRepository != null && persistentOptions != null) {
-                publisher = new EventLifecyclePublisher(publisher, persistentStore,
-                        persistentService, persistentRepository, persistentOptions);
-                log.debug("Applied retry-aware EventLifecyclePublisher decorator");
+                lifecycle = new EventLifecyclePublisher(publisher, persistentStore,
+                        persistentService, lifecycleResolver, persistentRepository, persistentOptions, insertStrategy);
+                log.debug("Applied retry-aware EventLifecyclePublisher decorator (insertStrategy={}, resolver={})",
+                        insertStrategy, lifecycleResolver.getClass().getSimpleName());
             } else {
-                publisher = new EventLifecyclePublisher(publisher, persistentStore, persistentService);
-                log.debug("Applied EventLifecyclePublisher decorator");
+                lifecycle = new EventLifecyclePublisher(publisher, persistentStore, persistentService,
+                        lifecycleResolver, insertStrategy);
+                log.debug("Applied EventLifecyclePublisher decorator (insertStrategy={}, resolver={})",
+                        insertStrategy, lifecycleResolver.getClass().getSimpleName());
             }
+            this.lifecyclePublisher = lifecycle;
+            publisher = lifecycle;
         }
 
         // Allow subclasses to add additional decorations (e.g., transactional, logging) — always outermost
@@ -303,6 +358,49 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
      */
     protected EventPublisher decorate(EventPublisher publisher) {
         return publisher;
+    }
+
+    /**
+     * Hook for subclasses to decorate the dispatch chain before lifecycle-aware publishing is applied.
+     * <p>
+     * Used by Spring outbox wiring to keep logging/decorators around dispatch while allowing
+     * lifecycle persistence to happen earlier (in business transaction).
+     *
+     * @param publisher the current publisher in the chain
+     * @return decorated publisher (may be the same instance or a new one)
+     */
+    protected EventPublisher decorateBeforeLifecycle(EventPublisher publisher) {
+        return publisher;
+    }
+
+    /**
+     * Returns lifecycle publisher created by this builder, if lifecycle-aware mode is enabled.
+     * <p>
+     * Intended for framework integrations (e.g. Spring outbox wiring) that need access to
+     * lifecycle phase methods.
+     *
+     * @return lifecycle publisher instance, or {@code null} when lifecycle-aware mode is not configured
+     */
+    protected EventLifecyclePublisher getLifecyclePublisher() {
+        return lifecyclePublisher;
+    }
+
+    /**
+     * Returns true when a lifecycle publisher instance was created by this builder.
+     *
+     * @return {@code true} if lifecycle publisher exists
+     */
+    protected boolean isLifecycleAware() {
+        return lifecyclePublisher != null;
+    }
+
+    /**
+     * Returns true when lifecycle-aware publishing is configured for this builder.
+     *
+     * @return {@code true} when lifecycle store configuration is present
+     */
+    protected boolean isLifecycleConfigured() {
+        return persistentStore != null;
     }
 
     /**

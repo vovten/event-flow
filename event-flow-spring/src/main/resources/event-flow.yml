@@ -35,6 +35,11 @@ event-flow:
     # When true, events are published only after the current transaction commits
     transactional: true
 
+    # Outbox mode for transactional + lifecycle-aware publishing.
+    # When true (default): persist lifecycle intent in the business transaction, dispatch after commit.
+    # When false: legacy behavior (transactional deferral wraps the whole publish chain, including persistence).
+    outbox-enabled: true
+
     # Immediate in-memory retry for event publishing.
     #
     # Purpose:
@@ -107,6 +112,11 @@ event-flow:
         # Dialect-specific DDL scripts are available in the classpath at:
         #   io/github/vovten/eventflow/lifecycle/store/db/event-store-<dialect>.sql
         auto-init-schema: false
+        # Lifecycle fresh-insert strategy:
+        #   auto         - atomic insert-or-ignore when the database supports it (PostgreSQL;
+        #                  H2 only in MODE=PostgreSQL), otherwise select-first
+        #   select-first - always check for an existing row before inserting (legacy)
+        insert-strategy: auto
 
       # Durable retry configuration (publisher-side).
       # The shared settings are used by both the delivery and processing
@@ -117,6 +127,9 @@ event-flow:
         # Maximum time to wait for an AcceptedAck (delivery) or a final ack
         # (durable processing). Must exceed the longest local retry campaign.
         ack-timeout: 5m
+        # Age after which a NEW event is considered stuck (dispatch did not complete after commit).
+        # Watchdog recovery uses this timeout; keep conservative to avoid racing normal dispatch.
+        new-event-timeout: 60s
         # Maximum number of retry rows handled per cycle.
         batch-size: 100
         # Name of the durable retry table shared by both retry domains.
@@ -220,20 +233,10 @@ event-flow:
       allowed-event-packages:
         - io.github.vovten.eventflow
 
-    # Thread pool configuration for async event delivery
+    # Concurrency and overload configuration for async event delivery.
+    # The dispatcher runs handlers on virtual threads; backpressure is applied by
+    # the concurrency limit (a semaphore) and the overload policy, not by a pool size.
     thread-pool:
-      # Core pool size (minimum number of threads)
-      # Note: When using virtual threads (default), this setting is ignored
-      core-size: 4
-      # Maximum pool size (maximum number of threads)
-      # Note: When using virtual threads (default), this setting is ignored
-      max-size: 16
-      # Task queue capacity (max events waiting to be processed)
-      # Note: When using virtual threads (default), this setting is ignored
-      queue-capacity: 100
-      # Keep-alive time for idle threads in seconds
-      # Note: When using virtual threads (default), this setting is ignored
-      keep-alive-seconds: 60
       # Maximum number of concurrent handler executions.
       # Provides backpressure when using virtual thread executors.
       # When 0 (default), no limit is applied.
@@ -243,6 +246,20 @@ event-flow:
       #   - CPU-bound handlers: number of CPU cores
       #   - Mixed workload: 50-200
       concurrency-limit: 0
+      # Overload policy when the concurrency limit is exhausted on a transport dispatch:
+      #   block  (default) - the transport poll loop waits for a slot (real backpressure,
+      #                      zero loss); recommended for LocalQueue
+      #   reject           - never blocks the poll loop; recommended for Kafka
+      #                      (a stalled poll risks max.poll.interval.ms and a rebalance).
+      #                      The durable handoff of a rejected event requires lifecycle
+      #                      tracking AND a managed-lifecycle event; other events fall
+      #                      back to the transport failure policy (Kafka: re-delivered
+      #                      after restart; LocalQueue: lost for that handler)
+      # Requires concurrency-limit > 0: reject with no limit fails the context startup.
+      # Mixed transports on one dispatcher: with Kafka attached prefer reject plus
+      # lifecycle tracking with managed-lifecycle events — it protects the Kafka poll
+      # loop and keeps LocalQueue events lossless via the durable retry.
+      overload-policy: block
 
     # Incoming event transports to listen to
     transports:
@@ -251,11 +268,32 @@ event-flow:
       - name: kafka
         servers: localhost:9092
         topics: events
+        # Kafka consumer group id (incoming Kafka only).
+        # Consumers that share a group split the topic partitions between them
+        # (competing consumers): every record is processed by exactly one member.
+        # Use a distinct group per logical service so each service receives every
+        # event. A new group has no committed offsets and starts from the
+        # auto.offset.reset policy (earliest), so changing the id can re-deliver
+        # records.
         consumerGroup: event-flow-group
-        # Upper bound for a single offset commit (default 5s).
+        # Upper bound for a single offset commit via commitSync (incoming Kafka
+        # only, default 5s). A timed-out commit is not lost: the frontier is kept
+        # and retried on a later cycle, but the records may be re-delivered after
+        # a restart. Keep it well below max.poll.interval.ms so a slow broker
+        # cannot stall the poll loop long enough to trigger a rebalance.
         commit-timeout: 5s
-        # Per-partition backpressure limits (defaults 5000 / 10000).
+        # Per-partition in-flight limit (incoming Kafka only, default 5000).
+        # In-flight = records whose handler processing future has not completed
+        # yet. When a partition reaches this count it is paused (no new records
+        # are polled) and resumes after the count drops, bounding how many
+        # records are processed concurrently per partition.
         max-in-flight-records-per-partition: 5000
+        # Hard per-partition buffer cap (incoming Kafka only, default 10000).
+        # Buffered = tracked records whose offsets are not committed yet; it
+        # includes in-flight records and completed-but-not-yet-committed ones, so
+        # the cap bounds per-partition memory. Must be >= max-in-flight-records-
+        # per-partition. When reached, the partition is paused and resumes once
+        # commits prune the buffer.
         max-buffered-records-per-partition: 10000
 
     # Idempotent event processing configuration

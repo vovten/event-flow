@@ -17,7 +17,7 @@
 <dependency>
     <groupId>io.github.vovten</groupId>
     <artifactId>event-flow-spring</artifactId>
-    <version>1.4.0</version>
+    <version>2.0.0</version>
 </dependency>
 ```
 
@@ -88,24 +88,25 @@ See [`event-flow.yml`](src/main/resources/event-flow.yml) for all available opti
 | `event-flow.publisher.enabled` | `false` | Enable/disable publisher |
 | `event-flow.dispatcher.enabled` | `false` | Enable/disable dispatcher |
 | `event-flow.publisher.transactional` | `true` | Defer publishing until after transaction commit |
+| `event-flow.publisher.outbox-enabled` | `true` | For `transactional + lifecycle`: persist lifecycle intent in business TX, dispatch after commit (outbox mode) |
 | `event-flow.publisher.retry.enabled` | `false` | Enable retry on publish failure |
 | `event-flow.publisher.retry.max-attempts` | `3` | Maximum retry attempts |
 | `event-flow.publisher.retry.initial-delay` | `100ms` | Initial delay between retries |
 | `event-flow.publisher.retry.multiplier` | `2.0` | Exponential backoff multiplier |
-| `event-flow.dispatcher.thread-pool.core-size` | `4` | Thread pool core size (ignored with virtual threads) |
-| `event-flow.dispatcher.thread-pool.max-size` | `16` | Thread pool max size (ignored with virtual threads) |
-| `event-flow.dispatcher.thread-pool.queue-capacity` | `100` | Event queue capacity (ignored with virtual threads) |
-| `event-flow.dispatcher.thread-pool.keep-alive-seconds` | `60` | Keep-alive time for idle threads (ignored with virtual threads) |
+| `event-flow.publisher.lifecycle.retry.new-event-timeout` | `60s` | Watchdog timeout for stale `NEW` events (crash window after commit) |
+| `event-flow.publisher.lifecycle.store.insert-strategy` | `auto` | `auto` uses atomic insert-or-ignore when supported (PostgreSQL; H2 `MODE=PostgreSQL`); `select-first` forces the legacy find-first path |
 | `event-flow.dispatcher.thread-pool.concurrency-limit` | `0` | Max concurrent handler executions (0 = no limit, backpressure for virtual threads) |
+| `event-flow.dispatcher.thread-pool.overload-policy` | `block` | `block` — the transport poll loop waits for a slot (zero loss); `reject` — never blocks the poller, a rejected event goes to durable retry (requires `concurrency-limit > 0` + a managed-lifecycle event); recommended `reject` for Kafka. The policy is per dispatcher: with mixed transports prefer `reject` + lifecycle tracking with managed events |
 | `event-flow.dispatcher.deserialization.allowed-event-packages` | `["io.github.vovten.eventflow"]` | Allowed packages for secure deserialization |
 | `event-flow.dispatcher.idempotent.enabled` | `false` | Enable idempotent event processing (deduplication by UID) |
 | `event-flow.dispatcher.idempotent.ttl` | `10m` | Time-to-live for cached event UIDs |
 | `event-flow.dispatcher.idempotent.max-size` | `10000` | Maximum entries in the idempotency cache |
 | `event-flow.dispatcher.idempotent.warn-on-duplicate` | `true` | Log warnings when duplicate events are received |
 | `event-flow.serialization.overwrite-builtins` | `false` | Allow a custom serializer bean to replace a built-in serializer |
-| `event-flow.dispatcher.transports[].commit-timeout` | `5s` | Upper bound for a single Kafka offset commit |
-| `event-flow.dispatcher.transports[].max-in-flight-records-per-partition` | `5000` | Per-partition in-flight limit before pausing |
-| `event-flow.dispatcher.transports[].max-buffered-records-per-partition` | `10000` | Per-partition buffer cap (must be >= in-flight) |
+| `event-flow.dispatcher.transports[].consumer-group` | `event-flow-group` | Kafka consumer group id; consumers in one group split partitions (competing consumers), so use a distinct group per logical service |
+| `event-flow.dispatcher.transports[].commit-timeout` | `5s` | Upper bound for a single `commitSync`; keep below `max.poll.interval.ms`, a timed-out commit is retried later and records may be re-delivered |
+| `event-flow.dispatcher.transports[].max-in-flight-records-per-partition` | `5000` | Per-partition in-flight limit (records whose processing future has not completed); the partition is paused at this count |
+| `event-flow.dispatcher.transports[].max-buffered-records-per-partition` | `10000` | Per-partition buffer cap (in-flight + completed-but-uncommitted records); must be >= in-flight; bounds per-partition memory |
 
 ---
 
@@ -159,9 +160,8 @@ event-flow:
   dispatcher:
     enabled: true
     thread-pool:
-      core-size: 8
-      max-size: 32
-      queue-capacity: 500
+      concurrency-limit: 100
+      overload-policy: block
     transports:
       - name: local-queue
         capacity: 1000
@@ -248,9 +248,8 @@ event-flow:
   dispatcher:
     enabled: true
     thread-pool:
-      core-size: 2
-      max-size: 4
-      queue-capacity: 500
+      concurrency-limit: 50
+      overload-policy: block
     transports:
       - name: local-queue
         capacity: 500
@@ -344,6 +343,21 @@ The serializer will be automatically discovered and registered when `event-flow.
 
 ---
 
+## Migration from 1.3.x to 2.0.0
+
+Version 2.0.0 includes breaking changes (package reorganization, ACK protocol expansion, Spring config rename). See [CHANGELOG.md](../CHANGELOG.md#200---unreleased) for the full list.
+
+**Minimum required changes:**
+
+1. Update dependency version to `2.0.0`.
+2. Replace moved imports:
+   - `io.github.vovten.eventflow.retry.*` → `io.github.vovten.eventflow.retry.policy.*` / `retry.local.*`
+   - `io.github.vovten.eventflow.lifecycle.*Ack* / AckHandler / AckHandlerOptions` → `io.github.vovten.eventflow.lifecycle.ack.*`
+   - Durable retry/store/repository classes → `io.github.vovten.eventflow.lifecycle.retry.*`
+3. Rename Spring config: `event-flow.dispatcher.lifecycle.retry.*` → `event-flow.dispatcher.processing-retry.*`.
+4. If you consume lifecycle acks, handle `AcceptedAck` and `NoHandlerAck` and new ack fields (`retryKind`, `attempt`, etc.).
+5. If you implement `EventStore`/`EventDispatcher`/`EventHandler`/`EventHandlerRegistry`, review new default methods and contracts.
+
 ## Features
 
 ### Transactional Publishing
@@ -357,6 +371,11 @@ public void processOrder() {
     eventPublisher.publish(new OrderCreatedEvent(order));  // Published after commit
 }
 ```
+
+**Outbox mode (transactional + lifecycle):** when lifecycle publishing is enabled, the framework persists
+the event row in the same business transaction and defers dispatch to after-commit (no polling on the happy path).
+If the process crashes after commit but before dispatch, watchdog recovery schedules a delivery retry for stale `NEW` rows.
+Set `event-flow.publisher.outbox-enabled=false` to keep legacy transactional wrapping behavior.
 
 ### Retry Support
 

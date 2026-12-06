@@ -28,6 +28,11 @@ CREATE INDEX IF NOT EXISTS idx_event_store_status
 CREATE INDEX IF NOT EXISTS idx_event_store_service
     ON event_store(service);
 
+-- Partial index for the manual-retry bridge scan (WHERE retry = TRUE AND service = ?);
+-- keeps only flagged rows, so it is cheap to maintain on a large table.
+CREATE INDEX IF NOT EXISTS idx_event_store_service_retry
+    ON event_store(service) WHERE retry;
+
 COMMENT ON TABLE event_store IS 'Event store for persistent event lifecycle tracking';
 COMMENT ON COLUMN event_store.event_id IS 'Unique event identifier';
 COMMENT ON COLUMN event_store.event_type IS 'Simple event class name (for display and queries)';

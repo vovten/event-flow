@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Semaphore;
@@ -114,6 +115,7 @@ public final class EventDispatcherBuilder {
     private EventHandlerRegistry handlerRegistry;
     private final List<InTransport> transports = new ArrayList<>();
     private Integer concurrencyLimit = null;
+    private DispatcherOverloadPolicy overloadPolicy = DispatcherOverloadPolicy.BLOCK;
     private RetryDelayScheduler retryDelayScheduler = RetryDelayScheduler.defaultScheduler();
     private int localRetryCap = DEFAULT_LOCAL_RETRY_CAP;
     private boolean idempotent = false;
@@ -201,9 +203,15 @@ public final class EventDispatcherBuilder {
      * a burst of events can spawn thousands of concurrent handler executions,
      * potentially overwhelming downstream systems (databases, HTTP services).
      * <p>
-     * The concurrency limit acts as a semaphore: when all slots are occupied,
-     * handler submission blocks until a slot is released. This provides
-     * backpressure similar to CallerRunsPolicy but works with virtual threads.
+     * The limit acts as a semaphore acquired <b>before</b> the handler task is
+     * submitted for transport-initiated dispatches
+     * ({@code dispatch(event, EventDispatcher.DispatchOrigin.TRANSPORT)}): when all
+     * slots are occupied, the transport poll loop blocks until a slot is released,
+     * which pushes the backpressure to the event source. Framework-internal
+     * re-publications (retry schedulers, outbox/transactional after-commit) and
+     * retry attempts acquire the permit inside the submitted task and never block
+     * their calling threads. Plain {@code dispatch(event)} calls are treated as
+     * internal.
      * <p>
      * <b>When to use:</b>
      * <ul>
@@ -228,6 +236,27 @@ public final class EventDispatcherBuilder {
             throw new IllegalArgumentException("Concurrency limit must be positive: " + maxConcurrent);
         }
         this.concurrencyLimit = maxConcurrent;
+        return this;
+    }
+
+    /**
+     * Set the overload policy applied when the concurrency limit is exhausted
+     * on a transport-initiated dispatch.
+     * <p>
+     * {@link DispatcherOverloadPolicy#BLOCK} (default) blocks the transport
+     * poll loop until a slot is released — real backpressure, zero loss.
+     * {@link DispatcherOverloadPolicy#REJECT} never blocks the poll loop: an
+     * exhausted limit immediately fails the dispatch with an {@code OVERLOAD}
+     * marker, handing the event to the durable retry (with lifecycle tracking).
+     * REJECT is recommended for Kafka transports.
+     * <p>
+     * REJECT requires a concurrency limit — building without one fails.
+     *
+     * @param overloadPolicy the overload policy (must not be null)
+     * @return this builder
+     */
+    public EventDispatcherBuilder overloadPolicy(DispatcherOverloadPolicy overloadPolicy) {
+        this.overloadPolicy = Objects.requireNonNull(overloadPolicy, "overloadPolicy must not be null");
         return this;
     }
 
@@ -366,10 +395,14 @@ public final class EventDispatcherBuilder {
         if (handlerRegistry == null) {
             throw new IllegalStateException("EventHandlerRegistry must be configured");
         }
+        if (overloadPolicy == DispatcherOverloadPolicy.REJECT && concurrencyLimit == null) {
+            throw new IllegalStateException(
+                    "REJECT overload policy requires a concurrency limit; set concurrencyLimit(n)");
+        }
         Semaphore semaphore = concurrencyLimit != null ? new Semaphore(concurrencyLimit) : null;
         EventDispatcher dispatcher = new UnifiedEventDispatcher(
                 executorService, handlerRegistry, transports, semaphore,
-                retryDelayScheduler, localRetryCap
+                retryDelayScheduler, localRetryCap, overloadPolicy
         );
         // Apply idempotent decorator
         if (idempotent) {
@@ -452,6 +485,7 @@ public final class EventDispatcherBuilder {
         chain.handlerRegistry = this.handlerRegistry;
         chain.transports.addAll(this.transports);
         chain.concurrencyLimit = this.concurrencyLimit;
+        chain.overloadPolicy = this.overloadPolicy;
         chain.retryDelayScheduler = this.retryDelayScheduler;
         chain.localRetryCap = this.localRetryCap;
         return chain;
@@ -476,6 +510,7 @@ public final class EventDispatcherBuilder {
         private EventHandlerRegistry handlerRegistry;
         private final List<InTransport> transports = new ArrayList<>();
         private Integer concurrencyLimit = null;
+        private DispatcherOverloadPolicy overloadPolicy = DispatcherOverloadPolicy.BLOCK;
         private RetryDelayScheduler retryDelayScheduler = RetryDelayScheduler.defaultScheduler();
         private int localRetryCap = DEFAULT_LOCAL_RETRY_CAP;
         private final List<DecoratorFunction> decorators = new ArrayList<>();
@@ -512,7 +547,7 @@ public final class EventDispatcherBuilder {
             Semaphore semaphore = concurrencyLimit != null ? new Semaphore(concurrencyLimit) : null;
             EventDispatcher dispatcher = new UnifiedEventDispatcher(
                     executorService, handlerRegistry, transports, semaphore,
-                    retryDelayScheduler, localRetryCap
+                    retryDelayScheduler, localRetryCap, overloadPolicy
             );
             for (DecoratorFunction decorator : decorators) {
                 dispatcher = decorator.apply(dispatcher);

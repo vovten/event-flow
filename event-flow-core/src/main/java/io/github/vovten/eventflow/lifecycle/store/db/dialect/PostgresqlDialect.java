@@ -49,12 +49,37 @@ public class PostgresqlDialect implements SqlDialect {
     }
 
     @Override
+    public boolean supportsPartialIndex() {
+        return true;
+    }
+
+    @Override
     public String insertStatement() {
         return """
                 INSERT INTO %s (event_id, event_type, service, payload, channels, process_id,
                                 status, retry_count, retry, created_at, updated_at, error_details)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """;
+    }
+
+    /**
+     * Uses an explicit conflict target so a conflict on any future unique index
+     * other than the {@code event_id} primary key is not silently swallowed as a
+     * duplicate event.
+     */
+    @Override
+    public String insertOrIgnoreStatement() {
+        return """
+                INSERT INTO %s (event_id, event_type, service, payload, channels, process_id,
+                                status, retry_count, retry, created_at, updated_at, error_details)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (event_id) DO NOTHING
+                """;
+    }
+
+    @Override
+    public boolean insertOrIgnoreGuaranteed() {
+        return true;
     }
 
     @Override
