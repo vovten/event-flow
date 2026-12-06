@@ -1,6 +1,7 @@
 package io.github.vovten.eventflow.lifecycle.ack;
 
 import io.github.vovten.eventflow.channel.EventChannel;
+import io.github.vovten.eventflow.channel.InternalEventChannel;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.transport.SendResults;
@@ -10,15 +11,13 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
-import java.util.stream.Collectors;
 
 /**
- * Publishes lifecycle acknowledgments in batches.
+ * Publishes internal lifecycle acknowledgments in batches.
  * <p>
  * Every acknowledgment is still tracked by its own future: the future completes
  * when the batch that contains it is published. Under load the consumer loop
@@ -26,9 +25,8 @@ import java.util.stream.Collectors;
  * one queue entry; at low load a single acknowledgment is flushed immediately
  * and semantics are unchanged.
  * <p>
- * Acknowledgments are grouped by their source channels, so internal acks are
- * batched for the local queue and external acks are batched for Kafka. Non-ack
- * events are delegated to the origin one by one.
+ * Acks bound for an external transport ({@link #isInternalOnly(Event)} is
+ * false) and non-ack events are delegated to the origin one by one.
  *
  * @author Vladimir Aleshkov
  * @since 2.0.0
@@ -103,7 +101,14 @@ public final class AckBatchingEventPublisher implements EventPublisher, AutoClos
     }
 
     private static boolean isBatchable(Event event) {
-        return event instanceof LifecycleAckEvent && !(event instanceof AckBatchEvent);
+        return event instanceof LifecycleAckEvent
+                && !(event instanceof AckBatchEvent)
+                && isInternalOnly(event);
+    }
+
+    private static boolean isInternalOnly(Event event) {
+        List<Class<? extends EventChannel>> channels = event.channels();
+        return channels.size() == 1 && channels.getFirst() == InternalEventChannel.class;
     }
 
     private void drainLoop() {
@@ -126,27 +131,21 @@ public final class AckBatchingEventPublisher implements EventPublisher, AutoClos
     }
 
     private void publishBatch(List<PendingAck> batch) {
-        Map<List<Class<? extends EventChannel>>, List<PendingAck>> groups = batch.stream()
-                .collect(Collectors.groupingBy(pending -> pending.ack().channels()));
-        groups.forEach(this::publishGroup);
-    }
-
-    private void publishGroup(List<Class<? extends EventChannel>> channels,
-                              List<PendingAck> group) {
-        List<LifecycleAckEvent> acks = group.stream().map(PendingAck::ack).toList();
+        List<LifecycleAckEvent> acks = batch.stream().map(PendingAck::ack).toList();
         CompletableFuture<SendResults> result;
         try {
-            result = origin.publish(new AckBatchEvent(acks, channels));
+            AckBatchEvent batchEvent = new AckBatchEvent(acks);
+            result = origin.publish(batchEvent);
         } catch (RuntimeException e) {
             log.error("Failed to publish a batch of {} ack events", acks.size(), e);
-            group.forEach(pending -> pending.result().completeExceptionally(e));
+            batch.forEach(pending -> pending.result().completeExceptionally(e));
             return;
         }
         result.whenComplete((results, error) -> {
             if (error == null) {
-                group.forEach(pending -> pending.result().complete(results));
+                batch.forEach(pending -> pending.result().complete(results));
             } else {
-                group.forEach(pending -> pending.result().completeExceptionally(error));
+                batch.forEach(pending -> pending.result().completeExceptionally(error));
             }
         });
     }
