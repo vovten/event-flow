@@ -70,6 +70,18 @@ class AckDbBatchingConfigurationTest {
     }
 
     @Test
+    @DisplayName("Should enable ack DB batching by default")
+    void shouldEnableBatchingByDefault() {
+        HikariDataSource pool = h2DataSource();
+        try (AnnotationConfigApplicationContext ctx =
+                     newContext(pool, dbPropsWithDefaultBatchConfig(), true, null)) {
+            assertThat(ctx.getBean(AckWriteBatcher.class)).isNotNull();
+        } finally {
+            pool.close();
+        }
+    }
+
+    @Test
     @DisplayName("Should not create AckWriteBatcher when ack DB batching is disabled")
     void shouldNotCreateBatcherWhenDisabled() {
         HikariDataSource pool = h2DataSource();
@@ -109,18 +121,24 @@ class AckDbBatchingConfigurationTest {
     private static AnnotationConfigApplicationContext newContext(DataSource dataSource,
                                                                  EventFlowProperties props,
                                                                  boolean retryEnabled) {
-        return newContext(dataSource, props, retryEnabled, true);
+        return newContext(dataSource, props, retryEnabled, Boolean.TRUE);
     }
 
     private static AnnotationConfigApplicationContext newContext(DataSource dataSource,
                                                                  EventFlowProperties props,
                                                                  boolean retryEnabled,
-                                                                 boolean ackBatchingEnabled) {
+                                                                 Boolean ackBatchingEnabled) {
         AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext();
-        addInlinedPropertiesToEnvironment(ctx,
-                "event-flow.publisher.lifecycle.enabled=true",
-                "event-flow.publisher.lifecycle.retry.delivery.enabled=" + retryEnabled,
-                "event-flow.publisher.lifecycle.ack-db-batching.enabled=" + ackBatchingEnabled);
+        if (ackBatchingEnabled == null) {
+            addInlinedPropertiesToEnvironment(ctx,
+                    "event-flow.publisher.lifecycle.enabled=true",
+                    "event-flow.publisher.lifecycle.retry.delivery.enabled=" + retryEnabled);
+        } else {
+            addInlinedPropertiesToEnvironment(ctx,
+                    "event-flow.publisher.lifecycle.enabled=true",
+                    "event-flow.publisher.lifecycle.retry.delivery.enabled=" + retryEnabled,
+                    "event-flow.publisher.lifecycle.ack-db-batching.enabled=" + ackBatchingEnabled);
+        }
         if (dataSource != null) {
             ctx.registerBean("dataSource", DataSource.class, () -> dataSource);
         }
@@ -133,13 +151,18 @@ class AckDbBatchingConfigurationTest {
     }
 
     private static EventFlowProperties dbProps() {
+        EventFlowProperties props = dbPropsWithDefaultBatchConfig();
+        props.getPublisher().getLifecycle().getAckDbBatching().setEnabled(true);
+        return props;
+    }
+
+    private static EventFlowProperties dbPropsWithDefaultBatchConfig() {
         EventFlowProperties props = new EventFlowProperties();
         props.getPublisher().setEnabled(true);
         props.getPublisher().getLifecycle().setEnabled(true);
         props.getPublisher().getLifecycle().setServiceName("test-service");
         props.getPublisher().getLifecycle().getStore().setAutoInitSchema(true);
         props.getPublisher().getLifecycle().getRetry().getDelivery().setEnabled(true);
-        props.getPublisher().getLifecycle().getAckDbBatching().setEnabled(true);
         return props;
     }
 

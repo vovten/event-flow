@@ -740,7 +740,7 @@ event-flow:
           # interval: 30s           # defaults to retry.interval
           # batch-size: 100         # defaults to retry.batch-size
       ack-db-batching:             # coalesce ack DB writes into one batch/transaction
-        enabled: false             # enable after load validation
+        enabled: true              # enabled by default; disable to opt out
         max-batch-size: 100
         flush-interval: 10ms
         queue-capacity: 10000
@@ -791,7 +791,7 @@ resurrected with `markForRetry(eventId)`.
 `ack-db-batching` coalesces the database writes produced by `SuccessAck`,
 `AcceptedAck` and the post-publish `UPDATE PUBLISHED` into one transaction and one
 JDBC batch, which removes round trips and per-event transactions from the hot path. It
-is disabled by default and is only wired when the active store is JDBC and its dialect
+is enabled by default and is only wired when the active store is JDBC and its dialect
 returns reliable per-statement update counts: PostgreSQL, H2 and SQL Server qualify;
 MySQL stays on the per-item path because `rewriteBatchedStatements=true` aggregates the
 result and makes per-item counts untrustworthy. Stale acknowledgments are filtered
@@ -1383,7 +1383,7 @@ connection limit. The value is read once at startup; it is not hot-reloaded.
 | `event-flow.publisher.lifecycle.store.type` | `db` | Store type: `db`, `in-memory`, or custom |
 | `event-flow.publisher.lifecycle.store.table-name` | `event_store` | Custom table name (for `db` type) |
 | `event-flow.publisher.lifecycle.store.auto-init-schema` | `false` | Auto-create table on startup (enable for development; manage DDL via Flyway in production) |
-| `event-flow.publisher.lifecycle.ack-db-batching.enabled` | `false` | Coalesce `SuccessAck`/`AcceptedAck` transitions and the post-publish `UPDATE PUBLISHED` into one transaction and JDBC batch. Only active for JDBC stores whose dialect reports reliable batch update counts (PostgreSQL/H2/SQL Server; MySQL stays per-item) |
+| `event-flow.publisher.lifecycle.ack-db-batching.enabled` | `true` | Coalesce `SuccessAck`/`AcceptedAck` transitions and the post-publish `UPDATE PUBLISHED` into one transaction and JDBC batch. Only active for JDBC stores whose dialect reports reliable batch update counts (PostgreSQL/H2/SQL Server; MySQL stays per-item) |
 | `event-flow.publisher.lifecycle.ack-db-batching.max-batch-size` | `100` | Maximum lifecycle writes per JDBC batch |
 | `event-flow.publisher.lifecycle.ack-db-batching.flush-interval` | `10ms` | Maximum delay before a partially filled batch is flushed |
 | `event-flow.publisher.lifecycle.ack-db-batching.queue-capacity` | `10000` | Per-worker queue capacity; `submit()` blocks when full (backpressure) |

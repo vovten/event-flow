@@ -570,9 +570,9 @@ public class EventFlowProperties {
          */
         public static class AckDbBatchingConfig {
             /**
-             * Enable batched lifecycle-write persistence.
+             * Enable batched lifecycle-write persistence (enabled by default).
              */
-            private boolean enabled = false;
+            private boolean enabled = true;
 
             /**
              * Maximum number of ack writes per JDBC batch.
