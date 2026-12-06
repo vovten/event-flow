@@ -1,6 +1,7 @@
 package io.github.vovten.eventflow.transport;
 
-import java.util.Collections;
+import io.github.vovten.eventflow.util.ResultAggregate;
+
 import java.util.List;
 import java.util.Optional;
 
@@ -30,22 +31,12 @@ import java.util.Optional;
  */
 public final class SendResults {
 
-    private final List<SendResult> results;
-    private final int totalCount;
-    private final long successCount;
-    private final long failureCount;
-    private final boolean allSuccess;
-    private final boolean allFailure;
-    private final boolean partialSuccess;
+    private static final String EMPTY_SUMMARY = "No results";
+
+    private final ResultAggregate<SendResult> aggregate;
 
     private SendResults(List<SendResult> results) {
-        this.results = Collections.unmodifiableList(results);
-        this.totalCount = results.size();
-        this.successCount = results.stream().filter(SendResult::success).count();
-        this.failureCount = totalCount - successCount;
-        this.allSuccess = successCount == totalCount && totalCount > 0;
-        this.allFailure = failureCount == totalCount && totalCount > 0;
-        this.partialSuccess = !allSuccess && !allFailure && totalCount > 0;
+        this.aggregate = ResultAggregate.of(results, SendResult::success, SendResult::error);
     }
 
     /**
@@ -55,7 +46,7 @@ public final class SendResults {
      * @return SendResults instance
      */
     public static SendResults of(List<SendResult> results) {
-        return new SendResults(results != null ? results : List.of());
+        return new SendResults(results);
     }
 
     /**
@@ -71,115 +62,98 @@ public final class SendResults {
      * @return true if there are no results (no transports configured)
      */
     public boolean isEmpty() {
-        return results.isEmpty();
+        return aggregate.isEmpty();
     }
 
     /**
      * @return true if all sends were successful (and at least one result exists)
      */
     public boolean isAllSuccess() {
-        return allSuccess;
+        return aggregate.isAllSuccess();
     }
 
     /**
      * @return true if all sends failed (and at least one result exists)
      */
     public boolean isAllFailure() {
-        return allFailure;
+        return aggregate.isAllFailure();
     }
 
     /**
      * @return true if some sends succeeded and some failed
      */
     public boolean isPartialSuccess() {
-        return partialSuccess;
+        return aggregate.isPartialSuccess();
     }
 
     /**
      * @return total number of send attempts
      */
     public int getTotalCount() {
-        return totalCount;
+        return aggregate.getTotalCount();
     }
 
     /**
      * @return number of successful sends
      */
     public long getSuccessfulCount() {
-        return successCount;
+        return aggregate.getSuccessfulCount();
     }
 
     /**
      * @return number of failed sends
      */
     public long getFailedCount() {
-        return failureCount;
+        return aggregate.getFailedCount();
     }
 
     /**
      * @return list of all successful results
      */
     public List<SendResult> getSuccesses() {
-        return results.stream()
-                .filter(SendResult::success)
-                .toList();
+        return aggregate.getSuccesses();
     }
 
     /**
      * @return list of all failed results
      */
     public List<SendResult> getFailures() {
-        return results.stream()
-                .filter(r -> !r.success())
-                .toList();
+        return aggregate.getFailures();
     }
 
     /**
      * @return first successful result, or empty if none
      */
     public Optional<SendResult> getFirstSuccess() {
-        return results.stream()
-                .filter(SendResult::success)
-                .findFirst();
+        return aggregate.getFirstSuccess();
     }
 
     /**
      * @return first failure, or empty if none
      */
     public Optional<SendResult> getFirstFailure() {
-        return results.stream()
-                .filter(r -> !r.success())
-                .findFirst();
+        return aggregate.getFirstFailure();
     }
 
     /**
      * @return throwable from first failure, if any
      */
     public Optional<Throwable> getFirstError() {
-        return getFirstFailure().flatMap(r -> Optional.ofNullable(r.error()));
+        return aggregate.getFirstError();
     }
 
     /**
      * @return summary string for logging
      */
     public String getSummary() {
-        if (isEmpty()) {
-            return "No results";
-        }
-        if (isAllSuccess()) {
-            return String.format("All %d succeeded", totalCount);
-        }
-        if (isAllFailure()) {
-            return String.format("All %d failed", totalCount);
-        }
-        return String.format("Partial: %d succeeded, %d failed", successCount, failureCount);
+        return aggregate.getSummary(EMPTY_SUMMARY, "");
     }
 
     /**
      * @return underlying list of results (for iteration or streaming)
      */
     public List<SendResult> asList() {
-        return results;
+        return aggregate.asList();
     }
 
     @Override

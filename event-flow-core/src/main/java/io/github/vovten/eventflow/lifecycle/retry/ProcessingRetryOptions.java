@@ -32,7 +32,7 @@ public record ProcessingRetryOptions(
         int maxRetries,
         int batchSize,
         int payloadRetryThreshold
-) {
+) implements RetrySchedulerOptions {
 
     /**
      * Creates options with the default payload retry threshold.
