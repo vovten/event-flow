@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.lifecycle;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import io.github.vovten.eventflow.publisher.EventPublisher;
@@ -88,7 +88,7 @@ class EventLifecyclePublisherThreadingTest {
                 .isTrue();
     }
 
-    static class TestEvent extends AbstractTraceableEvent {
+    static class TestEvent extends AbstractTestEvent {
 
         TestEvent() {
             super();

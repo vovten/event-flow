@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.transport.incoming;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -149,7 +149,7 @@ class LocalQueueInTransportTest {
         transport.stop();
     }
 
-    static class TestEvent extends AbstractTraceableEvent {
+    static class TestEvent extends AbstractTestEvent {
         private final int value;
 
         TestEvent(int value) {

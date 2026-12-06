@@ -76,35 +76,6 @@ public record FailureAck(
         failedHandlers = List.copyOf(failedHandlers);
     }
 
-    /**
-     * Legacy constructor retained for backward compatibility.
-     * <p>
-     * Defaults: {@code retryKind = PROCESSING}, {@code attempt = 1},
-     * {@code retryable = true}, {@code failedHandlers = List.of()},
-     * {@code errorType = null}, {@code retryAfterMs = 0}, {@code policyName = null}.
-     *
-     * @param eventId         unique identifier of this ack event
-     * @param originalEventId the ID of the original event that failed
-     * @param eventType       the type name of the original event
-     * @param originalService the name of the service that published the original event
-     * @param error           description of the handling error
-     * @param sourceChannels  the channels the original event was published to
-     * @param processId       the process/correlation ID from the original event
-     * @param occurredAt      when this ack was created
-     */
-    public FailureAck(UUID eventId,
-                      UUID originalEventId,
-                      String eventType,
-                      String originalService,
-                      String error,
-                      List<Class<? extends EventChannel>> sourceChannels,
-                      UUID processId,
-                      Instant occurredAt) {
-        this(eventId, originalEventId, eventType, originalService, error,
-                sourceChannels, processId, occurredAt,
-                RetryKind.PROCESSING, 1, true, List.of(), null, 0L, null);
-    }
-
     @Override
     public Class<?> type() {
         return FailureAck.class;

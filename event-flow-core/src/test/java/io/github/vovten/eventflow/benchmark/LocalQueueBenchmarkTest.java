@@ -2,7 +2,7 @@ package io.github.vovten.eventflow.benchmark;
 
 import io.github.vovten.eventflow.EventListener;
 import io.github.vovten.eventflow.dispatcher.UnifiedEventDispatcher;
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.registry.EventListenerRegistry;
 import io.github.vovten.eventflow.transport.SendResults;
@@ -122,7 +122,7 @@ class LocalQueueBenchmarkTest {
         System.out.println("╚══════════════════════════════════════════════════════════════╝");
     }
 
-    static class BenchmarkEvent extends AbstractTraceableEvent {
+    static class BenchmarkEvent extends AbstractTestEvent {
         private String id;
         private String message;
 

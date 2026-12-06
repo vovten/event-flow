@@ -244,7 +244,7 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
      * {@link EventLifecyclePublisher.InsertStrategy#AUTO} uses an atomic
      * insert-or-ignore when the configured {@link EventStore} supports it;
      * {@link EventLifecyclePublisher.InsertStrategy#SELECT_FIRST} forces the
-     * legacy find-first path. Has no effect when lifecycle-aware publishing is
+     * find-first path. Has no effect when lifecycle-aware publishing is
      * not configured.
      *
      * @param insertStrategy insert strategy (must not be null)

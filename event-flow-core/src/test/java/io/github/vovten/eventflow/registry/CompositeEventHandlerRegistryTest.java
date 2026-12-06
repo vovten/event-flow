@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.registry;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.EventHandler;
 import io.github.vovten.eventflow.EventSubscriber;
@@ -112,7 +112,7 @@ class CompositeEventHandlerRegistryTest {
     /**
      * Test event class.
      */
-    private static final class TestEvent extends AbstractTraceableEvent {
+    private static final class TestEvent extends AbstractTestEvent {
         private final String data;
 
         TestEvent(String data) {
@@ -125,10 +125,6 @@ class CompositeEventHandlerRegistryTest {
             return TestEvent.class;
         }
 
-        @Override
-        public String asJson() {
-            return "{\"data\":\"" + data + "\"}";
-        }
     }
 
     /**

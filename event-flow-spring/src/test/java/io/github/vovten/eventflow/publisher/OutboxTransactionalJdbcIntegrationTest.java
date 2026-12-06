@@ -2,7 +2,7 @@ package io.github.vovten.eventflow.publisher;
 
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.channel.InternalEventChannel;
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.support.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.lifecycle.EventLifecycle;
 import io.github.vovten.eventflow.lifecycle.store.EventStatus;
@@ -118,7 +118,7 @@ class OutboxTransactionalJdbcIntegrationTest {
     }
 
     @io.github.vovten.eventflow.event.annotation.Event(lifecycle = EventLifecycle.MANAGED)
-    private static final class ManagedOutboxEvent extends AbstractTraceableEvent {
+    private static final class ManagedOutboxEvent extends AbstractTestEvent {
         private final String data;
 
         private ManagedOutboxEvent(String data) {

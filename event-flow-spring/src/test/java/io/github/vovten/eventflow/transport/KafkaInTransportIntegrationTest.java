@@ -1,7 +1,7 @@
 package io.github.vovten.eventflow.transport;
 
 import io.github.vovten.eventflow.autoconfig.EventFlowDisabledAutoConfiguration;
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.support.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.serialization.EventSerializerFactory;
 import io.github.vovten.eventflow.serialization.json.JsonEventSerializer;
@@ -354,7 +354,7 @@ class KafkaInTransportIntegrationTest {
      * Event used by the integration tests. Living in the event-flow package keeps
      * it inside the default deserialization allow-list.
      */
-    public static class IntegrationEvent extends AbstractTraceableEvent {
+    public static class IntegrationEvent extends AbstractTestEvent {
 
         public String id;
 

@@ -42,18 +42,6 @@ public class BroadcastKafkaOutTransportFactory implements OutTransportFactory {
         this.beanFactory = beanFactory;
     }
 
-    /**
-     * Creates the factory without a {@link BeanFactory}.
-     *
-     * @param serializerFactory factory for event serializers
-     * @deprecated use {@link #BroadcastKafkaOutTransportFactory(EventSerializerFactory, BeanFactory)}
-     *             (since 1.3.1); the {@code bean:} key strategy is unavailable without a bean factory
-     */
-    @Deprecated
-    public BroadcastKafkaOutTransportFactory(EventSerializerFactory serializerFactory) {
-        this(serializerFactory, null);
-    }
-
     @Override
     public String getName() {
         return "broadcast-kafka";

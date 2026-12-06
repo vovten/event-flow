@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.publisher;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.channel.InternalEventChannel;
@@ -112,7 +112,7 @@ class ChannelEventPublisherTest {
         assertThat(results.isAllFailure()).isTrue();
     }
 
-    static class TestEvent extends AbstractTraceableEvent {
+    static class TestEvent extends AbstractTestEvent {
         @Override
         public Class<? extends Event> type() {
             return TestEvent.class;
@@ -124,7 +124,7 @@ class ChannelEventPublisherTest {
         }
     }
 
-    static class TestEventWithExternalChannel extends AbstractTraceableEvent {
+    static class TestEventWithExternalChannel extends AbstractTestEvent {
         @Override
         public Class<? extends Event> type() {
             return TestEventWithExternalChannel.class;

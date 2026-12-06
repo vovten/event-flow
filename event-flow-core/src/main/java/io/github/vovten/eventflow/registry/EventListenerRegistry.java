@@ -479,16 +479,6 @@ public class EventListenerRegistry implements EventHandlerRegistry {
             ResolvedRetryPolicy resolvedRetryPolicy
     ) implements EventHandler {
 
-        /**
-         * Legacy constructor retained for backward compatibility.
-         *
-         * @param object the listener object
-         * @param method the listener method
-         */
-        public MethodInvokingEventHandler(Object object, Method method) {
-            this(object, method, null);
-        }
-
         @Override
         public void onEvent(Event event) {
             try {

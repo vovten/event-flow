@@ -1,7 +1,7 @@
 package io.github.vovten.eventflow.publisher;
 
 import io.github.vovten.eventflow.EventSubscriber;
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.support.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
 import io.github.vovten.eventflow.lifecycle.store.InMemoryEventStore;
@@ -154,7 +154,7 @@ class OutboxTransactionalEventPublisherBackpressureTest {
         TransactionSynchronizationManager.initSynchronization();
     }
 
-    static class SlowEvent extends AbstractTraceableEvent {
+    static class SlowEvent extends AbstractTestEvent {
         static SlowEvent create() {
             return new SlowEvent();
         }

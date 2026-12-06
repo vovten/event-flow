@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.transport;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -8,7 +8,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
-import java.time.LocalDateTime;
 import java.util.concurrent.BlockingDeque;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -209,7 +208,7 @@ class LocalQueueTransportsBuilderTest {
     /**
      * Test event class.
      */
-    private static class TestEvent extends AbstractTraceableEvent {
+    private static class TestEvent extends AbstractTestEvent {
         private final int value;
 
         TestEvent(int value) {
@@ -226,9 +225,5 @@ class LocalQueueTransportsBuilderTest {
             return TestEvent.class;
         }
 
-        @Override
-        public String asJson() {
-            return "{\"value\":" + value + ",\"timestamp\":\"" + LocalDateTime.now() + "\"}";
-        }
     }
 }

@@ -93,8 +93,8 @@ public final class EventCleanupScheduler implements AutoCloseable {
      * @param maxAge              terminal events older than this are eligible for deletion
      * @param batchSize           maximum number of events to delete per batch
      * @param pauseBetweenBatches pause between consecutive delete batches
-     * @param retryStore          durable retry store, or null for legacy cleanup
-     * @param deadLetterMaxAge    retention of dead-lettered events, or null for legacy cleanup
+     * @param retryStore          durable retry store, or null to disable dead-letter handling
+     * @param deadLetterMaxAge    retention of dead-lettered events, or null to disable dead-letter handling
      */
     public EventCleanupScheduler(EventStore eventStore,
                                   Duration interval,

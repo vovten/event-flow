@@ -360,9 +360,6 @@ public interface Event {
     default List<Class<? extends EventChannel>> channels() {
         return List.of(InternalEventChannel.class);
     }
-    default String asJson() {
-        return EventUtils.toJson(this);
-    }
 }
 ```
 
@@ -538,10 +535,6 @@ Decorator for `EventPublisher` that persists events to the `EventStore` before t
 ### EventLifecycleDispatcher
 
 Decorator for `EventDispatcher` that publishes a delivery confirmation (`AcceptedAck`) before handler execution and a processing outcome (`SuccessAck`, `FailureAck`, or `NoHandlerAck`) after it — enabling end-to-end status tracking. See the [Lifecycle Tracking](#-lifecycle-tracking) section.
-
-### EventRetryScheduler
-
-The legacy store-scanning retry scheduler. It is **no longer auto-configured**; use the two-domain durable schedulers instead. The class remains available for manual use only.
 
 ### AckHandler
 
@@ -772,17 +765,12 @@ the event is dead-lettered.
 
 ### Retry mechanism
 
-The legacy `EventRetryScheduler` is no longer auto-configured. Retries are handled by
-the two-domain durable model below: `event_retry` rows are the source of truth, and
+The legacy `EventRetryScheduler` was removed in 2.0.0. Retries are handled by the
+two-domain durable model below: `event_retry` rows are the source of truth, and
 `DeliveryRetryScheduler` / `ProcessingRetryScheduler` process due rows with exponential
 backoff and jitter. `RetryWatchdog` creates retry rows for lost `AcceptedAck` / final
 acks; it never reschedules an existing row, so a backoff delay scheduled from an ack is
 preserved.
-
-The `EventRetryScheduler` class remains available for manual wiring, but it is not part
-of the Spring auto-configuration. When it is constructed with an `EventRetryStore`, it
-skips events that already have a `DELIVERY` or `PROCESSING` row, so the legacy and
-two-domain mechanisms cannot retry the same event twice.
 
 `RetryEventPublisher` classifies failures before retrying. The default
 `DefaultRetryClassifier` refuses configuration/programmer errors, serialization failures
@@ -954,7 +942,8 @@ the destination where applicable. Dead-letter transitions are logged at ERROR.
 
 #### Migration from the legacy retry scheduler
 
-The legacy `EventRetryScheduler` is no longer auto-configured.
+The legacy `EventRetryScheduler` was removed in 2.0.0; the two-domain durable
+schedulers are the only retry implementation.
 
 1. Deploy the new code with both new retry domains disabled.
 2. Enable `event-flow.publisher.lifecycle.retry.delivery.enabled=true`.

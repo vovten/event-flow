@@ -2,7 +2,7 @@ package io.github.vovten.eventflow.dispatcher;
 
 import io.github.vovten.eventflow.EventSubscriber;
 import io.github.vovten.eventflow.lifecycle.ack.FailureAck;
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.lifecycle.EventLifecycleDispatcher;
 import io.github.vovten.eventflow.publisher.EventPublisher;
@@ -318,7 +318,7 @@ class UnifiedEventDispatcherOverloadPolicyTest {
 
     @io.github.vovten.eventflow.event.annotation.Event(
             lifecycle = io.github.vovten.eventflow.lifecycle.EventLifecycle.MANAGED)
-    static class OverloadEvent extends AbstractTraceableEvent {
+    static class OverloadEvent extends AbstractTestEvent {
         @Override
         public Class<? extends Event> type() {
             return OverloadEvent.class;

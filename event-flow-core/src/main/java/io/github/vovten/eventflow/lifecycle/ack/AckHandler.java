@@ -35,8 +35,8 @@ import static io.github.vovten.eventflow.lifecycle.store.EventStatus.PUBLISHED;
  * current attempt. Acks that prove delivery clear the {@code DELIVERY} row,
  * even when the event status is already terminal.
  * <p>
- * A legacy constructor without a retry store preserves the original
- * status-only behaviour.
+ * A status-only constructor without a retry store preserves the original
+ * behaviour for integrations that do not enable durable retries.
  * <p>
  * This handler filters acks by comparing the {@code originalService} field of
  * the ack event with the configured {@code service} name. If the service names

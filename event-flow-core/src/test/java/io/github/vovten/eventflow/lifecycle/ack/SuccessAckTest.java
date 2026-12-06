@@ -58,22 +58,11 @@ class SuccessAckTest {
     }
 
     @Test
-    @DisplayName("Should apply legacy constructor defaults")
-    void shouldApplyLegacyConstructorDefaults() {
-        SuccessAck ack = new SuccessAck(
-                EVENT_ID, ORIGINAL_EVENT_ID, EVENT_TYPE, SERVICE,
-                CHANNELS, PROCESS_ID, OCCURRED_AT);
-
-        assertThat(ack.retryKind()).isEqualTo(RetryKind.PROCESSING);
-        assertThat(ack.attempt()).isEqualTo(1);
-    }
-
-    @Test
     @DisplayName("Should implement lifecycle ack and traceable event contracts")
     void shouldImplementLifecycleAckAndTraceableEvent() {
         SuccessAck ack = new SuccessAck(
                 EVENT_ID, ORIGINAL_EVENT_ID, EVENT_TYPE, SERVICE,
-                CHANNELS, PROCESS_ID, OCCURRED_AT);
+                CHANNELS, PROCESS_ID, OCCURRED_AT, RetryKind.PROCESSING, 1);
 
         assertThat(ack).isInstanceOf(LifecycleAckEvent.class);
         assertThat(ack.type()).isEqualTo(SuccessAck.class);
@@ -86,7 +75,7 @@ class SuccessAckTest {
     void shouldAllowNullOriginalService() {
         SuccessAck ack = new SuccessAck(
                 EVENT_ID, ORIGINAL_EVENT_ID, EVENT_TYPE, null,
-                CHANNELS, PROCESS_ID, OCCURRED_AT);
+                CHANNELS, PROCESS_ID, OCCURRED_AT, RetryKind.PROCESSING, 1);
 
         assertThat(ack.originalService()).isNull();
     }

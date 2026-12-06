@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.support.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.channel.ExternalEventChannel;
@@ -15,7 +15,7 @@ import java.util.UUID;
  * Test event for both internal and external buses
  * @since 1.1.0
  */
-public class CompositeTestEvent extends AbstractTraceableEvent {
+public class CompositeTestEvent extends AbstractTestEvent {
 
     private String id;
     private String content;

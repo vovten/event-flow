@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.registry;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.support.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.EventHandler;
@@ -207,7 +207,7 @@ class SpringEventListenerRegistryTest {
                 .orElseThrow();
     }
 
-    static class TestEvent extends AbstractTraceableEvent {
+    static class TestEvent extends AbstractTestEvent {
         @Override
         public Class<? extends Event> type() {
             return TestEvent.class;
@@ -241,7 +241,7 @@ class SpringEventListenerRegistryTest {
         }
     }
 
-    static class SpecificEvent extends AbstractTraceableEvent {
+    static class SpecificEvent extends AbstractTestEvent {
         @Override
         public Class<? extends Event> type() {
             return SpecificEvent.class;

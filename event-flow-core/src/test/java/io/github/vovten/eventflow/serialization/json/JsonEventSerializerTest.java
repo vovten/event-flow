@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.serialization.json;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.serialization.EventSerializationException;
 import org.junit.jupiter.api.DisplayName;
@@ -104,7 +104,7 @@ class JsonEventSerializerTest {
         assertEquals("test\"with\\special", deserialized.id);
     }
 
-    static class SimpleEvent extends AbstractTraceableEvent {
+    static class SimpleEvent extends AbstractTestEvent {
         public String id;
         public int value;
 
@@ -124,7 +124,7 @@ class JsonEventSerializerTest {
         }
     }
 
-    static class ComplexEvent extends AbstractTraceableEvent {
+    static class ComplexEvent extends AbstractTestEvent {
         public String orderId;
         public List<String> items;
         public Instant timestamp;

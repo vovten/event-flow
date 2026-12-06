@@ -48,7 +48,7 @@ class AckHandlerTest {
     void shouldHandleSuccessAck() {
         SuccessAck ack = new SuccessAck(
                 UUID.randomUUID(), eventId, "TestEvent", "test-service",
-                List.of(), null, Instant.now());
+                List.of(), null, Instant.now(), RetryKind.PROCESSING, 1);
 
         handler.onEvent(ack);
 
@@ -61,7 +61,7 @@ class AckHandlerTest {
     void shouldHandleFailureAck() {
         FailureAck ack = new FailureAck(
                 UUID.randomUUID(), eventId, "TestEvent", "test-service", "Handler error",
-                List.of(), null, Instant.now());
+                List.of(), null, Instant.now(), RetryKind.PROCESSING, 1, true, List.of(), null, 0L, null);
 
         handler.onEvent(ack);
 
@@ -114,7 +114,7 @@ class AckHandlerTest {
     void shouldNotOverwriteHandledWithLateAcceptedAck() {
         handler.onEvent(new SuccessAck(
                 UUID.randomUUID(), eventId, "TestEvent", "test-service",
-                List.of(), null, Instant.now()));
+                List.of(), null, Instant.now(), RetryKind.PROCESSING, 1));
         handler.onEvent(acceptedAck());
 
         StoredEvent stored = eventStore.findById(eventId).orElseThrow();
@@ -136,7 +136,7 @@ class AckHandlerTest {
     void shouldHandleMissingOriginalEvent() {
         SuccessAck ack = new SuccessAck(
                 UUID.randomUUID(), UUID.randomUUID(), "TestEvent", "test-service",
-                List.of(), null, Instant.now());
+                List.of(), null, Instant.now(), RetryKind.PROCESSING, 1);
 
         // Should not throw
         handler.onEvent(ack);
@@ -155,7 +155,7 @@ class AckHandlerTest {
             UUID unknownEventId = UUID.randomUUID();
             SuccessAck ack = new SuccessAck(
                     UUID.randomUUID(), unknownEventId, "TestEvent", "test-service",
-                    List.of(), null, Instant.now());
+                    List.of(), null, Instant.now(), RetryKind.PROCESSING, 1);
 
             assertThatCode(() -> missingHandler.onEvent(ack)).doesNotThrowAnyException();
 
@@ -187,7 +187,7 @@ class AckHandlerTest {
             AckHandler failingHandler = new AckHandler(store, "test-service");
             SuccessAck ack = new SuccessAck(
                     UUID.randomUUID(), eventId, "TestEvent", "test-service",
-                    List.of(), null, Instant.now());
+                    List.of(), null, Instant.now(), RetryKind.PROCESSING, 1);
 
             assertThatCode(() -> failingHandler.onEvent(ack)).doesNotThrowAnyException();
 
@@ -211,7 +211,7 @@ class AckHandlerTest {
             AckHandler failingHandler = new AckHandler(store, "test-service");
             SuccessAck ack = new SuccessAck(
                     UUID.randomUUID(), eventId, "TestEvent", "test-service",
-                    List.of(), null, Instant.now());
+                    List.of(), null, Instant.now(), RetryKind.PROCESSING, 1);
 
             assertThatCode(() -> failingHandler.onEvent(ack)).doesNotThrowAnyException();
 
@@ -245,7 +245,7 @@ class AckHandlerTest {
     void shouldSkipForeignServiceAcks() {
         SuccessAck ack = new SuccessAck(
                 UUID.randomUUID(), eventId, "TestEvent", "other-service",
-                List.of(), null, Instant.now());
+                List.of(), null, Instant.now(), RetryKind.PROCESSING, 1);
 
         handler.onEvent(ack);
 
@@ -261,7 +261,7 @@ class AckHandlerTest {
 
         SuccessAck ack = new SuccessAck(
                 UUID.randomUUID(), eventId, "TestEvent", "some-service",
-                List.of(), null, Instant.now());
+                List.of(), null, Instant.now(), RetryKind.PROCESSING, 1);
 
         noServiceHandler.onEvent(ack);
 

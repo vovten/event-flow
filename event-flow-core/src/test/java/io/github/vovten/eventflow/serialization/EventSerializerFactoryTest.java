@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.serialization;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.serialization.json.JsonEventSerializer;
 import io.github.vovten.eventflow.serialization.msgpack.MsgPackEventSerializer;
@@ -383,7 +383,7 @@ class EventSerializerFactoryTest {
         }
     }
 
-    static class TestEvent extends AbstractTraceableEvent {
+    static class TestEvent extends AbstractTestEvent {
         public String data;
 
         TestEvent() {

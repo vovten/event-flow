@@ -2,7 +2,7 @@ package io.github.vovten.eventflow.registry;
 
 import io.github.vovten.eventflow.EventHandler;
 import io.github.vovten.eventflow.EventSubscriber;
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.retry.policy.ListenerRetryPolicyResolver;
 import io.github.vovten.eventflow.retry.policy.ResolvedRetryPolicy;
@@ -77,7 +77,7 @@ class EventSubscriberRegistryRetryTest {
         assertThat(composite.retryPolicyFor(handler).name()).isEqualTo("shared");
     }
 
-    private static final class TestEvent extends AbstractTraceableEvent {
+    private static final class TestEvent extends AbstractTestEvent {
         @Override
         public Class<? extends Event> type() {
             return TestEvent.class;

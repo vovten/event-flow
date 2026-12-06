@@ -5,13 +5,14 @@ import io.github.vovten.eventflow.lifecycle.ack.AckWriteBatcher;
 import io.github.vovten.eventflow.lifecycle.ack.LifecycleAckEvent;
 import io.github.vovten.eventflow.lifecycle.ack.PublishedWrite;
 import io.github.vovten.eventflow.lifecycle.ack.SuccessAck;
+import io.github.vovten.eventflow.retry.RetryKind;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.channel.ExternalEventChannel;
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.publisher.EventPublisher;
@@ -322,7 +323,7 @@ class EventLifecyclePublisherTest {
         void shouldSkipAckEvents() {
             SuccessAck ack = new SuccessAck(
                     UUID.randomUUID(), eventId, "TestEvent", null,
-                    List.of(), null, Instant.now());
+                    List.of(), null, Instant.now(), RetryKind.PROCESSING, 1);
             AtomicReference<Event> captured = new AtomicReference<>();
             EventPublisher origin = e -> {
                 captured.set(e);
@@ -692,7 +693,7 @@ class EventLifecyclePublisherTest {
     // -------------------------------------------------------
 
     @io.github.vovten.eventflow.event.annotation.Event(lifecycle = EventLifecycle.MANAGED)
-    private static class TestEvent extends AbstractTraceableEvent {
+    private static class TestEvent extends AbstractTestEvent {
         private final String data;
 
         TestEvent(String data) {
@@ -711,7 +712,7 @@ class EventLifecyclePublisherTest {
     }
 
     @io.github.vovten.eventflow.event.annotation.Event(lifecycle = EventLifecycle.PERSISTED)
-    private static class PersistedEvent extends AbstractTraceableEvent {
+    private static class PersistedEvent extends AbstractTestEvent {
         private final String data;
 
         PersistedEvent(String data) {

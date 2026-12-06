@@ -1,6 +1,5 @@
 package io.github.vovten.eventflow.test;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.channel.InternalEventChannel;
@@ -14,7 +13,7 @@ import java.util.UUID;
  * Base test event for unit and integration tests
  * @since 1.0.0
  */
-public class TestEvent extends AbstractTraceableEvent {
+public class TestEvent extends AbstractTestEvent {
 
     private String id;
     private String message;

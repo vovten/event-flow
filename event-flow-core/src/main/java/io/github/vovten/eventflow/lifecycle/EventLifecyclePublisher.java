@@ -205,8 +205,8 @@ public final class EventLifecyclePublisher implements EventPublisher {
      * @param service             the service name for ack filtering and retry ownership
      *                            (must not be blank when retry routing is enabled)
      * @param lifecycleResolver   the lifecycle resolver strategy (must not be null)
-     * @param lifecycleRepository transactional lifecycle facade, or null for legacy mode
-     * @param options             publisher retry options, or null for legacy mode
+     * @param lifecycleRepository transactional lifecycle facade, or null to disable durable retry routing
+     * @param options             publisher retry options, or null to disable durable retry routing
      */
     public EventLifecyclePublisher(EventPublisher origin, EventStore eventStore, String service,
                                    LifecycleResolver lifecycleResolver,
@@ -224,8 +224,8 @@ public final class EventLifecyclePublisher implements EventPublisher {
      * @param service             the service name for ack filtering and retry ownership
      *                            (must not be blank when retry routing is enabled)
      * @param lifecycleResolver   the lifecycle resolver strategy (must not be null)
-     * @param lifecycleRepository transactional lifecycle facade, or null for legacy mode
-     * @param options             publisher retry options, or null for legacy mode
+     * @param lifecycleRepository transactional lifecycle facade, or null to disable durable retry routing
+     * @param options             publisher retry options, or null to disable durable retry routing
      * @param insertStrategy      strategy used for the fresh-insert path
      */
     public EventLifecyclePublisher(EventPublisher origin, EventStore eventStore, String service,
@@ -251,8 +251,8 @@ public final class EventLifecyclePublisher implements EventPublisher {
      * @param service             the service name for ack filtering and retry ownership
      *                            (must not be blank when retry routing is enabled)
      * @param lifecycleResolver   the lifecycle resolver strategy (must not be null)
-     * @param lifecycleRepository transactional lifecycle facade, or null for legacy mode
-     * @param options             publisher retry options, or null for legacy mode
+     * @param lifecycleRepository transactional lifecycle facade, or null to disable durable retry routing
+     * @param options             publisher retry options, or null to disable durable retry routing
      * @param insertStrategy      strategy used for the fresh-insert path
      * @param storeUpdater        executor for blocking lifecycle-store updates (must not be null)
      * @since 2.0.0
@@ -280,8 +280,8 @@ public final class EventLifecyclePublisher implements EventPublisher {
      * @param service              the service name for ack filtering and retry ownership
      *                             (must not be blank when retry routing is enabled)
      * @param lifecycleResolver    the lifecycle resolver strategy (must not be null)
-     * @param lifecycleRepository  transactional lifecycle facade, or null for legacy mode
-     * @param options              publisher retry options, or null for legacy mode
+     * @param lifecycleRepository  transactional lifecycle facade, or null to disable durable retry routing
+     * @param options              publisher retry options, or null to disable durable retry routing
      * @param insertStrategy       strategy used for the fresh-insert path
      * @param storeUpdater         executor for blocking lifecycle-store updates (must not be null)
      * @param publishResultBatcher optional batcher for publish-result status updates

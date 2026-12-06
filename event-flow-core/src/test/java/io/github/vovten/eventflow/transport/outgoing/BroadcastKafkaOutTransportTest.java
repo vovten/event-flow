@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.transport.outgoing;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.test.TestEvent;
 import io.github.vovten.eventflow.serialization.json.JsonEventSerializer;
@@ -19,7 +19,6 @@ import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
@@ -330,7 +329,7 @@ class BroadcastKafkaOutTransportTest {
         return metadata;
     }
 
-    private static class BroadcastTestEvent extends AbstractTraceableEvent {
+    private static class BroadcastTestEvent extends AbstractTestEvent {
         private final String data;
 
         BroadcastTestEvent(String data) {
@@ -343,9 +342,5 @@ class BroadcastKafkaOutTransportTest {
             return BroadcastTestEvent.class;
         }
 
-        @Override
-        public String asJson() {
-            return "{\"data\":\"" + data + "\",\"timestamp\":\"" + LocalDateTime.now() + "\"}";
-        }
     }
 }

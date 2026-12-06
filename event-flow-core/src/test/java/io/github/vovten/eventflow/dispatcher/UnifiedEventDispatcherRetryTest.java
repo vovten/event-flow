@@ -1,7 +1,7 @@
 package io.github.vovten.eventflow.dispatcher;
 
 import io.github.vovten.eventflow.EventHandler;
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.registry.EventHandlerRegistry;
@@ -236,7 +236,7 @@ class UnifiedEventDispatcherRetryTest {
                 Duration.ofMillis(10), 2.0, Duration.ofSeconds(1), 0.0);
     }
 
-    private static final class TestEvent extends AbstractTraceableEvent {
+    private static final class TestEvent extends AbstractTestEvent {
         @Override
         public Class<? extends Event> type() {
             return TestEvent.class;

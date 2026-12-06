@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.dispatcher;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.EventHandler;
 import io.github.vovten.eventflow.registry.EventHandlerRegistry;
@@ -377,7 +377,7 @@ class EventDispatcherBuilderTest {
     /**
      * Test event.
      */
-    private static final class TestEvent extends AbstractTraceableEvent {
+    private static final class TestEvent extends AbstractTestEvent {
         private final String data;
 
         TestEvent(String data) {
@@ -390,10 +390,6 @@ class EventDispatcherBuilderTest {
             return TestEvent.class;
         }
 
-        @Override
-        public String asJson() {
-            return "{\"data\":\"" + data + "\"}";
-        }
     }
 
     /**

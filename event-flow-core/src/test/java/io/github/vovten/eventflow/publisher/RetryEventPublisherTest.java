@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.publisher;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.serialization.EventSerializationException;
 import io.github.vovten.eventflow.transport.SendResult;
@@ -480,7 +480,7 @@ class RetryEventPublisherTest {
     /**
      * Test event class.
      */
-    private static class TestEvent extends AbstractTraceableEvent {
+    private static class TestEvent extends AbstractTestEvent {
         private final String data;
 
         TestEvent(String data) {
@@ -493,10 +493,6 @@ class RetryEventPublisherTest {
             return TestEvent.class;
         }
 
-        @Override
-        public String asJson() {
-            return "{\"data\":\"" + data + "\"}";
-        }
     }
 
     /**

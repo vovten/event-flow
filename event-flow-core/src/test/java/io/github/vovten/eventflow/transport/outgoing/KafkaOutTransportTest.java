@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.transport.outgoing;
 
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.serialization.EventSerializer;
 import io.github.vovten.eventflow.serialization.json.JsonEventSerializer;
@@ -354,7 +354,7 @@ class KafkaOutTransportTest {
         return metadata;
     }
 
-    static class TestEvent extends AbstractTraceableEvent {
+    static class TestEvent extends AbstractTestEvent {
         public String id;
         public String message;
 

@@ -4,7 +4,7 @@ import io.github.vovten.eventflow.autoconfig.EventFlowProperties;
 import io.github.vovten.eventflow.autoconfig.transport.outgoing.LocalQueueOutTransportFactory;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.channel.InternalEventChannel;
-import io.github.vovten.eventflow.event.AbstractTraceableEvent;
+import io.github.vovten.eventflow.support.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.lifecycle.EventLifecycle;
 import io.github.vovten.eventflow.lifecycle.store.EventStatus;
@@ -364,7 +364,7 @@ class PublisherConfigurationTest {
     }
 
     @io.github.vovten.eventflow.event.annotation.Event(lifecycle = EventLifecycle.MANAGED)
-    static class ManagedTestEvent extends AbstractTraceableEvent {
+    static class ManagedTestEvent extends AbstractTestEvent {
         @Override
         public Class<? extends Event> type() {
             return ManagedTestEvent.class;
