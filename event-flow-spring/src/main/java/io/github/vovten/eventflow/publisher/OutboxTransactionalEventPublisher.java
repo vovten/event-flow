@@ -3,6 +3,7 @@ package io.github.vovten.eventflow.publisher;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
 import io.github.vovten.eventflow.transport.SendResults;
+import io.github.vovten.eventflow.util.DbExecutors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -12,8 +13,6 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
-import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Transactional outbox publisher for lifecycle-aware publishing.
@@ -36,14 +35,7 @@ public class OutboxTransactionalEventPublisher implements EventPublisher {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxTransactionalEventPublisher.class);
 
-    private static final AtomicInteger DEFERRED_THREADS = new AtomicInteger();
-
-    private static final Executor DEFERRED_EXECUTOR = Executors.newCachedThreadPool(task -> {
-        Thread thread = new Thread(task,
-                "event-flow-outbox-publisher-" + DEFERRED_THREADS.incrementAndGet());
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final Executor DEFERRED_EXECUTOR = DbExecutors.executor("event-flow-outbox-publisher");
 
     private final EventPublisher origin;
     private final EventLifecyclePublisher lifecyclePublisher;

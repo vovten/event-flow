@@ -12,6 +12,7 @@ import io.github.vovten.eventflow.lifecycle.store.StoredEvent;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.retry.RetryMetadata;
 import io.github.vovten.eventflow.transport.SendResults;
+import io.github.vovten.eventflow.util.DbExecutors;
 import io.github.vovten.eventflow.util.EventUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
@@ -21,8 +22,6 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
-import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 /**
@@ -51,10 +50,10 @@ import java.util.stream.Collectors;
  * scheduled, because it would duplicate delivery to the destinations that already
  * received the event; an operator decides how to recover.
  * <p>
- * Lifecycle-store updates after a publish complete are executed on a dedicated
- * daemon executor ({@code event-flow-store-updater-*}), so transport completion
+ * Lifecycle-store updates after a publish complete are executed on the shared
+ * bounded virtual-thread executor ({@link DbExecutors}), so transport completion
  * threads (Kafka producer callbacks, Netty event loops) are never blocked by a
- * synchronous JDBC update.
+ * synchronous JDBC update and the number of blocking database tasks is capped.
  * <p>
  * <b>Publish contract:</b> the future returned by {@link #publish(Event)}
  * completes with the transport {@link SendResults} as soon as delivery finishes.
@@ -72,18 +71,12 @@ public final class EventLifecyclePublisher implements EventPublisher {
 
     private static final String PUBLISHER_SERVICE_KEY = "pubSrv";
 
-    private static final AtomicInteger UPDATER_THREADS = new AtomicInteger();
-
     /**
      * Dedicated daemon executor for lifecycle-store updates. Transports may
      * complete their publish future on an IO thread (Kafka producer callback,
      * Netty event loop); a blocking JDBC update must never run there.
      */
-    private static final Executor STORE_UPDATER = Executors.newCachedThreadPool(task -> {
-        Thread thread = new Thread(task, "event-flow-store-updater-" + UPDATER_THREADS.incrementAndGet());
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final Executor STORE_UPDATER = DbExecutors.executor("event-flow-store-updater");
 
     /**
      * Statuses from which a retry publish may reset the event to {@code NEW}.

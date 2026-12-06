@@ -2,6 +2,7 @@ package io.github.vovten.eventflow.publisher;
 
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.transport.SendResults;
+import io.github.vovten.eventflow.util.DbExecutors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -10,8 +11,6 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
-import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Decorator for {@link EventPublisher} that adds transactional event publishing support.
@@ -79,8 +78,6 @@ public class TransactionalEventPublisher implements EventPublisher {
 
     private static final Logger log = LoggerFactory.getLogger(TransactionalEventPublisher.class);
 
-    private static final AtomicInteger DEFERRED_THREADS = new AtomicInteger();
-
     /**
      * Executor for work that must run outside the committing thread.
      * <p>
@@ -91,12 +88,7 @@ public class TransactionalEventPublisher implements EventPublisher {
      * event immediately. A separate thread has no transaction context and
      * therefore uses an independent, auto-committed connection.
      */
-    private static final Executor DEFERRED_EXECUTOR = Executors.newCachedThreadPool(task -> {
-        Thread thread = new Thread(task,
-                "event-flow-transactional-publisher-" + DEFERRED_THREADS.incrementAndGet());
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final Executor DEFERRED_EXECUTOR = DbExecutors.executor("event-flow-transactional-publisher");
 
     private final EventPublisher origin;
 
