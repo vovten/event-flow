@@ -29,6 +29,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -102,9 +103,13 @@ class JdbcLifecycleRepositoryAckBatchTest {
         schedule(eventId, RetryKind.PROCESSING);
 
         JdbcEventStore spiedStore = spy(eventStore);
+        AtomicBoolean firstBatch = new AtomicBoolean(true);
         doAnswer(invocation -> {
-            invocation.callRealMethod();
-            throw new SQLException("simulated batch failure");
+            if (firstBatch.compareAndSet(true, false)) {
+                invocation.callRealMethod();
+                throw new SQLException("simulated batch failure");
+            }
+            return invocation.callRealMethod();
         }).when(spiedStore).transitionStatusBatch(any(), anyList());
         JdbcLifecycleRepository failingRepository =
                 new JdbcLifecycleRepository(dataSource, spiedStore, retryStore);
@@ -118,6 +123,71 @@ class JdbcLifecycleRepositoryAckBatchTest {
         assertThat(status(eventId)).isEqualTo(EventStatus.HANDLED);
         assertThat(retryStore.find(eventId, RetryKind.DELIVERY)).isEmpty();
         assertThat(retryStore.find(eventId, RetryKind.PROCESSING)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Should filter a stale accepted write")
+    void shouldFilterStaleAcceptedWrite() {
+        UUID eventId = saveEvent(EventStatus.NEW);
+        schedule(eventId, RetryKind.DELIVERY, 5);
+        Instant deadline = Instant.now().plusSeconds(600);
+
+        int applied = repository.applyAckBatch(List.of(accepted(eventId, deadline, 1)));
+
+        assertThat(applied).isZero();
+        assertThat(status(eventId)).isEqualTo(EventStatus.NEW);
+        assertThat(retryStore.find(eventId, RetryKind.DELIVERY)).isPresent();
+        assertThat(retryStore.find(eventId, RetryKind.PROCESSING)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Should filter a stale handled write for its retry kind")
+    void shouldFilterStaleHandledWrite() {
+        UUID processingEvent = saveEvent(EventStatus.PUBLISHED);
+        UUID deliveryEvent = saveEvent(EventStatus.PUBLISHED);
+        schedule(processingEvent, RetryKind.PROCESSING, 5);
+        schedule(deliveryEvent, RetryKind.DELIVERY, 5);
+
+        int applied = repository.applyAckBatch(List.of(
+                handled(processingEvent, RetryKind.PROCESSING, 1),
+                handled(deliveryEvent, RetryKind.DELIVERY, 1)));
+
+        assertThat(applied).isZero();
+        assertThat(status(processingEvent)).isEqualTo(EventStatus.PUBLISHED);
+        assertThat(status(deliveryEvent)).isEqualTo(EventStatus.PUBLISHED);
+        assertThat(retryStore.find(processingEvent, RetryKind.PROCESSING)).isPresent();
+        assertThat(retryStore.find(deliveryEvent, RetryKind.DELIVERY)).isPresent();
+    }
+
+    @Test
+    @DisplayName("Should apply a write whose attempt matches the retry row")
+    void shouldApplyWriteWhenAttemptMatchesRetryRow() {
+        UUID eventId = saveEvent(EventStatus.NEW);
+        schedule(eventId, RetryKind.DELIVERY, 2);
+
+        int applied = repository.applyAckBatch(List.of(accepted(eventId, null, 2)));
+
+        assertThat(applied).isEqualTo(1);
+        assertThat(status(eventId)).isEqualTo(EventStatus.ACCEPTED);
+        assertThat(retryStore.find(eventId, RetryKind.DELIVERY)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Should apply only fresh writes from a mixed batch")
+    void shouldApplyOnlyFreshWritesFromMixedBatch() {
+        UUID stale = saveEvent(EventStatus.NEW);
+        UUID fresh = saveEvent(EventStatus.NEW);
+        schedule(stale, RetryKind.DELIVERY, 5);
+
+        int applied = repository.applyAckBatch(List.of(
+                accepted(stale, Instant.now().plusSeconds(600), 1),
+                accepted(fresh, null, 1)));
+
+        assertThat(applied).isEqualTo(1);
+        assertThat(status(stale)).isEqualTo(EventStatus.NEW);
+        assertThat(retryStore.find(stale, RetryKind.DELIVERY)).isPresent();
+        assertThat(retryStore.find(stale, RetryKind.PROCESSING)).isEmpty();
+        assertThat(status(fresh)).isEqualTo(EventStatus.ACCEPTED);
     }
 
     @Test
@@ -225,8 +295,12 @@ class JdbcLifecycleRepositoryAckBatchTest {
     }
 
     private void schedule(UUID eventId, RetryKind kind) {
+        schedule(eventId, kind, 1);
+    }
+
+    private void schedule(UUID eventId, RetryKind kind, int attempt) {
         retryStore.schedule(RetryTask.pending(
-                eventId, SERVICE, kind, 1, RetryReason.PUBLISH_FAILED,
+                eventId, SERVICE, kind, attempt, RetryReason.PUBLISH_FAILED,
                 Instant.now().plusSeconds(60), null));
     }
 
@@ -235,11 +309,19 @@ class JdbcLifecycleRepositoryAckBatchTest {
     }
 
     private static HandledWrite handled(UUID eventId) {
-        return new HandledWrite(eventId, "test.TestEvent", 1, RetryKind.PROCESSING);
+        return handled(eventId, RetryKind.PROCESSING, 1);
+    }
+
+    private static HandledWrite handled(UUID eventId, RetryKind kind, int attempt) {
+        return new HandledWrite(eventId, "test.TestEvent", attempt, kind);
     }
 
     private static AcceptedWrite accepted(UUID eventId, Instant deadline) {
-        return new AcceptedWrite(eventId, "test.TestEvent", 1, SERVICE, deadline);
+        return accepted(eventId, deadline, 1);
+    }
+
+    private static AcceptedWrite accepted(UUID eventId, Instant deadline, int attempt) {
+        return new AcceptedWrite(eventId, "test.TestEvent", attempt, SERVICE, deadline);
     }
 
     private static DataSource createH2DataSource(String url) {

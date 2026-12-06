@@ -21,6 +21,8 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -227,6 +229,12 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
     /**
      * Applies acknowledgment writes in one transaction with JDBC batches.
      * <p>
+     * Stale writes are filtered inside the transaction: the retry row attempts
+     * for the whole batch are prefetched with one query per retry kind, and a
+     * write is dropped when {@code write.attempt() < retryRow.attempt()}.
+     * Filtered writes do not change status, complete retry rows or seed a
+     * watchdog.
+     * <p>
      * Writes are grouped by type. {@code HandledWrite} and {@code AcceptedWrite}
      * converge regardless of their relative order for the same event: a final
      * {@code HANDLED} transition clears any processing watchdog row seeded by
@@ -234,8 +242,8 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
      * <p>
      * On any SQL error the transaction is rolled back and the exception is
      * propagated. The caller ({@code AckWriteBatcher}) retries the batch
-     * per-item through {@link #tryOnHandled} and {@link #tryOnAccepted} after
-     * the transaction has been closed, isolating a poisoned row.
+     * per-item by calling this method with a single write after the transaction
+     * has been closed, isolating a poisoned row while repeating the stale check.
      *
      * @param batch acknowledgment writes in arrival order
      * @return the number of writes that were applied
@@ -246,18 +254,66 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
         if (batch == null || batch.isEmpty()) {
             return 0;
         }
-        List<HandledWrite> handled = new ArrayList<>();
-        List<AcceptedWrite> accepted = new ArrayList<>();
+        AtomicInteger applied = new AtomicInteger();
+        inTransaction(conn -> {
+            FilteredWrites filtered = filterStaleWrites(conn, batch);
+            List<HandledWrite> handled = new ArrayList<>();
+            List<AcceptedWrite> accepted = new ArrayList<>();
+            for (AckWrite write : filtered.writes()) {
+                switch (write) {
+                    case HandledWrite handledWrite -> handled.add(handledWrite);
+                    case AcceptedWrite acceptedWrite -> accepted.add(acceptedWrite);
+                }
+            }
+            applied.set(applyHandledWrites(conn, handled)
+                    + applyAcceptedWrites(conn, accepted, filtered.processingAttempts()));
+        });
+        return applied.get();
+    }
+
+    private FilteredWrites filterStaleWrites(Connection conn, List<AckWrite> batch)
+            throws SQLException {
+        Map<RetryKind, Set<UUID>> eventIdsByKind = new EnumMap<>(RetryKind.class);
         for (AckWrite write : batch) {
-            switch (write) {
-                case HandledWrite handledWrite -> handled.add(handledWrite);
-                case AcceptedWrite acceptedWrite -> accepted.add(acceptedWrite);
+            eventIdsByKind.computeIfAbsent(retryKindOf(write), kind -> new HashSet<>())
+                    .add(write.eventId());
+            if (write instanceof AcceptedWrite accepted && accepted.processingDeadline() != null) {
+                eventIdsByKind.computeIfAbsent(RetryKind.PROCESSING, kind -> new HashSet<>())
+                        .add(accepted.eventId());
             }
         }
-        AtomicInteger applied = new AtomicInteger();
-        inTransaction(conn -> applied.set(
-                applyHandledWrites(conn, handled) + applyAcceptedWrites(conn, accepted)));
-        return applied.get();
+        Map<RetryKind, Map<UUID, Integer>> attemptsByKind = new EnumMap<>(RetryKind.class);
+        for (Map.Entry<RetryKind, Set<UUID>> entry : eventIdsByKind.entrySet()) {
+            attemptsByKind.put(entry.getKey(),
+                    retryStore.findAttempts(conn, entry.getValue(), entry.getKey()));
+        }
+        List<AckWrite> fresh = new ArrayList<>(batch.size());
+        int stale = 0;
+        for (AckWrite write : batch) {
+            RetryKind kind = retryKindOf(write);
+            Integer currentAttempt = attemptsByKind.getOrDefault(kind, Map.of())
+                    .get(write.eventId());
+            if (currentAttempt != null && write.attempt() < currentAttempt) {
+                stale++;
+                log.debug("Ignoring stale {} ack for event {}: attempt {} < {}",
+                        kind, write.eventId(), write.attempt(), currentAttempt);
+                continue;
+            }
+            fresh.add(write);
+        }
+        if (stale > 0) {
+            log.debug("Filtered {} stale ack write(s) from a batch of {}", stale, batch.size());
+        }
+        Map<UUID, Integer> processingAttempts = attemptsByKind.getOrDefault(
+                RetryKind.PROCESSING, Map.of());
+        return new FilteredWrites(fresh, processingAttempts);
+    }
+
+    private static RetryKind retryKindOf(AckWrite write) {
+        return switch (write) {
+            case HandledWrite handled -> handled.retryKind();
+            case AcceptedWrite ignored -> RetryKind.DELIVERY;
+        };
     }
 
     private int applyHandledWrites(Connection conn, List<HandledWrite> writes)
@@ -284,15 +340,13 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
         return applied;
     }
 
-    private int applyAcceptedWrites(Connection conn, List<AcceptedWrite> writes)
-            throws SQLException {
+    private int applyAcceptedWrites(Connection conn, List<AcceptedWrite> writes,
+                                    Map<UUID, Integer> processingAttempts) throws SQLException {
         if (writes.isEmpty()) {
             return 0;
         }
         List<UUID> eventIds = writes.stream().map(AcceptedWrite::eventId).distinct().toList();
-        Map<UUID, StoredEvent> current = eventStore.findByIds(conn, eventIds);
-        Set<UUID> processingRows = retryStore.findExistingEventIds(
-                conn, eventIds, RetryKind.PROCESSING);
+        Map<UUID, String> currentServices = eventStore.findServicesByIds(conn, eventIds);
         List<StatusTransition> transitions = writes.stream()
                 .map(write -> new StatusTransition(write.eventId(), ACCEPTANCE_SOURCES,
                         EventStatus.ACCEPTED, null))
@@ -305,18 +359,18 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
             // A delivery confirmation for a terminal event preserves the status
             // but must still clear the DELIVERY row. Only an unknown event makes
             // the ack unprocessable.
-            if (counts[i] > 0 || current.containsKey(eventId)) {
+            if (counts[i] > 0 || currentServices.containsKey(eventId)) {
                 processed++;
                 completed.add(new RetryKey(eventId, RetryKind.DELIVERY));
             }
         }
         retryStore.completeBatch(conn, completed);
-        seedProcessingWatchdogs(conn, writes, counts, current, processingRows);
+        seedProcessingWatchdogs(conn, writes, counts, currentServices, processingAttempts.keySet());
         return processed;
     }
 
     private void seedProcessingWatchdogs(Connection conn, List<AcceptedWrite> writes,
-                                         int[] counts, Map<UUID, StoredEvent> current,
+                                         int[] counts, Map<UUID, String> currentServices,
                                          Set<UUID> processingRows) throws SQLException {
         for (int i = 0; i < writes.size(); i++) {
             AcceptedWrite write = writes.get(i);
@@ -326,8 +380,7 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
             }
             String owner = write.service() != null
                     ? write.service()
-                    : Optional.ofNullable(current.get(write.eventId()))
-                            .map(StoredEvent::service).orElse(null);
+                    : currentServices.get(write.eventId());
             if (owner != null && !owner.isBlank()) {
                 schedule(conn, write.eventId(), owner, RetryKind.PROCESSING, 1,
                         RetryReason.PROCESSING_TIMEOUT, write.processingDeadline(),
@@ -498,5 +551,9 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
     @FunctionalInterface
     private interface TransactionWork {
         void run(Connection conn) throws SQLException;
+    }
+
+    private record FilteredWrites(List<AckWrite> writes,
+                                  Map<UUID, Integer> processingAttempts) {
     }
 }

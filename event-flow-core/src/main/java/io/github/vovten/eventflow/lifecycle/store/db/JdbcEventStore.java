@@ -77,7 +77,7 @@ public class JdbcEventStore implements EventStore {
     private final Map<Set<EventStatus>, String> transitionStatusSqlCache = new ConcurrentHashMap<>();
     private final Map<Set<EventStatus>, String> transitionToNewSqlCache = new ConcurrentHashMap<>();
     private final Map<Set<EventStatus>, String> transitionFromManualRetryFlagSqlCache = new ConcurrentHashMap<>();
-    private final Map<Integer, String> selectByIdsCache = new ConcurrentHashMap<>();
+    private final Map<Integer, String> selectServicesByIdsCache = new ConcurrentHashMap<>();
 
     /**
      * Creates a new JdbcEventStore with the default table name {@value #DEFAULT_TABLE_NAME}
@@ -431,38 +431,38 @@ public class JdbcEventStore implements EventStore {
     }
 
     /**
-     * Reads multiple events by id using an existing transaction connection.
+     * Reads the owning service of multiple events by id using an existing
+     * transaction connection.
      * <p>
      * Used by the ack write batcher to prefetch event existence and ownership
-     * before applying a batched transition.
+     * before applying a batched transition without loading event payloads.
      *
      * @param conn     existing transaction connection
      * @param eventIds event identifiers
-     * @return the stored events keyed by id; missing ids are absent
+     * @return event ids mapped to their service; missing ids are absent
      * @throws SQLException on JDBC error
      * @since 2.0.0
      */
-    public Map<UUID, StoredEvent> findByIds(Connection conn, Collection<UUID> eventIds)
+    public Map<UUID, String> findServicesByIds(Connection conn, Collection<UUID> eventIds)
             throws SQLException {
         if (eventIds == null || eventIds.isEmpty()) {
             return Map.of();
         }
         List<UUID> ids = List.copyOf(eventIds);
-        String sql = selectByIdsCache.computeIfAbsent(ids.size(),
-                count -> sqlDialect.selectByIdsStatement(count).formatted(tableName));
+        String sql = selectServicesByIdsCache.computeIfAbsent(ids.size(),
+                count -> sqlDialect.selectServicesByIdsStatement(count).formatted(tableName));
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             int index = 1;
             for (UUID eventId : ids) {
                 mapper.setUuid(ps, index++, eventId);
             }
-            Map<UUID, StoredEvent> events = new HashMap<>();
+            Map<UUID, String> services = new HashMap<>();
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    StoredEvent event = mapper.mapRow(rs);
-                    events.put(event.eventId(), event);
+                    services.put(mapper.getUuid(rs, "event_id"), rs.getString("service"));
                 }
             }
-            return events;
+            return services;
         }
     }
 

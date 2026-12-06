@@ -19,6 +19,7 @@ import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -96,11 +97,32 @@ class AckWriteBatcherTest {
     }
 
     @Test
-    @DisplayName("Should fall back to per-item writes when a batch fails")
-    void shouldFallBackToPerItemWrites() {
+    @DisplayName("Should drain queued writes in max-size batches on close")
+    void shouldDrainQueuedWritesInBatchesOnClose() {
         when(repository.applyAckBatch(anyList()))
-                .thenThrow(new IllegalStateException("batch failed"));
-        when(repository.tryOnHandled(any(), anyInt())).thenReturn(true);
+                .thenAnswer(invocation -> ((List<?>) invocation.getArgument(0)).size());
+        AckWriteBatcher batcher = new AckWriteBatcher(repository,
+                new AckDbBatchingOptions(10, Duration.ofSeconds(30), 100, 1));
+
+        for (int i = 0; i < 25; i++) {
+            batcher.submit(handled(UUID.randomUUID()));
+        }
+        batcher.close();
+
+        assertThat(batcher.appliedAcks()).isEqualTo(25);
+        assertThat(batcher.appliedBatches()).isLessThanOrEqualTo(4);
+    }
+
+    @Test
+    @DisplayName("Should fall back to per-item applyAckBatch when a batch fails")
+    void shouldFallBackToPerItemWrites() {
+        AtomicBoolean firstBatch = new AtomicBoolean(true);
+        when(repository.applyAckBatch(anyList())).thenAnswer(invocation -> {
+            if (firstBatch.compareAndSet(true, false)) {
+                throw new IllegalStateException("batch failed");
+            }
+            return ((List<?>) invocation.getArgument(0)).size();
+        });
         AckWriteBatcher batcher = new AckWriteBatcher(repository,
                 new AckDbBatchingOptions(2, Duration.ofSeconds(1), 100, 1));
 
@@ -111,7 +133,7 @@ class AckWriteBatcherTest {
             await().atMost(2, TimeUnit.SECONDS)
                     .until(() -> batcher.fallbackItems() == 2);
 
-            verify(repository, org.mockito.Mockito.times(2)).tryOnHandled(any(), anyInt());
+            verify(repository, org.mockito.Mockito.times(3)).applyAckBatch(anyList());
             assertThat(batcher.fallbackItems()).isEqualTo(2);
         } finally {
             batcher.close();
@@ -128,8 +150,9 @@ class AckWriteBatcherTest {
         UUID eventId = UUID.randomUUID();
         batcher.submit(handled(eventId));
 
-        verify(repository).tryOnHandled(eventId, 1);
-        verify(repository, never()).applyAckBatch(anyList());
+        verify(repository).applyAckBatch(argThat(batch -> batch.size() == 1
+                && eventId.equals(batch.get(0).eventId())));
+        verify(repository, never()).tryOnHandled(any(), anyInt());
     }
 
     @Test
@@ -173,7 +196,7 @@ class AckWriteBatcherTest {
     @Test
     @DisplayName("Should log and not throw when a synchronous fallback fails")
     void shouldNotThrowWhenSynchronousFallbackFails() {
-        when(repository.tryOnHandled(any(), anyInt()))
+        when(repository.applyAckBatch(anyList()))
                 .thenThrow(new IllegalStateException("store closed"));
         AckWriteBatcher batcher = new AckWriteBatcher(repository,
                 new AckDbBatchingOptions(100, Duration.ofMillis(10), 100, 1));
@@ -181,7 +204,7 @@ class AckWriteBatcherTest {
 
         batcher.submit(handled(UUID.randomUUID()));
 
-        verify(repository).tryOnHandled(any(), anyInt());
+        verify(repository).applyAckBatch(anyList());
     }
 
     private static HandledWrite handled(UUID eventId) {

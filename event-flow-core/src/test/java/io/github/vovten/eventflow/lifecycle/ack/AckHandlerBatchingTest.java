@@ -109,8 +109,23 @@ class AckHandlerBatchingTest {
     }
 
     @Test
-    @DisplayName("Should not submit a stale ack")
-    void shouldSkipStaleAck() {
+    @DisplayName("Should skip a stale ack on the synchronous path")
+    void shouldSkipStaleAckWithoutBatcher() {
+        LifecycleRepository repository = mock(LifecycleRepository.class);
+        AckHandler handler = new AckHandler(repository, retryStore, SERVICE, options());
+        UUID eventId = saveEvent();
+        retryStore.schedule(RetryTask.pending(eventId, SERVICE, RetryKind.PROCESSING, 5,
+                RetryReason.HANDLER_FAILED, Instant.now().plusSeconds(60), null));
+
+        handler.onEvent(successAck(eventId, SERVICE, 1));
+
+        verify(repository, never()).applyAckBatch(anyList());
+        verify(repository, never()).tryOnHandled(any(), anyInt());
+    }
+
+    @Test
+    @DisplayName("Should delegate stale filtering to the batcher")
+    void shouldDelegateStaleFilteringToBatcher() {
         LifecycleRepository repository = mock(LifecycleRepository.class);
         try (AckWriteBatcher batcher = batcher(repository)) {
             AckHandler handler = new AckHandler(repository, retryStore, SERVICE, options(), batcher);
@@ -120,8 +135,8 @@ class AckHandlerBatchingTest {
 
             handler.onEvent(successAck(eventId, SERVICE, 1));
 
-            verify(repository, never()).applyAckBatch(anyList());
-            verify(repository, never()).tryOnHandled(any(), anyInt());
+            await().atMost(2, TimeUnit.SECONDS)
+                    .untilAsserted(() -> verify(repository).applyAckBatch(anyList()));
         }
     }
 

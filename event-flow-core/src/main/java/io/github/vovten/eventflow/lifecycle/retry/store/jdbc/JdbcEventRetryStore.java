@@ -20,13 +20,12 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -64,7 +63,7 @@ public final class JdbcEventRetryStore implements EventRetryStore {
     private final String selectByIdSql;
     private final SqlDialect sqlDialect;
     private final Map<Integer, String> deleteByEventIdsCache = new ConcurrentHashMap<>();
-    private final Map<Integer, String> selectRetryEventIdsCache = new ConcurrentHashMap<>();
+    private final Map<Integer, String> selectRetryAttemptsCache = new ConcurrentHashMap<>();
 
     /**
      * Creates a store with the default table name and automatic schema initialization.
@@ -404,39 +403,39 @@ public final class JdbcEventRetryStore implements EventRetryStore {
     }
 
     /**
-     * Returns the event ids that already have a retry row of the given kind.
+     * Returns the current attempt of retry rows for the given event ids and kind.
      * <p>
-     * Used by the ack write batcher to avoid per-item existence checks when
-     * seeding a processing watchdog row.
+     * Used by the ack write batcher to filter stale acknowledgments before a
+     * batched transition, and to detect an existing processing watchdog row.
      *
      * @param conn      existing transaction connection
      * @param eventIds  candidate event identifiers
      * @param retryKind retry domain
-     * @return the subset of {@code eventIds} that have a row of the given kind
+     * @return event ids mapped to their current attempt; missing rows are absent
      * @throws SQLException on JDBC error
      * @since 2.0.0
      */
-    public Set<UUID> findExistingEventIds(Connection conn, Collection<UUID> eventIds,
-                                          RetryKind retryKind) throws SQLException {
+    public Map<UUID, Integer> findAttempts(Connection conn, Collection<UUID> eventIds,
+                                           RetryKind retryKind) throws SQLException {
         if (eventIds == null || eventIds.isEmpty()) {
-            return Set.of();
+            return Map.of();
         }
         List<UUID> ids = List.copyOf(eventIds);
-        String sql = selectRetryEventIdsCache.computeIfAbsent(ids.size(),
-                count -> sqlDialect.selectRetryEventIdsStatement(count).formatted(tableName));
+        String sql = selectRetryAttemptsCache.computeIfAbsent(ids.size(),
+                count -> sqlDialect.selectRetryAttemptsStatement(count).formatted(tableName));
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, retryKind.name());
             int index = 2;
             for (UUID eventId : ids) {
                 mapper.setUuid(ps, index++, eventId);
             }
-            Set<UUID> existing = new HashSet<>();
+            Map<UUID, Integer> attempts = new HashMap<>();
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    existing.add(mapper.getUuid(rs, "event_id"));
+                    attempts.put(mapper.getUuid(rs, "event_id"), rs.getInt("attempt"));
                 }
             }
-            return existing;
+            return attempts;
         }
     }
 

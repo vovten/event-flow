@@ -175,14 +175,14 @@ public final class AckHandler implements EventSubscriber {
         if (shouldSkipForForeignService(ack.originalService())) {
             return;
         }
-        if (isStale(ack.originalEventId(), RetryKind.DELIVERY, ack.attempt(), ack.eventType())) {
-            return;
-        }
         if (batcher != null) {
             batcher.submit(new AcceptedWrite(ack.originalEventId(), ack.eventType(),
                     ack.attempt(), serviceName, processingDeadline(ack)));
             log.debug("Event {} acceptance queued for batched persistence ({})",
                     ack.originalEventId(), ack.eventType());
+            return;
+        }
+        if (isStale(ack.originalEventId(), RetryKind.DELIVERY, ack.attempt(), ack.eventType())) {
             return;
         }
         boolean applied = lifecycleRepository.tryOnAccepted(
@@ -226,14 +226,14 @@ public final class AckHandler implements EventSubscriber {
         if (shouldSkipForForeignService(ack.originalService())) {
             return;
         }
-        if (isStale(ack.originalEventId(), ack.retryKind(), ack.attempt(), ack.eventType())) {
-            return;
-        }
         if (batcher != null) {
             batcher.submit(new HandledWrite(ack.originalEventId(), ack.eventType(),
                     ack.attempt(), ack.retryKind()));
-            log.debug("Event {} success queued for batched persistence ({})",
-                    ack.originalEventId(), ack.eventType());
+            log.debug("Event {} success queued for batched persistence ({}, retryKind={})",
+                    ack.originalEventId(), ack.eventType(), ack.retryKind());
+            return;
+        }
+        if (isStale(ack.originalEventId(), ack.retryKind(), ack.attempt(), ack.eventType())) {
             return;
         }
         boolean applied = lifecycleRepository.tryOnHandled(ack.originalEventId(), ack.attempt());

@@ -266,15 +266,17 @@ public interface SqlDialect {
     String selectByIdStatement();
 
     /**
-     * SELECT for a set of event ids, used by the ack write batcher to prefetch
-     * event existence and ownership before a batched transition.
+     * SELECT of event ids and their owning service for a set of ids.
+     * <p>
+     * Used by the ack write batcher to prefetch event existence and ownership
+     * before a batched transition without loading the event payload.
      *
      * @param eventCount number of event ids in the IN clause
      * @return SELECT SQL with {@code eventCount} placeholders and one {@code %s}
      *         table placeholder
      * @since 2.0.0
      */
-    default String selectByIdsStatement(int eventCount) {
+    default String selectServicesByIdsStatement(int eventCount) {
         StringBuilder placeholders = new StringBuilder();
         for (int i = 0; i < eventCount; i++) {
             if (i > 0) {
@@ -282,9 +284,7 @@ public interface SqlDialect {
             }
             placeholders.append("?");
         }
-        return "SELECT event_id, event_type, service, payload, channels, process_id,"
-                + " status, retry_count, retry, created_at, updated_at, error_details"
-                + " FROM %s WHERE event_id IN (" + placeholders + ")";
+        return "SELECT event_id, service FROM %s WHERE event_id IN (" + placeholders + ")";
     }
 
     /**
@@ -643,16 +643,16 @@ public interface SqlDialect {
     }
 
     /**
-     * SELECT of the event ids that already have a retry row of the given kind.
+     * SELECT of retry row attempts for a set of event ids and one retry kind.
      * <p>
-     * Used by the ack write batcher to avoid per-item existence checks when
-     * seeding a processing watchdog row.
+     * Used by the ack write batcher to filter stale acknowledgments before a
+     * batched transition, and to detect an existing processing watchdog row.
      *
      * @param eventCount number of event ids in the IN clause
      * @return SELECT SQL with placeholders for kind and {@code eventCount} event ids
      * @since 2.0.0
      */
-    default String selectRetryEventIdsStatement(int eventCount) {
+    default String selectRetryAttemptsStatement(int eventCount) {
         StringBuilder placeholders = new StringBuilder();
         for (int i = 0; i < eventCount; i++) {
             if (i > 0) {
@@ -660,7 +660,7 @@ public interface SqlDialect {
             }
             placeholders.append("?");
         }
-        return "SELECT event_id FROM %s WHERE retry_kind = ? AND event_id IN ("
+        return "SELECT event_id, attempt FROM %s WHERE retry_kind = ? AND event_id IN ("
                 + placeholders + ")";
     }
 

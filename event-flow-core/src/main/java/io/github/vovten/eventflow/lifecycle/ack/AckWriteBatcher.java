@@ -22,11 +22,11 @@ import java.util.concurrent.atomic.LongAdder;
  * {@link AckDbBatchingOptions#maxBatchSize()} or when
  * {@link AckDbBatchingOptions#flushInterval()} elapses.
  * <p>
- * When a batch fails, the transaction is rolled back by the repository and the
- * batch is retried per item through the current repository methods, isolating a
- * poisoned row. Acks submitted after {@link #close()} are applied
- * synchronously; a failure there is logged and never propagates to the
- * dispatcher.
+ * When a batch fails, the transaction is rolled back by the repository and each
+ * write is reapplied through {@link LifecycleRepository#applyAckBatch(List)},
+ * isolating a poisoned row while repeating the stale-ack check. Acks submitted
+ * after {@link #close()} are applied synchronously; a failure there is logged
+ * and never propagates to the dispatcher.
  * <p>
  * With more than one worker, writes are sharded by event id so all writes for
  * one event land on the same worker and per-event ordering is preserved.
@@ -162,13 +162,7 @@ public final class AckWriteBatcher implements AutoCloseable {
     private void applySynchronously(AckWrite write) {
         fallbackItems.increment();
         try {
-            switch (write) {
-                case HandledWrite handled ->
-                        repository.tryOnHandled(handled.eventId(), handled.attempt());
-                case AcceptedWrite accepted -> repository.tryOnAccepted(
-                        accepted.eventId(), accepted.attempt(), accepted.service(),
-                        accepted.processingDeadline());
-            }
+            repository.applyAckBatch(List.of(write));
         } catch (RuntimeException e) {
             failedItems.increment();
             log.error("Failed to apply ack write for event {} synchronously",
@@ -224,14 +218,14 @@ public final class AckWriteBatcher implements AutoCloseable {
         }
 
         private void run() {
-            while (!stopped || !queue.isEmpty()) {
+            while (!stopped) {
                 AckWrite first;
                 try {
                     first = queue.poll(options.flushInterval().toMillis(), TimeUnit.MILLISECONDS);
                 } catch (InterruptedException e) {
-                    // close() interrupts the worker; the loop condition drains
-                    // anything still queued before exiting.
-                    continue;
+                    // close() interrupts the worker; drain everything queued
+                    // below in max-size batches instead of one item at a time.
+                    break;
                 }
                 if (first == null) {
                     continue;
