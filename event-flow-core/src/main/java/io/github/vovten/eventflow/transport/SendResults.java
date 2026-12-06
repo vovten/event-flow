@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.transport;
 
-import io.github.vovten.eventflow.internal.ResultAggregate;
+import io.github.vovten.eventflow.util.ResultAggregate;
 
 import java.util.List;
 import java.util.Optional;
