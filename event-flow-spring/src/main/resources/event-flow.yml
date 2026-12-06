@@ -200,6 +200,22 @@ event-flow:
         # Pause between consecutive delete batches to spread database load
         pause-between-batches: 100ms
 
+      # Batched persistence of acknowledgment database writes (SuccessAck/AcceptedAck).
+      # Coalesces lifecycle writes into one transaction and one JDBC batch.
+      # Only created when the active repository is JDBC and the dialect returns
+      # reliable batch update counts (PostgreSQL/H2/SQL Server; MySQL stays per-item).
+      ack-db-batching:
+        # Enable batched acknowledgment persistence.
+        enabled: false
+        # Maximum number of ack writes per JDBC batch.
+        max-batch-size: 100
+        # Maximum delay before a partially filled batch is flushed.
+        flush-interval: 10ms
+        # Per-worker queue capacity used for backpressure.
+        queue-capacity: 10000
+        # Number of sharded workers; writes for one event id stay on one worker.
+        workers: 1
+
     # Event channels configuration
     # Each channel defines a logical route with a list of transports
     # Transport name identifies the type (e.g., "local-queue", "kafka", "broadcast-kafka")

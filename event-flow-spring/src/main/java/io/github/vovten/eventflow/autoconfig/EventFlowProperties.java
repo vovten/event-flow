@@ -319,6 +319,7 @@ public class EventFlowProperties {
         private StoreConfig store = new StoreConfig();
         private PublisherRetryConfig retry = new PublisherRetryConfig();
         private CleanupConfig cleanup = new CleanupConfig();
+        private AckDbBatchingConfig ackDbBatching = new AckDbBatchingConfig();
 
         public boolean isEnabled() {
             return enabled;
@@ -360,6 +361,14 @@ public class EventFlowProperties {
             this.cleanup = cleanup;
         }
 
+        public AckDbBatchingConfig getAckDbBatching() {
+            return ackDbBatching;
+        }
+
+        public void setAckDbBatching(AckDbBatchingConfig ackDbBatching) {
+            this.ackDbBatching = ackDbBatching;
+        }
+
         @Override
         public String toString() {
             return "LifecyclePublisherConfig{" +
@@ -368,6 +377,7 @@ public class EventFlowProperties {
                     ", store=" + store +
                     ", retry=" + retry +
                     ", cleanup=" + cleanup +
+                    ", ackDbBatching=" + ackDbBatching +
                     '}';
         }
 
@@ -545,6 +555,93 @@ public class EventFlowProperties {
                         ", maxAge=" + maxAge +
                         ", batchSize=" + batchSize +
                         ", pauseBetweenBatches=" + pauseBetweenBatches +
+                        '}';
+            }
+        }
+
+        /**
+         * Batched persistence of acknowledgment database writes.
+         * <p>
+         * Coalesces {@code SuccessAck}/{@code AcceptedAck} lifecycle writes into
+         * one transaction and one JDBC batch. Disabled by default; the batcher
+         * is only created when the active repository is JDBC and the database
+         * returns reliable per-statement batch update counts.
+         */
+        public static class AckDbBatchingConfig {
+            /**
+             * Enable batched ack persistence.
+             */
+            private boolean enabled = false;
+
+            /**
+             * Maximum number of ack writes per JDBC batch.
+             */
+            private int maxBatchSize = 100;
+
+            /**
+             * Maximum delay before a partially filled batch is flushed.
+             */
+            private Duration flushInterval = Duration.ofMillis(10);
+
+            /**
+             * Per-worker queue capacity used for backpressure.
+             */
+            private int queueCapacity = 10_000;
+
+            /**
+             * Number of sharded workers; writes for one event id always land on
+             * the same worker.
+             */
+            private int workers = 1;
+
+            public boolean isEnabled() {
+                return enabled;
+            }
+
+            public void setEnabled(boolean enabled) {
+                this.enabled = enabled;
+            }
+
+            public int getMaxBatchSize() {
+                return maxBatchSize;
+            }
+
+            public void setMaxBatchSize(int maxBatchSize) {
+                this.maxBatchSize = maxBatchSize;
+            }
+
+            public Duration getFlushInterval() {
+                return flushInterval;
+            }
+
+            public void setFlushInterval(Duration flushInterval) {
+                this.flushInterval = flushInterval;
+            }
+
+            public int getQueueCapacity() {
+                return queueCapacity;
+            }
+
+            public void setQueueCapacity(int queueCapacity) {
+                this.queueCapacity = queueCapacity;
+            }
+
+            public int getWorkers() {
+                return workers;
+            }
+
+            public void setWorkers(int workers) {
+                this.workers = workers;
+            }
+
+            @Override
+            public String toString() {
+                return "AckDbBatchingConfig{" +
+                        "enabled=" + enabled +
+                        ", maxBatchSize=" + maxBatchSize +
+                        ", flushInterval=" + flushInterval +
+                        ", queueCapacity=" + queueCapacity +
+                        ", workers=" + workers +
                         '}';
             }
         }

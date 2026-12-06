@@ -77,6 +77,7 @@ public class JdbcEventStore implements EventStore {
     private final Map<Set<EventStatus>, String> transitionStatusSqlCache = new ConcurrentHashMap<>();
     private final Map<Set<EventStatus>, String> transitionToNewSqlCache = new ConcurrentHashMap<>();
     private final Map<Set<EventStatus>, String> transitionFromManualRetryFlagSqlCache = new ConcurrentHashMap<>();
+    private final Map<Integer, String> selectByIdsCache = new ConcurrentHashMap<>();
 
     /**
      * Creates a new JdbcEventStore with the default table name {@value #DEFAULT_TABLE_NAME}
@@ -360,6 +361,111 @@ public class JdbcEventStore implements EventStore {
         }
     }
 
+    /**
+     * Returns whether this store can rely on per-statement update counts from
+     * {@link PreparedStatement#executeBatch()}.
+     *
+     * @return {@code true} when batch update counts are reliable
+     * @since 2.0.0
+     */
+    public boolean supportsBatchUpdateCounts() {
+        return sqlDialect.batchUpdateCountsReliable();
+    }
+
+    /**
+     * Applies a list of conditional status transitions in one JDBC batch.
+     * <p>
+     * Transitions are grouped by {@code (target, allowedSources)} so a single
+     * {@link PreparedStatement} can be reused for every group. The returned
+     * array preserves the input order.
+     * <p>
+     * Only a positive count means the transition was applied. Drivers that
+     * return {@link java.sql.Statement#SUCCESS_NO_INFO} for a rewritten batch
+     * are not supported for ack batching; see
+     * {@link SqlDialect#batchUpdateCountsReliable()}.
+     *
+     * @param conn        existing transaction connection
+     * @param transitions transitions to apply, in arrival order
+     * @return per-transition update counts in input order
+     * @throws SQLException on JDBC error
+     * @since 2.0.0
+     */
+    public int[] transitionStatusBatch(Connection conn, List<StatusTransition> transitions)
+            throws SQLException {
+        int[] counts = new int[transitions.size()];
+        if (transitions.isEmpty()) {
+            return counts;
+        }
+        Map<TransitionGroup, List<Integer>> groups = new LinkedHashMap<>();
+        for (int i = 0; i < transitions.size(); i++) {
+            StatusTransition transition = transitions.get(i);
+            if (transition.allowedSources().isEmpty()) {
+                continue;
+            }
+            TransitionGroup group = new TransitionGroup(transition.target(),
+                    EnumSet.copyOf(transition.allowedSources()));
+            groups.computeIfAbsent(group, ignored -> new ArrayList<>()).add(i);
+        }
+        for (Map.Entry<TransitionGroup, List<Integer>> entry : groups.entrySet()) {
+            TransitionGroup group = entry.getKey();
+            List<Integer> indexes = entry.getValue();
+            String sql = transitionSql(group.target(), group.sources());
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                for (int index : indexes) {
+                    StatusTransition transition = transitions.get(index);
+                    mapper.setUpdateParameters(ps, transition.eventId(), transition.target(),
+                            transition.errorDetails());
+                    int parameter = 5;
+                    for (EventStatus source : group.sources()) {
+                        ps.setString(parameter++, String.valueOf(source.getCode()));
+                    }
+                    ps.addBatch();
+                }
+                int[] batchCounts = ps.executeBatch();
+                for (int i = 0; i < batchCounts.length && i < indexes.size(); i++) {
+                    counts[indexes.get(i)] = batchCounts[i];
+                }
+            }
+        }
+        return counts;
+    }
+
+    /**
+     * Reads multiple events by id using an existing transaction connection.
+     * <p>
+     * Used by the ack write batcher to prefetch event existence and ownership
+     * before applying a batched transition.
+     *
+     * @param conn     existing transaction connection
+     * @param eventIds event identifiers
+     * @return the stored events keyed by id; missing ids are absent
+     * @throws SQLException on JDBC error
+     * @since 2.0.0
+     */
+    public Map<UUID, StoredEvent> findByIds(Connection conn, Collection<UUID> eventIds)
+            throws SQLException {
+        if (eventIds == null || eventIds.isEmpty()) {
+            return Map.of();
+        }
+        List<UUID> ids = List.copyOf(eventIds);
+        String sql = selectByIdsCache.computeIfAbsent(ids.size(),
+                count -> sqlDialect.selectByIdsStatement(count).formatted(tableName));
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            int index = 1;
+            for (UUID eventId : ids) {
+                mapper.setUuid(ps, index++, eventId);
+            }
+            Map<UUID, StoredEvent> events = new HashMap<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    StoredEvent event = mapper.mapRow(rs);
+                    events.put(event.eventId(), event);
+                }
+            }
+            return events;
+        }
+    }
+
     private String transitionSql(EventStatus target, Set<EventStatus> sources) {
         if (target == EventStatus.NEW) {
             return transitionToNewSqlCache.computeIfAbsent(sources, s -> buildTransitionSql(target, s));
@@ -617,6 +723,13 @@ public class JdbcEventStore implements EventStore {
             }
             return Optional.empty();
         }
+    }
+
+    /**
+     * Grouping key for batched transitions: same target and same source set
+     * share one prepared statement.
+     */
+    private record TransitionGroup(EventStatus target, Set<EventStatus> sources) {
     }
 
 }

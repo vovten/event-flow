@@ -81,6 +81,7 @@ public final class AckHandler implements EventSubscriber {
     private final LifecycleRepository lifecycleRepository;
     private final EventRetryStore retryStore;
     private final AckHandlerOptions options;
+    private final AckWriteBatcher batcher;
 
     /**
      * Creates a status-only handler without durable retry routing.
@@ -93,11 +94,12 @@ public final class AckHandler implements EventSubscriber {
         this.lifecycleRepository = null;
         this.retryStore = null;
         this.options = null;
+        this.batcher = null;
         this.serviceName = serviceName;
     }
 
     /**
-     * Creates a retry-aware handler.
+     * Creates a retry-aware handler with synchronous persistence.
      *
      * @param lifecycleRepository transactional lifecycle facade
      * @param retryStore          durable retry store used for stale-ack guards
@@ -108,6 +110,24 @@ public final class AckHandler implements EventSubscriber {
                       EventRetryStore retryStore,
                       String serviceName,
                       AckHandlerOptions options) {
+        this(lifecycleRepository, retryStore, serviceName, options, null);
+    }
+
+    /**
+     * Creates a retry-aware handler with optional batched persistence.
+     *
+     * @param lifecycleRepository transactional lifecycle facade
+     * @param retryStore          durable retry store used for stale-ack guards
+     * @param serviceName         the local service name for ack filtering (must not be blank)
+     * @param options             retry-aware options
+     * @param batcher             batcher for {@code SuccessAck}/{@code AcceptedAck}
+     *                            persistence, or {@code null} to persist synchronously
+     */
+    public AckHandler(LifecycleRepository lifecycleRepository,
+                      EventRetryStore retryStore,
+                      String serviceName,
+                      AckHandlerOptions options,
+                      AckWriteBatcher batcher) {
         this.lifecycleRepository = Objects.requireNonNull(lifecycleRepository,
                 "lifecycleRepository must not be null");
         this.retryStore = Objects.requireNonNull(retryStore, "retryStore must not be null");
@@ -117,6 +137,7 @@ public final class AckHandler implements EventSubscriber {
         }
         this.serviceName = serviceName;
         this.eventStore = null;
+        this.batcher = batcher;
     }
 
     @Override
@@ -155,6 +176,13 @@ public final class AckHandler implements EventSubscriber {
             return;
         }
         if (isStale(ack.originalEventId(), RetryKind.DELIVERY, ack.attempt(), ack.eventType())) {
+            return;
+        }
+        if (batcher != null) {
+            batcher.submit(new AcceptedWrite(ack.originalEventId(), ack.eventType(),
+                    ack.attempt(), serviceName, processingDeadline(ack)));
+            log.debug("Event {} acceptance queued for batched persistence ({})",
+                    ack.originalEventId(), ack.eventType());
             return;
         }
         boolean applied = lifecycleRepository.tryOnAccepted(
@@ -199,6 +227,13 @@ public final class AckHandler implements EventSubscriber {
             return;
         }
         if (isStale(ack.originalEventId(), ack.retryKind(), ack.attempt(), ack.eventType())) {
+            return;
+        }
+        if (batcher != null) {
+            batcher.submit(new HandledWrite(ack.originalEventId(), ack.eventType(),
+                    ack.attempt(), ack.retryKind()));
+            log.debug("Event {} success queued for batched persistence ({})",
+                    ack.originalEventId(), ack.eventType());
             return;
         }
         boolean applied = lifecycleRepository.tryOnHandled(ack.originalEventId(), ack.attempt());

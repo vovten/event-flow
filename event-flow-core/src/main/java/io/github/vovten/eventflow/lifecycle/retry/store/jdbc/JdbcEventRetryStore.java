@@ -3,6 +3,7 @@ package io.github.vovten.eventflow.lifecycle.retry.store.jdbc;
 import io.github.vovten.eventflow.lifecycle.store.db.UuidType;
 import io.github.vovten.eventflow.lifecycle.store.db.StoredEventMapper;
 import io.github.vovten.eventflow.lifecycle.retry.store.EventRetryStore;
+import io.github.vovten.eventflow.lifecycle.retry.store.RetryKey;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryReason;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryTask;
 import io.github.vovten.eventflow.lifecycle.store.db.dialect.DatabaseDialect;
@@ -19,11 +20,13 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -61,6 +64,7 @@ public final class JdbcEventRetryStore implements EventRetryStore {
     private final String selectByIdSql;
     private final SqlDialect sqlDialect;
     private final Map<Integer, String> deleteByEventIdsCache = new ConcurrentHashMap<>();
+    private final Map<Integer, String> selectRetryEventIdsCache = new ConcurrentHashMap<>();
 
     /**
      * Creates a store with the default table name and automatic schema initialization.
@@ -364,6 +368,75 @@ public final class JdbcEventRetryStore implements EventRetryStore {
             mapper.setUuid(ps, 1, eventId);
             ps.setString(2, retryKind.name());
             ps.executeUpdate();
+        }
+    }
+
+    /**
+     * Deletes multiple retry rows in one JDBC batch using an existing
+     * transaction connection.
+     * <p>
+     * Used by the ack write batcher. The returned array preserves the input
+     * order; a value of {@code 0} means the row did not exist.
+     *
+     * @param conn existing transaction connection
+     * @param keys retry rows to delete
+     * @return per-key update counts in input order
+     * @throws SQLException on JDBC error
+     * @since 2.0.0
+     */
+    public int[] completeBatch(Connection conn, List<RetryKey> keys) throws SQLException {
+        int[] counts = new int[keys.size()];
+        if (keys.isEmpty()) {
+            return counts;
+        }
+        try (PreparedStatement ps = conn.prepareStatement(completeSql)) {
+            for (RetryKey key : keys) {
+                mapper.setUuid(ps, 1, key.eventId());
+                ps.setString(2, key.retryKind().name());
+                ps.addBatch();
+            }
+            int[] batchCounts = ps.executeBatch();
+            for (int i = 0; i < batchCounts.length && i < counts.length; i++) {
+                counts[i] = batchCounts[i];
+            }
+        }
+        return counts;
+    }
+
+    /**
+     * Returns the event ids that already have a retry row of the given kind.
+     * <p>
+     * Used by the ack write batcher to avoid per-item existence checks when
+     * seeding a processing watchdog row.
+     *
+     * @param conn      existing transaction connection
+     * @param eventIds  candidate event identifiers
+     * @param retryKind retry domain
+     * @return the subset of {@code eventIds} that have a row of the given kind
+     * @throws SQLException on JDBC error
+     * @since 2.0.0
+     */
+    public Set<UUID> findExistingEventIds(Connection conn, Collection<UUID> eventIds,
+                                          RetryKind retryKind) throws SQLException {
+        if (eventIds == null || eventIds.isEmpty()) {
+            return Set.of();
+        }
+        List<UUID> ids = List.copyOf(eventIds);
+        String sql = selectRetryEventIdsCache.computeIfAbsent(ids.size(),
+                count -> sqlDialect.selectRetryEventIdsStatement(count).formatted(tableName));
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, retryKind.name());
+            int index = 2;
+            for (UUID eventId : ids) {
+                mapper.setUuid(ps, index++, eventId);
+            }
+            Set<UUID> existing = new HashSet<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    existing.add(mapper.getUuid(rs, "event_id"));
+                }
+            }
+            return existing;
         }
     }
 

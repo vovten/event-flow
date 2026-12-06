@@ -39,6 +39,14 @@ public class MySqlDialect implements SqlDialect {
     }
 
     @Override
+    public boolean batchUpdateCountsReliable() {
+        // Connector/J with rewriteBatchedStatements=true aggregates a rewritten
+        // batch into one result mapped to 0/SUCCESS_NO_INFO per item, so a
+        // positive per-statement count cannot be trusted.
+        return false;
+    }
+
+    @Override
     public boolean supportsSchemaAsCatalog() {
         return true;
     }
