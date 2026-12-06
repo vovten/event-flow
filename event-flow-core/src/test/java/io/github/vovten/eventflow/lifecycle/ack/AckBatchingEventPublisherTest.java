@@ -45,14 +45,18 @@ class AckBatchingEventPublisherTest {
     }
 
     @Test
-    @DisplayName("Should delegate external acks one by one")
-    void shouldDelegateExternalAcks() throws Exception {
+    @DisplayName("Should batch external acks by their source channels")
+    void shouldBatchExternalAcks() throws Exception {
         RecordingPublisher origin = new RecordingPublisher(false);
         try (AckBatchingEventPublisher batcher = new AckBatchingEventPublisher(origin, 100)) {
             TestAck external = new TestAck(List.of(ExternalEventChannel.class));
             batcher.publish(external).get(2, TimeUnit.SECONDS);
 
-            assertThat(origin.events).containsExactly(external);
+            assertThat(origin.events).hasSize(1);
+            assertThat(origin.events.getFirst()).isInstanceOf(AckBatchEvent.class);
+            AckBatchEvent batch = (AckBatchEvent) origin.events.getFirst();
+            assertThat(batch.acks()).containsExactly(external);
+            assertThat(batch.channels()).containsExactly(ExternalEventChannel.class);
         }
     }
 
