@@ -1,7 +1,9 @@
 package io.github.vovten.eventflow.lifecycle.retry.repository.jdbc;
 
 import io.github.vovten.eventflow.lifecycle.ack.AcceptedWrite;
+import io.github.vovten.eventflow.lifecycle.ack.AckDbBatchingOptions;
 import io.github.vovten.eventflow.lifecycle.ack.AckWrite;
+import io.github.vovten.eventflow.lifecycle.ack.AckWriteBatcher;
 import io.github.vovten.eventflow.lifecycle.ack.HandledWrite;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryKey;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryReason;
@@ -23,11 +25,16 @@ import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
 
 @DisplayName("JdbcLifecycleRepository Ack Batch Tests")
 class JdbcLifecycleRepositoryAckBatchTest {
@@ -85,6 +92,32 @@ class JdbcLifecycleRepositoryAckBatchTest {
         assertThat(applied).isZero();
         assertThat(status(eventId)).isEqualTo(EventStatus.DEAD);
         assertThat(retryStore.find(eventId, RetryKind.PROCESSING)).isPresent();
+    }
+
+    @Test
+    @DisplayName("Should roll back a failed batch and reapply the writes per item")
+    void shouldRollBackFailedBatchAndFallBackPerItem() throws SQLException {
+        UUID eventId = saveEvent(EventStatus.PUBLISHED);
+        schedule(eventId, RetryKind.DELIVERY);
+        schedule(eventId, RetryKind.PROCESSING);
+
+        JdbcEventStore spiedStore = spy(eventStore);
+        doAnswer(invocation -> {
+            invocation.callRealMethod();
+            throw new SQLException("simulated batch failure");
+        }).when(spiedStore).transitionStatusBatch(any(), anyList());
+        JdbcLifecycleRepository failingRepository =
+                new JdbcLifecycleRepository(dataSource, spiedStore, retryStore);
+        AckWriteBatcher batcher = new AckWriteBatcher(failingRepository,
+                new AckDbBatchingOptions(1, Duration.ofMillis(1), 10, 1));
+
+        batcher.submit(handled(eventId));
+        batcher.close();
+
+        assertThat(batcher.fallbackItems()).isEqualTo(1);
+        assertThat(status(eventId)).isEqualTo(EventStatus.HANDLED);
+        assertThat(retryStore.find(eventId, RetryKind.DELIVERY)).isEmpty();
+        assertThat(retryStore.find(eventId, RetryKind.PROCESSING)).isEmpty();
     }
 
     @Test

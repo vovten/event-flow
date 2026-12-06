@@ -96,6 +96,11 @@ See [`event-flow.yml`](src/main/resources/event-flow.yml) for all available opti
 | `event-flow.publisher.retry.multiplier` | `2.0` | Exponential backoff multiplier |
 | `event-flow.publisher.lifecycle.retry.new-event-timeout` | `60s` | Watchdog timeout for stale `NEW` events (crash window after commit) |
 | `event-flow.publisher.lifecycle.store.insert-strategy` | `auto` | `auto` uses atomic insert-or-ignore when supported (PostgreSQL; H2 `MODE=PostgreSQL`); `select-first` forces the legacy find-first path |
+| `event-flow.publisher.lifecycle.ack-db-batching.enabled` | `false` | Coalesce `SuccessAck`/`AcceptedAck` DB writes into one transaction and JDBC batch. Only active for JDBC stores with reliable batch update counts (MySQL stays per-item) |
+| `event-flow.publisher.lifecycle.ack-db-batching.max-batch-size` | `100` | Maximum acknowledgment writes per JDBC batch |
+| `event-flow.publisher.lifecycle.ack-db-batching.flush-interval` | `10ms` | Maximum delay before a partially filled batch is flushed |
+| `event-flow.publisher.lifecycle.ack-db-batching.queue-capacity` | `10000` | Per-worker queue capacity; `submit()` blocks when full |
+| `event-flow.publisher.lifecycle.ack-db-batching.workers` | `1` | Sharded workers; writes for one event id always land on one worker |
 | `event-flow.dispatcher.thread-pool.concurrency-limit` | `0` | Max concurrent handler executions (0 = no limit, backpressure for virtual threads) |
 | `event-flow.dispatcher.thread-pool.overload-policy` | `block` | `block` — the transport poll loop waits for a slot (zero loss); `reject` — never blocks the poller, a rejected event goes to durable retry (requires `concurrency-limit > 0` + a managed-lifecycle event); recommended `reject` for Kafka. The policy is per dispatcher: with mixed transports prefer `reject` + lifecycle tracking with managed events |
 | `event-flow.dispatcher.deserialization.allowed-event-packages` | `["io.github.vovten.eventflow"]` | Allowed packages for secure deserialization |

@@ -10,7 +10,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -30,7 +32,8 @@ class AckWriteBatcherTest {
     @Test
     @DisplayName("Should flush a batch when max batch size is reached")
     void shouldFlushWhenBatchSizeReached() {
-        when(repository.applyAckBatch(anyList())).thenReturn(3);
+        when(repository.applyAckBatch(anyList()))
+                .thenAnswer(invocation -> ((List<?>) invocation.getArgument(0)).size());
         AckWriteBatcher batcher = new AckWriteBatcher(repository,
                 new AckDbBatchingOptions(3, Duration.ofSeconds(1), 100, 1));
 
@@ -59,7 +62,8 @@ class AckWriteBatcherTest {
     @Test
     @DisplayName("Should flush a partial batch after the flush interval")
     void shouldFlushAfterFlushInterval() {
-        when(repository.applyAckBatch(anyList())).thenReturn(1);
+        when(repository.applyAckBatch(anyList()))
+                .thenAnswer(invocation -> ((List<?>) invocation.getArgument(0)).size());
         AckWriteBatcher batcher = new AckWriteBatcher(repository,
                 new AckDbBatchingOptions(100, Duration.ofMillis(20), 100, 1));
 
@@ -78,7 +82,8 @@ class AckWriteBatcherTest {
     @Test
     @DisplayName("Should flush remaining writes on close")
     void shouldFlushOnClose() {
-        when(repository.applyAckBatch(anyList())).thenReturn(2);
+        when(repository.applyAckBatch(anyList()))
+                .thenAnswer(invocation -> ((List<?>) invocation.getArgument(0)).size());
         AckWriteBatcher batcher = new AckWriteBatcher(repository,
                 new AckDbBatchingOptions(100, Duration.ofSeconds(5), 100, 1));
 
@@ -125,6 +130,44 @@ class AckWriteBatcherTest {
 
         verify(repository).tryOnHandled(eventId, 1);
         verify(repository, never()).applyAckBatch(anyList());
+    }
+
+    @Test
+    @DisplayName("Should block submitters while the bounded queue is full")
+    void shouldBlockSubmittersWhenQueueIsFull() throws InterruptedException {
+        CountDownLatch batchStarted = new CountDownLatch(1);
+        CountDownLatch releaseBatch = new CountDownLatch(1);
+        AtomicBoolean firstBatch = new AtomicBoolean(true);
+        when(repository.applyAckBatch(anyList())).thenAnswer(invocation -> {
+            if (firstBatch.compareAndSet(true, false)) {
+                batchStarted.countDown();
+                releaseBatch.await(5, TimeUnit.SECONDS);
+            }
+            return 1;
+        });
+        AckWriteBatcher batcher = new AckWriteBatcher(repository,
+                new AckDbBatchingOptions(1, Duration.ofMillis(1), 1, 1));
+
+        try {
+            batcher.submit(handled(UUID.randomUUID()));
+            assertThat(batchStarted.await(2, TimeUnit.SECONDS)).isTrue();
+
+            batcher.submit(handled(UUID.randomUUID()));
+            assertThat(batcher.queueDepth()).isEqualTo(1);
+
+            Thread blockedSubmitter = Thread.ofVirtual()
+                    .name("blocked-ack-submitter")
+                    .start(() -> batcher.submit(handled(UUID.randomUUID())));
+            Thread.sleep(200);
+            assertThat(blockedSubmitter.isAlive()).isTrue();
+
+            releaseBatch.countDown();
+            blockedSubmitter.join(TimeUnit.SECONDS.toMillis(5));
+            assertThat(blockedSubmitter.isAlive()).isFalse();
+        } finally {
+            releaseBatch.countDown();
+            batcher.close();
+        }
     }
 
     @Test

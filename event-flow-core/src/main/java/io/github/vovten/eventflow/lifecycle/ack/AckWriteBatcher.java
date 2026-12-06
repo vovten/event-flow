@@ -147,9 +147,9 @@ public final class AckWriteBatcher implements AutoCloseable {
 
     private void applyBatch(List<AckWrite> batch) {
         try {
-            repository.applyAckBatch(batch);
+            int applied = repository.applyAckBatch(batch);
             batches.increment();
-            acks.add(batch.size());
+            acks.add(applied);
         } catch (RuntimeException e) {
             log.warn("Ack write batch of {} item(s) failed; retrying per item: {}",
                     batch.size(), e.getMessage());

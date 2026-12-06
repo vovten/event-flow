@@ -742,6 +742,12 @@ event-flow:
           enabled: true
           # interval: 30s           # defaults to retry.interval
           # batch-size: 100         # defaults to retry.batch-size
+      ack-db-batching:             # coalesce ack DB writes into one batch/transaction
+        enabled: false             # enable after load validation
+        max-batch-size: 100
+        flush-interval: 10ms
+        queue-capacity: 10000
+        workers: 1                 # sharded by event id when > 1
   dispatcher:
     lifecycle:
       enabled: true                # Enable ack generation on the dispatcher side
@@ -787,6 +793,18 @@ Both durable schedulers are **opt-in** (`event-flow.publisher.lifecycle.retry.de
 and `...processing.enabled`, default `false`). When disabled, `FAILED`/`ACCEPTED` rows are
 not re-published automatically; they remain in the store for inspection and can be
 resurrected with `markForRetry(eventId)`.
+
+#### Batched ack persistence
+
+`ack-db-batching` coalesces the database writes produced by `SuccessAck` and
+`AcceptedAck` into one transaction and one JDBC batch, which removes round trips and
+per-ack transactions from the hot path. It is disabled by default and is only wired
+when the active store is JDBC and its dialect returns reliable per-statement update
+counts: PostgreSQL, H2 and SQL Server qualify; MySQL stays on the per-item path because
+`rewriteBatchedStatements=true` aggregates the result and makes per-item counts
+untrustworthy. A failed batch is rolled back and retried per item, so a poisoned row
+cannot block the rest of the batch. Acks submitted after the batcher is closed are
+applied synchronously.
 
 #### Legacy manual flag (`retry = TRUE`)
 
@@ -1362,6 +1380,11 @@ connection limit. The value is read once at startup; it is not hot-reloaded.
 | `event-flow.publisher.lifecycle.store.type` | `db` | Store type: `db`, `in-memory`, or custom |
 | `event-flow.publisher.lifecycle.store.table-name` | `event_store` | Custom table name (for `db` type) |
 | `event-flow.publisher.lifecycle.store.auto-init-schema` | `false` | Auto-create table on startup (enable for development; manage DDL via Flyway in production) |
+| `event-flow.publisher.lifecycle.ack-db-batching.enabled` | `false` | Coalesce `SuccessAck`/`AcceptedAck` DB writes into one transaction and JDBC batch. Only active for JDBC stores whose dialect reports reliable batch update counts (PostgreSQL/H2/SQL Server; MySQL stays per-item) |
+| `event-flow.publisher.lifecycle.ack-db-batching.max-batch-size` | `100` | Maximum acknowledgment writes per JDBC batch |
+| `event-flow.publisher.lifecycle.ack-db-batching.flush-interval` | `10ms` | Maximum delay before a partially filled batch is flushed |
+| `event-flow.publisher.lifecycle.ack-db-batching.queue-capacity` | `10000` | Per-worker queue capacity; `submit()` blocks when full (backpressure) |
+| `event-flow.publisher.lifecycle.ack-db-batching.workers` | `1` | Sharded workers; writes for one event id always land on one worker |
 | `event-flow.publisher.lifecycle.retry.interval` | `30s` | Interval between delivery/processing retry cycles |
 | `event-flow.publisher.lifecycle.retry.ack-timeout` | `5m` | Wait time for `AcceptedAck` / final ack |
 | `event-flow.publisher.lifecycle.retry.batch-size` | `100` | Retry rows per delivery/processing cycle |

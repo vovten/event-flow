@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `event-flow.publisher.lifecycle.ack-db-batching.*` coalesces `SuccessAck`/`AcceptedAck` database writes into one transaction and one JDBC batch (`max-batch-size` 100, `flush-interval` 10 ms, bounded queue, sharded workers). Disabled by default; only wired for JDBC stores whose dialect returns reliable batch update counts (PostgreSQL/H2/SQL Server; MySQL stays per-item). A failed batch is rolled back and retried per item.
 - `event-flow.publisher.db-executor.parallelism` configures the shared bounded virtual-thread executor used for blocking publisher-side database work (lifecycle-store updates and after-commit transactional/outbox dispatch). It replaces the previous implicit bound with an explicit, documented setting and defaults to `32`. The legacy `event-flow.db-executor.parallelism` system property remains as a fallback for core and non-Spring applications.
 
 ### Fixed
