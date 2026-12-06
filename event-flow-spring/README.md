@@ -89,6 +89,7 @@ See [`event-flow.yml`](src/main/resources/event-flow.yml) for all available opti
 | `event-flow.dispatcher.enabled` | `false` | Enable/disable dispatcher |
 | `event-flow.publisher.transactional` | `true` | Defer publishing until after transaction commit |
 | `event-flow.publisher.outbox-enabled` | `true` | For `transactional + lifecycle`: persist lifecycle intent in business TX, dispatch after commit (outbox mode) |
+| `event-flow.publisher.db-executor.parallelism` | `32` | Max concurrent blocking publisher DB tasks (lifecycle store updates + after-commit transactional/outbox dispatch). Keep close to the JDBC pool size; read once at startup |
 | `event-flow.publisher.retry.enabled` | `false` | Enable retry on publish failure |
 | `event-flow.publisher.retry.max-attempts` | `3` | Maximum retry attempts |
 | `event-flow.publisher.retry.initial-delay` | `100ms` | Initial delay between retries |

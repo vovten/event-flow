@@ -50,10 +50,13 @@ import java.util.stream.Collectors;
  * scheduled, because it would duplicate delivery to the destinations that already
  * received the event; an operator decides how to recover.
  * <p>
- * Lifecycle-store updates after a publish complete are executed on the shared
- * bounded virtual-thread executor ({@link DbExecutors}), so transport completion
+ * Lifecycle-store updates after a publish complete are executed on a bounded
+ * virtual-thread executor ({@link DbExecutors}), so transport completion
  * threads (Kafka producer callbacks, Netty event loops) are never blocked by a
  * synchronous JDBC update and the number of blocking database tasks is capped.
+ * Spring wiring supplies a shared executor configured by
+ * {@code event-flow.publisher.db-executor.parallelism}; other callers get the
+ * default shared executor.
  * <p>
  * <b>Publish contract:</b> the future returned by {@link #publish(Event)}
  * completes with the transport {@link SendResults} as soon as delivery finishes.
@@ -70,13 +73,6 @@ public final class EventLifecyclePublisher implements EventPublisher {
     private static final Logger log = LoggerFactory.getLogger(EventLifecyclePublisher.class);
 
     private static final String PUBLISHER_SERVICE_KEY = "pubSrv";
-
-    /**
-     * Dedicated daemon executor for lifecycle-store updates. Transports may
-     * complete their publish future on an IO thread (Kafka producer callback,
-     * Netty event loop); a blocking JDBC update must never run there.
-     */
-    private static final Executor STORE_UPDATER = DbExecutors.executor("event-flow-store-updater");
 
     /**
      * Statuses from which a retry publish may reset the event to {@code NEW}.
@@ -107,6 +103,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
     private final LifecycleRepository lifecycleRepository;
     private final EventLifecyclePublisherOptions options;
     private final InsertStrategy insertStrategy;
+    private final Executor storeUpdater;
 
     /**
      * Creates a new EventLifecyclePublisher with the standard lifecycle resolver.
@@ -233,6 +230,36 @@ public final class EventLifecyclePublisher implements EventPublisher {
                                    LifecycleRepository lifecycleRepository,
                                    EventLifecyclePublisherOptions options,
                                    InsertStrategy insertStrategy) {
+        this(origin, eventStore, service, lifecycleResolver, lifecycleRepository, options, insertStrategy,
+                DbExecutors.executor("event-flow-store-updater"));
+    }
+
+    /**
+     * Creates a retry-aware publisher with a custom lifecycle resolver, an
+     * explicit insert strategy and a caller-supplied store-update executor.
+     * <p>
+     * The executor must run blocking store updates away from transport
+     * completion threads. Spring wiring passes the shared publisher database
+     * executor so the concurrency limit is configured by
+     * {@code event-flow.publisher.db-executor.parallelism}.
+     *
+     * @param origin              the underlying publisher to delegate to
+     * @param eventStore          the event store for persistence
+     * @param service             the service name for ack filtering and retry ownership
+     *                            (must not be blank when retry routing is enabled)
+     * @param lifecycleResolver   the lifecycle resolver strategy (must not be null)
+     * @param lifecycleRepository transactional lifecycle facade, or null for legacy mode
+     * @param options             publisher retry options, or null for legacy mode
+     * @param insertStrategy      strategy used for the fresh-insert path
+     * @param storeUpdater        executor for blocking lifecycle-store updates (must not be null)
+     * @since 2.0.0
+     */
+    public EventLifecyclePublisher(EventPublisher origin, EventStore eventStore, String service,
+                                   LifecycleResolver lifecycleResolver,
+                                   LifecycleRepository lifecycleRepository,
+                                   EventLifecyclePublisherOptions options,
+                                   InsertStrategy insertStrategy,
+                                   Executor storeUpdater) {
         this.service = service;
         this.origin = Objects.requireNonNull(origin, "origin must not be null");
         this.eventStore = Objects.requireNonNull(eventStore, "eventStore must not be null");
@@ -247,6 +274,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
         this.lifecycleRepository = lifecycleRepository;
         this.options = options;
         this.insertStrategy = Objects.requireNonNull(insertStrategy, "insertStrategy must not be null");
+        this.storeUpdater = Objects.requireNonNull(storeUpdater, "storeUpdater must not be null");
     }
 
     /**
@@ -321,7 +349,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
                 UUID eventId = resolveEventId(event);
                 yield origin.publish(event)
                         .whenCompleteAsync((result, error) ->
-                                runStoreUpdate(eventId, () -> completePersistedRetry(eventId)), STORE_UPDATER);
+                                runStoreUpdate(eventId, () -> completePersistedRetry(eventId)), storeUpdater);
             }
             case MANAGED -> {
                 UUID eventId = resolveEventId(event);
@@ -331,7 +359,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
                         .whenCompleteAsync((result, error) ->
                                         runStoreUpdate(eventId, () ->
                                                 updatePublishResult(eventId, attempt, schedulerInitiated, result, error)),
-                                STORE_UPDATER);
+                                storeUpdater);
             }
         };
     }

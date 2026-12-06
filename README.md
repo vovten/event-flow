@@ -1343,6 +1343,16 @@ For detailed configuration examples, see:
 - **[Event Flow Core](event-flow-core/README.md)** — LocalQueue, Kafka, custom transports, serialization
 - **[Event Flow Spring](event-flow-spring/README.md)** — YAML auto-configuration, transactional publishing, retry support, lifecycle tracking
 
+### Publisher Database Executor
+
+Blocking publisher-side database work — lifecycle-store updates and after-commit
+transactional/outbox dispatch — runs on a shared bounded virtual-thread executor.
+Tune it with `event-flow.publisher.db-executor.parallelism` (default `32`). Keep
+the value close to the JDBC pool size (`maximumPoolSize`): a much larger value
+only queues virtual threads on the pool, while a much smaller value leaves
+connections idle. For multi-instance deployments, respect the database's total
+connection limit. The value is read once at startup; it is not hot-reloaded.
+
 ### Lifecycle Tracking Configuration
 
 | Property | Default | Description |

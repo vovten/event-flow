@@ -10,6 +10,7 @@ import java.time.Duration;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Unit tests for {@link EventFlowProperties}.
@@ -39,6 +40,7 @@ class EventFlowPropertiesTest {
         assertThat(eventFlowProperties.getPublisher().getRetry().getInitialDelay()).isEqualTo(Duration.ofMillis(100));
         assertThat(eventFlowProperties.getPublisher().getRetry().getMultiplier()).isEqualTo(2.0);
         assertThat(eventFlowProperties.getPublisher().getRetry().getJitter()).isEqualTo(0.15);
+        assertThat(eventFlowProperties.getPublisher().getDbExecutor().getParallelism()).isEqualTo(32);
         assertThat(eventFlowProperties.getPublisher().getChannels()).isEmpty();
         assertThat(eventFlowProperties.getDispatcher().isEnabled()).isFalse();
         assertThat(eventFlowProperties.getDispatcher().getThreadPool().getConcurrencyLimit()).isZero();
@@ -178,6 +180,34 @@ class EventFlowPropertiesTest {
         assertThat(eventFlowProperties.getPublisher().getRetry().getInitialDelay()).isEqualTo(Duration.ofMillis(200));
         assertThat(eventFlowProperties.getPublisher().getRetry().getMultiplier()).isEqualTo(3.0);
         assertThat(eventFlowProperties.getPublisher().getRetry().getJitter()).isEqualTo(0.25);
+    }
+
+    @Test
+    @DisplayName("Should bind publisher db executor parallelism")
+    void shouldBindPublisherDbExecutorParallelism() {
+        // given
+        Map<String, String> properties = Map.of(
+                "event-flow.publisher.db-executor.parallelism", "12"
+        );
+        ConfigurationPropertySource source = new MapConfigurationPropertySource(properties);
+        Binder binder = new Binder(source);
+
+        // when
+        EventFlowProperties eventFlowProperties = binder.bind("event-flow", EventFlowProperties.class)
+                .orElseGet(EventFlowProperties::new);
+
+        // then
+        assertThat(eventFlowProperties.getPublisher().getDbExecutor().getParallelism()).isEqualTo(12);
+    }
+
+    @Test
+    @DisplayName("Should reject non-positive publisher db executor parallelism")
+    void shouldRejectNonPositivePublisherDbExecutorParallelism() {
+        EventFlowProperties.DbExecutorConfig config = new EventFlowProperties.DbExecutorConfig();
+
+        assertThatThrownBy(() -> config.setParallelism(0))
+                .as("A zero concurrency limit would deadlock every publisher database task")
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

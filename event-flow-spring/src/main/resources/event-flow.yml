@@ -40,6 +40,17 @@ event-flow:
     # When false: legacy behavior (transactional deferral wraps the whole publish chain, including persistence).
     outbox-enabled: true
 
+    # Shared bounded executor for blocking publisher-side database work:
+    # lifecycle-store updates and after-commit transactional/outbox dispatch.
+    #
+    # Keep parallelism close to the JDBC pool size (maximumPoolSize). A much
+    # larger value only queues virtual threads on the pool; a much smaller value
+    # leaves connections idle. For multi-instance deployments, respect the
+    # database's total connection limit. Read once at startup (no hot reload).
+    db-executor:
+      # Maximum number of concurrent blocking database tasks
+      parallelism: 32
+
     # Immediate in-memory retry for event publishing.
     #
     # Purpose:

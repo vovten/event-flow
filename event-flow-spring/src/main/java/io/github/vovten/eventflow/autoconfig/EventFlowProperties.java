@@ -2,6 +2,7 @@ package io.github.vovten.eventflow.autoconfig;
 
 import io.github.vovten.eventflow.transport.incoming.KafkaInTransport;
 import io.github.vovten.eventflow.transport.incoming.kafka.KafkaOffsetCommitter;
+import io.github.vovten.eventflow.util.BlockingTaskExecutor;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.time.Duration;
@@ -186,6 +187,7 @@ public class EventFlowProperties {
         private LoggingConfig logging = new LoggingConfig();
         private RetryConfig retry = new RetryConfig();
         private LifecyclePublisherConfig lifecycle = new LifecyclePublisherConfig();
+        private DbExecutorConfig dbExecutor = new DbExecutorConfig();
         private List<ChannelConfig> channels = new ArrayList<>();
 
         public boolean isEnabled() {
@@ -236,12 +238,65 @@ public class EventFlowProperties {
             this.lifecycle = lifecycle;
         }
 
+        public DbExecutorConfig getDbExecutor() {
+            return dbExecutor;
+        }
+
+        public void setDbExecutor(DbExecutorConfig dbExecutor) {
+            this.dbExecutor = dbExecutor;
+        }
+
         public List<ChannelConfig> getChannels() {
             return channels;
         }
 
         public void setChannels(List<ChannelConfig> channels) {
             this.channels = channels;
+        }
+    }
+
+    /**
+     * Shared executor configuration for blocking publisher-side database work.
+     * <p>
+     * The same limit covers lifecycle-store updates and after-commit
+     * transactional/outbox dispatch. Keep it close to the JDBC connection pool
+     * size ({@code maximumPoolSize}): a much larger value only queues virtual
+     * threads on the pool, while a much smaller value leaves connections idle.
+     * For multi-instance deployments also respect the database's total
+     * connection limit.
+     * <p>
+     * The value is read once at startup; it is not hot-reloaded.
+     */
+    public static class DbExecutorConfig {
+
+        /**
+         * Maximum number of concurrent blocking publisher database tasks.
+         */
+        private int parallelism = BlockingTaskExecutor.DEFAULT_PARALLELISM;
+
+        public int getParallelism() {
+            return parallelism;
+        }
+
+        /**
+         * Sets the maximum number of concurrent blocking publisher database tasks.
+         *
+         * @param parallelism positive concurrency limit
+         * @throws IllegalArgumentException when {@code parallelism} is less than 1
+         */
+        public void setParallelism(int parallelism) {
+            if (parallelism < 1) {
+                throw new IllegalArgumentException(
+                        "event-flow.publisher.db-executor.parallelism must be >= 1, got " + parallelism);
+            }
+            this.parallelism = parallelism;
+        }
+
+        @Override
+        public String toString() {
+            return "DbExecutorConfig{" +
+                    "parallelism=" + parallelism +
+                    '}';
         }
     }
 

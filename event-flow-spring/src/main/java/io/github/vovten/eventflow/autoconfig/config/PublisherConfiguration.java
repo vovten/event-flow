@@ -10,6 +10,7 @@ import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisherOptions;
 import io.github.vovten.eventflow.lifecycle.LifecycleResolver;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
+import io.github.vovten.eventflow.util.BlockingTaskExecutor;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -50,6 +51,26 @@ public class PublisherConfiguration {
     }
 
     /**
+     * Creates the shared bounded executor for blocking publisher-side database
+     * tasks.
+     * <p>
+     * The executor is used for lifecycle-store updates and for after-commit
+     * transactional/outbox dispatch. Its single concurrency limit is configured
+     * by {@code event-flow.publisher.db-executor.parallelism}. Define a custom
+     * {@code BlockingTaskExecutor} bean to replace it.
+     *
+     * @return shared executor for blocking publisher database tasks
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "event-flow.publisher", name = "enabled", havingValue = "true")
+    public BlockingTaskExecutor dbTaskExecutor() {
+        int parallelism = properties.getPublisher().getDbExecutor().getParallelism();
+        log.info("Configured publisher DB executor parallelism: {}", parallelism);
+        return new BlockingTaskExecutor(parallelism);
+    }
+
+    /**
      * Creates event publisher with all configured channels.
      *
      * @param eventChannels list of event channels to configure
@@ -57,6 +78,7 @@ public class PublisherConfiguration {
      * @param lifecycleRepository optional transactional lifecycle repository (auto-injected)
      * @param lifecycleResolver   optional lifecycle resolver (auto-injected); the standard
      *                            resolver is used when absent
+     * @param dbTaskExecutor      shared executor for blocking publisher database tasks
      * @return configured event publisher
      * @throws IllegalStateException if lifecycle is enabled but service-name is not configured
      */
@@ -66,7 +88,8 @@ public class PublisherConfiguration {
     public EventPublisher eventPublisher(List<EventChannel> eventChannels,
                                          @Autowired(required = false) EventStore eventStore,
                                          @Autowired(required = false) LifecycleRepository lifecycleRepository,
-                                         @Autowired(required = false) LifecycleResolver lifecycleResolver) {
+                                         @Autowired(required = false) LifecycleResolver lifecycleResolver,
+                                         BlockingTaskExecutor dbTaskExecutor) {
         if (eventChannels.isEmpty()) {
             log.warn("""
 
@@ -90,6 +113,7 @@ public class PublisherConfiguration {
 
         // Use Spring-aware builder
         SpringEventPublisherBuilder builder = SpringEventPublisherBuilder.create(eventChannels);
+        builder.dbTaskExecutor(dbTaskExecutor);
 
         // Apply a custom lifecycle resolver when the application declares one
         if (lifecycleResolver != null) {

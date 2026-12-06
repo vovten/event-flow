@@ -35,14 +35,37 @@ public class OutboxTransactionalEventPublisher implements EventPublisher {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxTransactionalEventPublisher.class);
 
-    private static final Executor DEFERRED_EXECUTOR = DbExecutors.executor("event-flow-outbox-publisher");
-
+    private final Executor deferredExecutor;
     private final EventPublisher origin;
     private final EventLifecyclePublisher lifecyclePublisher;
 
+    /**
+     * Creates an outbox publisher with the default deferred executor.
+     *
+     * @param origin            the delegate publisher that performs after-commit dispatch
+     * @param lifecyclePublisher lifecycle publisher used for the persist and dispatch phases
+     */
     public OutboxTransactionalEventPublisher(EventPublisher origin, EventLifecyclePublisher lifecyclePublisher) {
+        this(origin, lifecyclePublisher, DbExecutors.executor("event-flow-outbox-publisher"));
+    }
+
+    /**
+     * Creates an outbox publisher with a caller-supplied deferred executor.
+     * <p>
+     * The executor runs the after-commit dispatch. Spring wiring passes the
+     * shared publisher database executor so the limit is configured by
+     * {@code event-flow.publisher.db-executor.parallelism}.
+     *
+     * @param origin            the delegate publisher that performs after-commit dispatch
+     * @param lifecyclePublisher lifecycle publisher used for the persist and dispatch phases
+     * @param deferredExecutor  executor for after-commit dispatch (must not be null)
+     * @since 2.0.0
+     */
+    public OutboxTransactionalEventPublisher(EventPublisher origin, EventLifecyclePublisher lifecyclePublisher,
+                                             Executor deferredExecutor) {
         this.origin = Objects.requireNonNull(origin, "origin must not be null");
         this.lifecyclePublisher = Objects.requireNonNull(lifecyclePublisher, "lifecyclePublisher must not be null");
+        this.deferredExecutor = Objects.requireNonNull(deferredExecutor, "deferredExecutor must not be null");
     }
 
     @Override
@@ -73,7 +96,8 @@ public class OutboxTransactionalEventPublisher implements EventPublisher {
         CompletableFuture<SendResults> resultFuture = new CompletableFuture<>();
         try {
             TransactionSynchronizationManager.registerSynchronization(
-                    new DeferredOutboxSynchronization(resultFuture, () -> dispatchDeferred(resultFuture, decision)));
+                    new DeferredOutboxSynchronization(resultFuture,
+                            () -> dispatchDeferred(resultFuture, decision), deferredExecutor));
         } catch (RuntimeException e) {
             // Persist already happened in the current TX; fail fast to roll back business TX.
             throw new EventPublisherException(
@@ -116,16 +140,19 @@ public class OutboxTransactionalEventPublisher implements EventPublisher {
 
         private final CompletableFuture<SendResults> resultFuture;
         private final Runnable dispatchAction;
+        private final Executor deferredExecutor;
 
         private DeferredOutboxSynchronization(CompletableFuture<SendResults> resultFuture,
-                                              Runnable dispatchAction) {
+                                              Runnable dispatchAction,
+                                              Executor deferredExecutor) {
             this.resultFuture = resultFuture;
             this.dispatchAction = dispatchAction;
+            this.deferredExecutor = deferredExecutor;
         }
 
         @Override
         public void afterCommit() {
-            DEFERRED_EXECUTOR.execute(() -> {
+            deferredExecutor.execute(() -> {
                 try {
                     dispatchAction.run();
                 } catch (Exception e) {

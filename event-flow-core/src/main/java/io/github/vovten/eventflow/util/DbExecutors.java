@@ -1,47 +1,41 @@
 package io.github.vovten.eventflow.util;
 
-import java.util.Objects;
 import java.util.concurrent.Executor;
-import java.util.concurrent.Semaphore;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Shared executor for blocking lifecycle-store work.
+ * Shared fallback executor for blocking lifecycle-store work.
  * <p>
  * The lifecycle publisher and the transactional outbox used to run every store
  * update and every deferred dispatch on {@link java.util.concurrent.Executors#newCachedThreadPool()}.
  * Under load that creates one platform thread per event: the thread count grows
  * without bound and thousands of threads contend for a small JDBC pool.
  * <p>
- * This executor starts a named virtual thread per task (cheap parking) and uses
- * a shared {@link Semaphore} to bound the number of concurrent blocking
- * database operations. The bound is intentionally independent of any particular
- * connection pool: it is a safe default that keeps the JVM from creating
- * thousands of platform threads while still allowing more in-flight work than
- * a typical pool would.
+ * This class delegates to {@link BlockingTaskExecutor}: it starts a named
+ * virtual thread per task (cheap parking) and uses a shared semaphore to bound
+ * the number of concurrent blocking database operations.
  * <p>
- * The parallelism can be tuned with the
- * {@code event-flow.db-executor.parallelism} system property. The default is
+ * Spring users configure the bound through
+ * {@code event-flow.publisher.db-executor.parallelism}. The
+ * {@code event-flow.db-executor.parallelism} system property remains as a
+ * fallback for core and non-Spring applications. The default is
  * {@value #DEFAULT_PARALLELISM}.
  *
  * @author Vladimir Aleshkov
  * @since 2.0.0
+ * @see BlockingTaskExecutor
  */
 public final class DbExecutors {
 
     /**
      * Default number of concurrent blocking database tasks.
      */
-    public static final int DEFAULT_PARALLELISM = 32;
+    public static final int DEFAULT_PARALLELISM = BlockingTaskExecutor.DEFAULT_PARALLELISM;
 
     /**
-     * System property that overrides the default parallelism.
+     * System property that overrides the default parallelism for core and
+     * non-Spring applications.
      */
     public static final String PARALLELISM_PROPERTY = "event-flow.db-executor.parallelism";
-
-    private static final int PARALLELISM = parallelism();
-    private static final Semaphore PERMITS = new Semaphore(PARALLELISM);
-    private static final AtomicLong THREAD_IDS = new AtomicLong();
 
     private DbExecutors() {
     }
@@ -53,8 +47,7 @@ public final class DbExecutors {
      * @return executor that bounds blocking database work
      */
     public static Executor executor(String threadPrefix) {
-        Objects.requireNonNull(threadPrefix, "threadPrefix must not be null");
-        return task -> start(threadPrefix, task);
+        return defaultExecutor().named(threadPrefix);
     }
 
     /**
@@ -63,7 +56,7 @@ public final class DbExecutors {
      * @return maximum number of concurrent blocking tasks
      */
     public static int parallelismLimit() {
-        return PARALLELISM;
+        return defaultExecutor().parallelism();
     }
 
     /**
@@ -84,16 +77,11 @@ public final class DbExecutors {
         }
     }
 
-    private static void start(String threadPrefix, Runnable task) {
-        Thread.ofVirtual()
-                .name(threadPrefix + "-" + THREAD_IDS.incrementAndGet())
-                .start(() -> {
-                    PERMITS.acquireUninterruptibly();
-                    try {
-                        task.run();
-                    } finally {
-                        PERMITS.release();
-                    }
-                });
+    private static BlockingTaskExecutor defaultExecutor() {
+        return DefaultHolder.INSTANCE;
+    }
+
+    private static final class DefaultHolder {
+        private static final BlockingTaskExecutor INSTANCE = new BlockingTaskExecutor(parallelism());
     }
 }

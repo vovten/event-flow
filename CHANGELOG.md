@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `event-flow.publisher.db-executor.parallelism` configures the shared bounded virtual-thread executor used for blocking publisher-side database work (lifecycle-store updates and after-commit transactional/outbox dispatch). It replaces the previous implicit bound with an explicit, documented setting and defaults to `32`. The legacy `event-flow.db-executor.parallelism` system property remains as a fallback for core and non-Spring applications.
+
 ### Fixed
 
 - `ManualRetryFlagBridge` no longer rolls back the event transition when the target retry row is already `IN_PROGRESS` on PostgreSQL. The bridge now checks for an existing row before inserting, so a duplicate-key error cannot abort the transaction that moves the event to `NEW`.
