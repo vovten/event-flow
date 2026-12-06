@@ -315,7 +315,7 @@ Or receive the full `Envelope` with metadata (eventId, processId, occurredAt, et
 ```java
 public class OrderEnvelopeHandler {
 
-    @EventListener(OrderShipped.class)
+    @EventListener
     public void handleOrderShipped(Envelope<OrderShipped> envelope) {
         OrderShipped event = envelope.payload();
         System.out.println("Order " + event.orderId()
@@ -327,8 +327,12 @@ public class OrderEnvelopeHandler {
 handlerRegistry.register(new OrderEnvelopeHandler());
 ```
 
-> When the handler parameter is `Envelope<T>`, the `@EventListener` annotation must specify the payload type explicitly (e.g., `@EventListener(OrderShipped.class)`).
-> This is especially useful for POJO/record events annotated with `@Event` — they are automatically wrapped in an `Envelope` upon publishing.
+> When the handler parameter is `Envelope<T>`, the payload type is inferred from
+> the generic signature — no annotation value is needed. Use
+> `@EventListener(OrderShipped.class)` only when the parameter type is intentionally
+> generic (for example `Envelope<Event>`); an explicit value always takes precedence.
+> This is especially useful for POJO/record events annotated with `@Event` — they are
+> automatically wrapped in an `Envelope` upon publishing.
 
 ### 4. Publish an Event
 
@@ -1246,11 +1250,20 @@ public class OrderEventHandler {
 }
 ```
 
-**Note:** When using `Envelope` as a handler parameter, you must specify the payload type in the annotation:
+**Note:** When using `Envelope` as a handler parameter, the payload type is
+inferred from the generic signature. The explicit annotation value is optional
+and is only needed when the parameter is intentionally generic:
 
 ```java
-@EventListener(OrderPlacedEvent.class)
+// Inferred: registered for OrderPlacedEvent
+@EventListener
 public void handleOrder(Envelope<OrderPlacedEvent> envelope) {
+    // Handle envelope
+}
+
+// Explicit: registered for OrderPlacedEvent even though the parameter is generic
+@EventListener(OrderPlacedEvent.class)
+public void handleAnyOrder(Envelope<Event> envelope) {
     // Handle envelope
 }
 ```

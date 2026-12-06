@@ -14,10 +14,18 @@ import java.lang.annotation.Target;
  * <p>Methods annotated with this must accept exactly one parameter of type
  * {@link Event} or {@link io.github.vovten.eventflow.event.Envelope}.
  * <p>
- * The annotation can optionally specify the domain event type to handle:
+ * The annotation can optionally specify the domain event type to handle.
+ * For an {@link io.github.vovten.eventflow.event.Envelope} parameter the payload
+ * type is inferred from the generic signature, so repeating it is unnecessary:
+ * <pre>{@code
+ * @EventListener
+ * public void onEvent(Envelope<DomainOrderEvent> event) {...}
+ * }</pre>
+ * An explicit value is still supported and takes precedence, for example when
+ * the parameter type is intentionally generic:
  * <pre>{@code
  * @EventListener(DomainOrderEvent.class)
- * public void onEvent(Envelope<DomainOrderEvent> event) {...}
+ * public void onEvent(Envelope<Event> event) {...}
  * }</pre>
  * <p>
  * A listener may reference a named processing-retry policy:

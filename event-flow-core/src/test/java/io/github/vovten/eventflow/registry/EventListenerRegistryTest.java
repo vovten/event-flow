@@ -281,16 +281,49 @@ class EventListenerRegistryTest {
     }
 
     @Test
-    @DisplayName("Should throw exception when Envelope used without annotation value")
-    void shouldThrowExceptionWhenEnvelopeWithoutAnnotationValue() {
+    @DisplayName("Should infer the payload type from the Envelope generic signature")
+    void shouldInferPayloadTypeFromEnvelopeGeneric() {
         // Arrange
-        EnvelopeWithoutAnnotationListener listener = new EnvelopeWithoutAnnotationListener();
+        EnvelopeInferredListener listener = new EnvelopeInferredListener();
+        registry.register(listener);
+        DomainOrderEvent orderEvent = new DomainOrderEvent("order-789");
+        Envelope<DomainOrderEvent> envelope = Envelope.of(orderEvent);
 
+        // Act
+        var handlers = registry.getHandlers(envelope);
+
+        // Assert
+        assertEquals(1, handlers.size());
+        handlers.forEach(handler -> handler.onEvent(envelope));
+        assertNotNull(listener.capturedEnvelope);
+        assertEquals("order-789", listener.capturedEnvelope.payload().orderId());
+    }
+
+    @Test
+    @DisplayName("Should infer Event.class from Envelope<Event> and act as a generic listener")
+    void shouldInferGenericEventTypeFromEnvelopeOfEvent() {
+        // Arrange
+        EnvelopeOfEventListener listener = new EnvelopeOfEventListener();
+        registry.register(listener);
+
+        // Act
+        var handlers = registry.getHandlers(new TestEvent("test"));
+
+        // Assert
+        assertEquals(1, handlers.size());
+    }
+
+    @Test
+    @DisplayName("Should reject a raw or wildcard Envelope when the payload type cannot be inferred")
+    void shouldRejectEnvelopeWithoutInferablePayloadType() {
         // Act & Assert
-        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class, () ->
-                registry.register(listener));
+        IllegalArgumentException rawException = assertThrows(IllegalArgumentException.class, () ->
+                registry.register(new RawEnvelopeListener()));
+        assertTrue(rawException.getMessage().contains("cannot infer the domain event type"));
 
-        assertTrue(exception.getMessage().contains("Listener 'EnvelopeWithoutAnnotationListener.handleEnvelope()':"));
+        IllegalArgumentException wildcardException = assertThrows(IllegalArgumentException.class, () ->
+                registry.register(new WildcardEnvelopeListener()));
+        assertTrue(wildcardException.getMessage().contains("cannot infer the domain event type"));
     }
 
     /**
@@ -441,11 +474,43 @@ class EventListenerRegistryTest {
     }
 
     /**
-     * Listener that receives Envelope WITHOUT annotation value - should throw exception.
+     * Listener that relies on payload type inference from the Envelope signature.
      */
-    static final class EnvelopeWithoutAnnotationListener {
+    static final class EnvelopeInferredListener {
+        Envelope<DomainOrderEvent> capturedEnvelope;
+
         @EventListener
         public void handleEnvelope(Envelope<DomainOrderEvent> event) {
+            this.capturedEnvelope = event;
+        }
+    }
+
+    /**
+     * Generic Envelope listener: {@code Envelope<Event>} resolves to the generic
+     * {@code Event.class} registration.
+     */
+    static final class EnvelopeOfEventListener {
+        @EventListener
+        public void handleEnvelope(Envelope<Event> event) {
+        }
+    }
+
+    /**
+     * Raw Envelope: payload type cannot be inferred.
+     */
+    static final class RawEnvelopeListener {
+        @EventListener
+        @SuppressWarnings("rawtypes")
+        public void handleEnvelope(Envelope event) {
+        }
+    }
+
+    /**
+     * Wildcard Envelope: payload type cannot be inferred.
+     */
+    static final class WildcardEnvelopeListener {
+        @EventListener
+        public void handleEnvelope(Envelope<?> event) {
         }
     }
 }

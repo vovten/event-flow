@@ -151,15 +151,19 @@ class SpringEventListenerRegistryTest {
     }
 
     @Test
-    @DisplayName("Should throw exception when Envelope used without annotation value")
-    void shouldThrowExceptionWhenEnvelopeWithoutAnnotationValue() {
+    @DisplayName("Should infer the payload type from the Envelope generic signature")
+    void shouldInferPayloadTypeFromEnvelopeGeneric() {
         SpringEventListenerRegistry registry = new SpringEventListenerRegistry(applicationContext, "com.example");
-        EnvelopeWithoutAnnotationListener listener = new EnvelopeWithoutAnnotationListener();
+        EnvelopeInferredListener listener = new EnvelopeInferredListener();
 
-        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class, () ->
-                registry.register(listener));
+        registry.register(listener);
 
-        assertTrue(exception.getMessage().contains("annotation value must specify domain event type"));
+        Envelope<DomainOrderEvent> envelope = Envelope.of(new DomainOrderEvent("order-123"));
+        List<EventHandler> handlers = registry.getHandlers(envelope);
+
+        assertEquals(1, handlers.size());
+        handlers.forEach(handler -> handler.onEvent(envelope));
+        assertEquals("order-123", listener.capturedEnvelope.payload().orderId());
     }
 
     @Test
@@ -269,9 +273,12 @@ class SpringEventListenerRegistryTest {
         }
     }
 
-    static class EnvelopeWithoutAnnotationListener {
+    static class EnvelopeInferredListener {
+        Envelope<DomainOrderEvent> capturedEnvelope;
+
         @EventListener
         public void handleEnvelope(Envelope<DomainOrderEvent> event) {
+            this.capturedEnvelope = event;
         }
     }
 
