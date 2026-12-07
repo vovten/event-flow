@@ -64,6 +64,22 @@ class InMemoryLifecycleRepositoryTest {
     }
 
     @Test
+    @DisplayName("Should reject acceptance from a future delivery attempt")
+    void shouldRejectFutureDeliveryAttempt() {
+        retryStore.schedule(RetryTask.pending(
+                eventId, SERVICE, RetryKind.DELIVERY, 2,
+                RetryReason.PUBLISH_FAILED, Instant.now().minusSeconds(1), null));
+
+        boolean applied = repository.tryOnAccepted(eventId, 99);
+
+        assertThat(applied).isFalse();
+        assertThat(eventStore.findById(eventId).orElseThrow().status())
+                .isEqualTo(EventStatus.NEW);
+        assertThat(retryStore.find(eventId, RetryKind.DELIVERY).orElseThrow().attempt())
+                .isEqualTo(2);
+    }
+
+    @Test
     @DisplayName("Should keep FAILED when acceptance arrives late")
     void shouldKeepFailedOnLateAcceptance() {
         eventStore.transitionStatus(eventId, java.util.Set.of(EventStatus.NEW),

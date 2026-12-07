@@ -256,6 +256,20 @@ class AckHandlerRetryTest {
         }
 
         @Test
+        @DisplayName("should ignore a future delivery attempt")
+        void ignoresFutureAttempt() {
+            UUID eventId = storeEvent(EventStatus.PUBLISHED);
+            scheduleDelivery(eventId, 2);
+
+            handler().onEvent(acceptedAck(eventId, 99));
+
+            assertThat(status(eventId)).isEqualTo(EventStatus.PUBLISHED);
+            RetryTask task = retryStore.find(eventId, RetryKind.DELIVERY).orElseThrow();
+            assertThat(task.attempt()).isEqualTo(2);
+            assertThat(task.state()).isEqualTo(RetryState.PENDING);
+        }
+
+        @Test
         @DisplayName("should not roll back HANDLED but should clear the delivery row")
         void doesNotRollBackHandled() {
             UUID eventId = storeEvent(EventStatus.HANDLED);

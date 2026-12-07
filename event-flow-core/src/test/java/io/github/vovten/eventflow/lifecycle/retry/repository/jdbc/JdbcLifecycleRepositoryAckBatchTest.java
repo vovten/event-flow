@@ -164,6 +164,22 @@ class JdbcLifecycleRepositoryAckBatchTest {
     }
 
     @Test
+    @DisplayName("Should filter a future accepted write")
+    void shouldFilterFutureAcceptedWrite() {
+        UUID eventId = saveEvent(EventStatus.NEW);
+        schedule(eventId, RetryKind.DELIVERY, 2);
+
+        int applied = repository.applyAckBatch(List.of(
+                accepted(eventId, Instant.now().plusSeconds(600), 99)));
+
+        assertThat(applied).isZero();
+        assertThat(status(eventId)).isEqualTo(EventStatus.NEW);
+        RetryTask task = retryStore.find(eventId, RetryKind.DELIVERY).orElseThrow();
+        assertThat(task.attempt()).isEqualTo(2);
+        assertThat(task.state()).isEqualTo(RetryState.PENDING);
+    }
+
+    @Test
     @DisplayName("Should filter a future handled write")
     void shouldFilterFutureHandledWrite() {
         UUID eventId = saveEvent(EventStatus.PUBLISHED);
