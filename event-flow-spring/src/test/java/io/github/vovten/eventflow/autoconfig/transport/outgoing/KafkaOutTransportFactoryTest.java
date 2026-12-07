@@ -8,6 +8,7 @@ import io.github.vovten.eventflow.transport.OutTransport;
 import io.github.vovten.eventflow.transport.outgoing.AbstractKafkaOutTransport;
 import io.github.vovten.eventflow.transport.outgoing.EventKeyResolver;
 import io.github.vovten.eventflow.transport.outgoing.KafkaOutTransport;
+import org.apache.kafka.clients.producer.ProducerConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -17,6 +18,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.factory.BeanFactory;
 
 import java.lang.reflect.Field;
+import java.util.Properties;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -63,6 +65,29 @@ class KafkaOutTransportFactoryTest {
 
         // then
         assertThat(transport).isNotNull();
+    }
+
+    @Test
+    @DisplayName("DEF-2: Should pass Kafka producer properties through to the transport")
+    void shouldPassProducerPropertiesThrough() {
+        EventFlowProperties.TransportConfig config = transportConfig();
+        config.getProperties().put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, "40000");
+        config.getProperties().put(ProducerConfig.MAX_BLOCK_MS_CONFIG, "5000");
+        config.getProperties().put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "ignored:9092");
+
+        KafkaOutTransport transport = (KafkaOutTransport) factory.createPublisher(config);
+
+        Properties properties = producerProperties(transport);
+        assertThat(properties.getProperty(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG))
+                .isEqualTo("40000");
+        assertThat(properties.getProperty(ProducerConfig.MAX_BLOCK_MS_CONFIG))
+                .isEqualTo("5000");
+        assertThat(properties.getProperty(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG))
+                .as("the explicit servers field wins")
+                .isEqualTo("localhost:9092");
+        assertThat(properties.getProperty(ProducerConfig.ACKS_CONFIG))
+                .as("library defaults still apply")
+                .isEqualTo("all");
     }
 
     @Test
@@ -264,6 +289,16 @@ class KafkaOutTransportFactoryTest {
         config.setServers("localhost:9092");
         config.setTopics("test-topic");
         return config;
+    }
+
+    private Properties producerProperties(KafkaOutTransport transport) {
+        try {
+            Field field = AbstractKafkaOutTransport.class.getDeclaredField("producerProperties");
+            field.setAccessible(true);
+            return (Properties) field.get(transport);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Failed to read producerProperties field", e);
+        }
     }
 
     private String resolveKey(KafkaOutTransport transport, Event event) {

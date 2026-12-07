@@ -8,10 +8,12 @@ import io.github.vovten.eventflow.transport.OutTransport;
 import io.github.vovten.eventflow.transport.outgoing.AbstractKafkaOutTransport;
 import io.github.vovten.eventflow.transport.outgoing.BroadcastKafkaOutTransport;
 import io.github.vovten.eventflow.transport.outgoing.EventKeyResolver;
+import org.apache.kafka.clients.producer.ProducerConfig;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
+import java.util.Properties;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -66,6 +68,26 @@ class BroadcastKafkaOutTransportFactoryTest {
         // then
         assertThat(transport).isNotNull();
         assertThat(transport).isInstanceOf(BroadcastKafkaOutTransport.class);
+    }
+
+    @Test
+    @DisplayName("DEF-2: Should pass Kafka producer properties through to the broadcast transport")
+    void shouldPassProducerPropertiesThrough() {
+        BroadcastKafkaOutTransportFactory factory = newFactory();
+        EventFlowProperties.TransportConfig config = broadcastConfig();
+        config.getProperties().put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, "40000");
+        config.getProperties().put(ProducerConfig.MAX_BLOCK_MS_CONFIG, "5000");
+
+        BroadcastKafkaOutTransport transport =
+                (BroadcastKafkaOutTransport) factory.createPublisher(config);
+
+        Properties properties = producerProperties(transport);
+        assertThat(properties.getProperty(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG))
+                .isEqualTo("40000");
+        assertThat(properties.getProperty(ProducerConfig.MAX_BLOCK_MS_CONFIG))
+                .isEqualTo("5000");
+        assertThat(properties.getProperty(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG))
+                .isEqualTo("localhost:9092");
     }
 
     @Test
@@ -194,6 +216,16 @@ class BroadcastKafkaOutTransportFactoryTest {
         config.setServers("localhost:9092");
         config.setTopics("test-topic");
         return config;
+    }
+
+    private Properties producerProperties(BroadcastKafkaOutTransport transport) {
+        try {
+            Field field = AbstractKafkaOutTransport.class.getDeclaredField("producerProperties");
+            field.setAccessible(true);
+            return (Properties) field.get(transport);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Failed to read producerProperties field", e);
+        }
     }
 
     private String resolveKey(BroadcastKafkaOutTransport transport, Event event) {

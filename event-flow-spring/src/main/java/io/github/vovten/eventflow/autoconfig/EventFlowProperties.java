@@ -1105,6 +1105,22 @@ public class EventFlowProperties {
          */
         private String key = "none";
 
+        /**
+         * Extra Kafka producer properties for outgoing Kafka transports.
+         * <p>
+         * Passed through to the Kafka producer; user values win over the library
+         * defaults. Useful for bounding a publish attempt, for example:
+         * <pre>{@code
+         * properties:
+         *   delivery.timeout.ms: 35000
+         *   max.block.ms: 5000
+         *   request.timeout.ms: 30000
+         * }</pre>
+         * Keep {@code delivery.timeout.ms} aligned with
+         * {@code event-flow.publisher.lifecycle.retry.publish-timeout}.
+         */
+        private Map<String, String> properties = new HashMap<>();
+
         public String getName() {
             return name;
         }
@@ -1183,6 +1199,14 @@ public class EventFlowProperties {
 
         public void setKey(String key) {
             this.key = key;
+        }
+
+        public Map<String, String> getProperties() {
+            return properties;
+        }
+
+        public void setProperties(Map<String, String> properties) {
+            this.properties = properties;
         }
     }
 

@@ -53,7 +53,7 @@ public class BroadcastKafkaOutTransportFactory implements OutTransportFactory {
         EventSerializer serializer = createSerializer(config.getSerialization());
         EventKeyResolver keyResolver = createKeyResolver(config.getKey());
         return new BroadcastKafkaOutTransport(
-            config.getServers(),
+            KafkaTransportProperties.from(config),
             config.getTopics(),
             serializer,
             keyResolver
