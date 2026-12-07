@@ -287,6 +287,34 @@ class EventCleanupSchedulerTest {
         }
 
         @Test
+        @DisplayName("DEF-18: rejects a zero interval with a clear message")
+        void rejectsZeroInterval() {
+            assertThatThrownBy(() -> new EventCleanupScheduler(
+                    eventStore, Duration.ZERO, Duration.ofMinutes(30), 100, Duration.ZERO))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("interval must be positive");
+        }
+
+        @Test
+        @DisplayName("DEF-19: rejects a zero batch size")
+        void rejectsZeroBatchSize() {
+            assertThatThrownBy(() -> new EventCleanupScheduler(
+                    eventStore, Duration.ofMinutes(1), Duration.ofMinutes(30), 0, Duration.ZERO))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("batchSize must be >= 1");
+        }
+
+        @Test
+        @DisplayName("DEF-20: rejects a negative pause between batches")
+        void rejectsNegativePause() {
+            assertThatThrownBy(() -> new EventCleanupScheduler(
+                    eventStore, Duration.ofMinutes(1), Duration.ofMinutes(30), 100,
+                    Duration.ofMillis(-1)))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("pauseBetweenBatches must not be negative");
+        }
+
+        @Test
         @DisplayName("rejects deadLetterMaxAge not greater than maxAge")
         void rejectsDeadLetterRetentionNotGreaterThanMaxAge() {
             InMemoryEventRetryStore retryStore = new InMemoryEventRetryStore();

@@ -105,13 +105,22 @@ public final class EventCleanupScheduler implements AutoCloseable {
                                   Duration deadLetterMaxAge) {
         this.eventStore = Objects.requireNonNull(eventStore, "eventStore must not be null");
         this.interval = Objects.requireNonNull(interval, "interval must not be null");
+        if (interval.isZero() || interval.isNegative()) {
+            throw new IllegalArgumentException("interval must be positive");
+        }
         this.maxAge = Objects.requireNonNull(maxAge, "maxAge must not be null");
         if (maxAge.isZero() || maxAge.isNegative()) {
             throw new IllegalArgumentException("maxAge must be positive");
         }
+        if (batchSize < 1) {
+            throw new IllegalArgumentException("batchSize must be >= 1");
+        }
         this.batchSize = batchSize;
         this.pauseBetweenBatches = Objects.requireNonNull(pauseBetweenBatches,
                 "pauseBetweenBatches must not be null");
+        if (pauseBetweenBatches.isNegative()) {
+            throw new IllegalArgumentException("pauseBetweenBatches must not be negative");
+        }
         if ((retryStore == null) != (deadLetterMaxAge == null)) {
             throw new IllegalArgumentException(
                     "retryStore and deadLetterMaxAge must be either both set or both null");
