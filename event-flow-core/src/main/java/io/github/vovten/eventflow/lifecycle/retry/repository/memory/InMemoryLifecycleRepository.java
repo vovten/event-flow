@@ -82,6 +82,9 @@ public final class InMemoryLifecycleRepository implements LifecycleRepository {
     @Override
     public synchronized boolean tryOnAccepted(UUID eventId, int deliveryAttempt, String service,
                                               Instant processingDeadline) {
+        if (isAttemptMismatch(eventId, RetryKind.DELIVERY, deliveryAttempt)) {
+            return false;
+        }
         Optional<StoredEvent> event = eventStore.findById(eventId);
         if (event.isEmpty()) {
             return false;
@@ -119,6 +122,9 @@ public final class InMemoryLifecycleRepository implements LifecycleRepository {
     public synchronized boolean tryOnProcessingFailed(UUID eventId, String service, int attempt,
                                                       boolean retryable, Instant nextAttemptAt,
                                                       String policyName, String errorType, String error) {
+        if (isAttemptMismatch(eventId, RetryKind.PROCESSING, attempt)) {
+            return false;
+        }
         EventStatus target = retryable ? EventStatus.FAILED : EventStatus.DEAD;
         boolean applied = eventStore.transitionStatus(
                 eventId, PROCESSING_SOURCES, target, error);
@@ -182,6 +188,9 @@ public final class InMemoryLifecycleRepository implements LifecycleRepository {
     @Override
     public synchronized boolean tryOnNoHandler(UUID eventId, String service, int attempt,
                                                String errorType, String error) {
+        if (isAttemptMismatch(eventId, RetryKind.DELIVERY, attempt)) {
+            return false;
+        }
         boolean applied = eventStore.transitionStatus(
                 eventId, PROCESSING_SOURCES, EventStatus.DEAD, error);
         if (applied) {
@@ -264,6 +273,12 @@ public final class InMemoryLifecycleRepository implements LifecycleRepository {
                         eventId, service, kind, 1, reason, Instant.now(), policyName)
                 .withDead(reason, errorType, error);
         retryStore.schedule(dead);
+    }
+
+    private boolean isAttemptMismatch(UUID eventId, RetryKind kind, int attempt) {
+        return retryStore.find(eventId, kind)
+                .filter(row -> row.attempt() != attempt)
+                .isPresent();
     }
 
     private RetryKind resolveKind(UUID eventId) {

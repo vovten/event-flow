@@ -242,7 +242,7 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
      * Stale acknowledgment writes are filtered inside the transaction: the retry
      * row attempts for the whole batch are prefetched with one query per retry
      * kind, and a write is dropped when
-     * {@code write.attempt() < retryRow.attempt()}. Filtered writes do not
+     * {@code write.attempt() != retryRow.attempt()}. Filtered writes do not
      * change status, complete retry rows or seed a watchdog. A
      * {@link PublishedWrite} is never stale-filtered: its conditional
      * {@code NEW/FAILED -> PUBLISHED} transition already rejects late results.
@@ -320,9 +320,9 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
             }
             Integer currentAttempt = attemptsByKind.getOrDefault(kind, Map.of())
                     .get(write.eventId());
-            if (currentAttempt != null && write.attempt() < currentAttempt) {
+            if (currentAttempt != null && write.attempt() != currentAttempt) {
                 stale++;
-                log.debug("Ignoring stale {} ack for event {}: attempt {} < {}",
+                log.debug("Ignoring stale {} ack for event {}: attempt {} does not match {}",
                         kind, write.eventId(), write.attempt(), currentAttempt);
                 continue;
             }

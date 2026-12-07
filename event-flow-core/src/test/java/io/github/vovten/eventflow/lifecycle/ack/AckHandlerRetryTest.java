@@ -311,6 +311,20 @@ class AckHandlerRetryTest {
         }
 
         @Test
+        @DisplayName("should ignore a future processing success")
+        void ignoresFutureProcessingSuccess() {
+            UUID eventId = storeEvent(EventStatus.FAILED);
+            scheduleProcessing(eventId, 2);
+
+            handler().onEvent(successAck(eventId, RetryKind.PROCESSING, 99));
+
+            assertThat(status(eventId)).isEqualTo(EventStatus.FAILED);
+            RetryTask task = retryStore.find(eventId, RetryKind.PROCESSING).orElseThrow();
+            assertThat(task.attempt()).isEqualTo(2);
+            assertThat(task.state()).isEqualTo(RetryState.PENDING);
+        }
+
+        @Test
         @DisplayName("should not report an unknown event as handled")
         void doesNotReportUnknownEventAsHandled() {
             UUID unknownEventId = UUID.randomUUID();

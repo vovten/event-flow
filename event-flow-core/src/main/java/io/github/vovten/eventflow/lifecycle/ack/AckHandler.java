@@ -31,8 +31,8 @@ import static io.github.vovten.eventflow.lifecycle.store.EventStatus.PUBLISHED;
  * <p>
  * A retry-aware handler coordinates {@code event_store} and {@code event_retry}
  * through the {@link LifecycleRepository}. It resolves the retry row for the
- * ack's retry context and ignores an ack whose attempt is older than the row's
- * current attempt. Acks that prove delivery clear the {@code DELIVERY} row,
+ * ack's retry context and ignores an ack whose attempt does not match the row's
+ * current attempt (a stale or future attempt). Acks that prove delivery clear the {@code DELIVERY} row,
  * even when the event status is already terminal.
  * <p>
  * A status-only constructor without a retry store preserves the original
@@ -335,9 +335,9 @@ public final class AckHandler implements EventSubscriber {
 
     private boolean isStale(UUID eventId, RetryKind retryKind, int attempt, String eventType) {
         return retryStore.find(eventId, retryKind)
-                .filter(row -> attempt < row.attempt())
+                .filter(row -> attempt != row.attempt())
                 .map(row -> {
-                    log.debug("Ignoring stale {} ack for event {}: attempt {} < {} ({})",
+                    log.debug("Ignoring stale {} ack for event {}: attempt {} does not match {} ({})",
                             retryKind, eventId, attempt, row.attempt(), eventType);
                     return true;
                 })

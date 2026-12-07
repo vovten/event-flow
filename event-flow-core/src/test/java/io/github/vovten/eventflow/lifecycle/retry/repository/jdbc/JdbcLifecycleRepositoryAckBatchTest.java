@@ -8,6 +8,7 @@ import io.github.vovten.eventflow.lifecycle.ack.HandledWrite;
 import io.github.vovten.eventflow.lifecycle.ack.PublishedWrite;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryKey;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryReason;
+import io.github.vovten.eventflow.lifecycle.retry.store.RetryState;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryTask;
 import io.github.vovten.eventflow.lifecycle.retry.store.jdbc.JdbcEventRetryStore;
 import io.github.vovten.eventflow.lifecycle.store.EventStatus;
@@ -160,6 +161,22 @@ class JdbcLifecycleRepositoryAckBatchTest {
         assertThat(status(deliveryEvent)).isEqualTo(EventStatus.PUBLISHED);
         assertThat(retryStore.find(processingEvent, RetryKind.PROCESSING)).isPresent();
         assertThat(retryStore.find(deliveryEvent, RetryKind.DELIVERY)).isPresent();
+    }
+
+    @Test
+    @DisplayName("Should filter a future handled write")
+    void shouldFilterFutureHandledWrite() {
+        UUID eventId = saveEvent(EventStatus.PUBLISHED);
+        schedule(eventId, RetryKind.PROCESSING, 2);
+
+        int applied = repository.applyAckBatch(List.of(
+                handled(eventId, RetryKind.PROCESSING, 99)));
+
+        assertThat(applied).isZero();
+        assertThat(status(eventId)).isEqualTo(EventStatus.PUBLISHED);
+        RetryTask task = retryStore.find(eventId, RetryKind.PROCESSING).orElseThrow();
+        assertThat(task.attempt()).isEqualTo(2);
+        assertThat(task.state()).isEqualTo(RetryState.PENDING);
     }
 
     @Test
