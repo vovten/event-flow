@@ -308,8 +308,16 @@ public final class EventDispatcherBuilder {
      * @param maxSize maximum number of entries in the cache
      * @param warnOnDuplicate whether to log warnings on duplicate events
      * @return this builder
+     * @throws IllegalArgumentException if {@code ttl} is not positive or {@code maxSize} is not positive
      */
     public EventDispatcherBuilder idempotent(Duration ttl, long maxSize, boolean warnOnDuplicate) {
+        Objects.requireNonNull(ttl, "ttl must not be null");
+        if (ttl.isZero() || ttl.isNegative()) {
+            throw new IllegalArgumentException("idempotent ttl must be positive: " + ttl);
+        }
+        if (maxSize <= 0) {
+            throw new IllegalArgumentException("idempotent maxSize must be > 0: " + maxSize);
+        }
         this.idempotent = true;
         this.idempotentTtl = ttl;
         this.idempotentMaxSize = maxSize;

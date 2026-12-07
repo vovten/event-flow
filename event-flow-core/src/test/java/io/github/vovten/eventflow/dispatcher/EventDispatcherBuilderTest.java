@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -173,6 +174,24 @@ class EventDispatcherBuilderTest {
                 .build();
 
         assertEquals(2, decoratorCount.get());
+    }
+
+    @Test
+    @DisplayName("DEF-22: Should reject a non-positive idempotent ttl")
+    void shouldRejectNonPositiveIdempotentTtl() {
+        assertThatThrownBy(() -> EventDispatcherBuilder.create()
+                .idempotent(Duration.ZERO, 100, false))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("idempotent ttl must be positive");
+    }
+
+    @Test
+    @DisplayName("DEF-23: Should reject a non-positive idempotent max size")
+    void shouldRejectNonPositiveIdempotentMaxSize() {
+        assertThatThrownBy(() -> EventDispatcherBuilder.create()
+                .idempotent(Duration.ofMinutes(1), 0, false))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("idempotent maxSize must be > 0");
     }
 
     @Test
