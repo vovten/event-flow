@@ -30,6 +30,7 @@ import org.springframework.context.annotation.Configuration;
 
 import io.github.vovten.eventflow.transport.SendResults;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
@@ -43,6 +44,18 @@ import static org.springframework.test.context.support.TestPropertySourceUtils.a
  * @since 1.0.0
  */
 class PublisherConfigurationTest {
+
+    @Test
+    @DisplayName("DEF-26: Should fail fast when the publisher has no channels")
+    void shouldFailFastWhenPublisherHasNoChannels() {
+        PublisherConfiguration configuration = new PublisherConfiguration(
+                new EventFlowProperties(), List.of());
+
+        assertThatThrownBy(() -> configuration.eventPublisher(
+                List.of(), null, null, null, null, null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("at least one channel");
+    }
 
     @Test
     @DisplayName("DEF-1: Should reject in-memory publisher retry combined with durable delivery retry")

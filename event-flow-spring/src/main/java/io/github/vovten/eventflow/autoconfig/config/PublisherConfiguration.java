@@ -81,7 +81,8 @@ public class PublisherConfiguration {
      * @param dbTaskExecutor      shared executor for blocking publisher database tasks
      * @param ackWriteBatcherProvider optional batcher for ack and publish-result writes
      * @return configured event publisher
-     * @throws IllegalStateException if lifecycle is enabled but service-name is not configured
+     * @throws IllegalStateException if no channels are configured, or lifecycle is
+     *                               enabled but service-name is not configured
      */
     @Bean
     @ConditionalOnMissingBean(name = "eventPublisher")
@@ -108,7 +109,9 @@ public class PublisherConfiguration {
                               - name: local-queue
                     Available transport types: {}
                     """, publisherTransportFactories.keySet());
-            return null;
+            throw new IllegalStateException(
+                    "event-flow.publisher.channels must contain at least one channel when "
+                            + "event-flow.publisher.enabled=true");
         }
         logInfo(eventChannels);
         EventFlowProperties.PublisherConfig publisherConfig = properties.getPublisher();
