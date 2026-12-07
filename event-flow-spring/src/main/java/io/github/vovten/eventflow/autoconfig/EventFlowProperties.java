@@ -101,7 +101,7 @@ import java.util.Map;
  * @author Vladimir Aleshkov
  * @since 1.0.0
  */
-@ConfigurationProperties(prefix = "event-flow")
+@ConfigurationProperties(prefix = "event-flow", ignoreUnknownFields = false)
 public class EventFlowProperties {
 
     /**
