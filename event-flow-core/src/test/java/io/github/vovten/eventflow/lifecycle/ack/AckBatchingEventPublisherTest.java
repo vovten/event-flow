@@ -6,6 +6,7 @@ import io.github.vovten.eventflow.channel.InternalEventChannel;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.lifecycle.EventLifecycle;
 import io.github.vovten.eventflow.publisher.EventPublisher;
+import io.github.vovten.eventflow.transport.SendResult;
 import io.github.vovten.eventflow.transport.SendResults;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -16,6 +17,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -70,6 +72,45 @@ class AckBatchingEventPublisherTest {
         assertThat(origin.events).isNotEmpty();
     }
 
+    @Test
+    @DisplayName("Should retry a failed ack batch and complete when a later attempt succeeds")
+    void shouldRetryFailedBatch() throws Exception {
+        FlakyPublisher origin = new FlakyPublisher(2);
+        try (AckBatchingEventPublisher batcher = new AckBatchingEventPublisher(origin, 100, 3)) {
+            SendResults results = batcher.publish(new TestAck(internalChannels()))
+                    .get(2, TimeUnit.SECONDS);
+
+            assertThat(results.isAllFailure()).isFalse();
+            assertThat(origin.attempts()).isEqualTo(3);
+        }
+    }
+
+    @Test
+    @DisplayName("Should report failure after the retry budget is exhausted")
+    void shouldReportFailureAfterRetries() throws Exception {
+        FlakyPublisher origin = new FlakyPublisher(Integer.MAX_VALUE);
+        try (AckBatchingEventPublisher batcher = new AckBatchingEventPublisher(origin, 100, 2)) {
+            SendResults results = batcher.publish(new TestAck(internalChannels()))
+                    .get(2, TimeUnit.SECONDS);
+
+            assertThat(results.isAllFailure()).isTrue();
+            assertThat(origin.attempts()).isEqualTo(2);
+        }
+    }
+
+    @Test
+    @DisplayName("Should retry when the publisher throws synchronously")
+    void shouldRetryAfterSynchronousFailure() throws Exception {
+        ThrowOncePublisher origin = new ThrowOncePublisher();
+        try (AckBatchingEventPublisher batcher = new AckBatchingEventPublisher(origin, 100, 2)) {
+            SendResults results = batcher.publish(new TestAck(internalChannels()))
+                    .get(2, TimeUnit.SECONDS);
+
+            assertThat(results.isAllFailure()).isFalse();
+            assertThat(origin.attempts()).isEqualTo(2);
+        }
+    }
+
     private static List<Class<? extends EventChannel>> internalChannels() {
         return List.of(InternalEventChannel.class);
     }
@@ -105,6 +146,46 @@ class AckBatchingEventPublisherTest {
         @Override
         public UUID originalEventId() {
             return UUID.randomUUID();
+        }
+    }
+
+    private static final class FlakyPublisher implements EventPublisher {
+
+        private final int failures;
+        private final AtomicInteger attempts = new AtomicInteger();
+
+        private FlakyPublisher(int failures) {
+            this.failures = failures;
+        }
+
+        private int attempts() {
+            return attempts.get();
+        }
+
+        @Override
+        public CompletableFuture<SendResults> publish(Event event) {
+            if (attempts.incrementAndGet() <= failures) {
+                return CompletableFuture.completedFuture(SendResults.of(
+                        List.of(SendResult.failure("local-queue", "Queue is full"))));
+            }
+            return CompletableFuture.completedFuture(SendResults.empty());
+        }
+    }
+
+    private static final class ThrowOncePublisher implements EventPublisher {
+
+        private final AtomicInteger attempts = new AtomicInteger();
+
+        private int attempts() {
+            return attempts.get();
+        }
+
+        @Override
+        public CompletableFuture<SendResults> publish(Event event) {
+            if (attempts.incrementAndGet() == 1) {
+                throw new IllegalStateException("transport unavailable");
+            }
+            return CompletableFuture.completedFuture(SendResults.empty());
         }
     }
 

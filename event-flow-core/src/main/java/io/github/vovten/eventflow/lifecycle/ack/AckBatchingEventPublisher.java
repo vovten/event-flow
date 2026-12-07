@@ -42,8 +42,17 @@ public final class AckBatchingEventPublisher implements EventPublisher, AutoClos
 
     private static final long POLL_TIMEOUT_MS = 50L;
 
+    /**
+     * Number of times a failed batch is retried before its acknowledgments are
+     * reported as failed. A transient full local queue is the common cause.
+     */
+    private static final int DEFAULT_MAX_PUBLISH_ATTEMPTS = 5;
+
+    private static final long RETRY_DELAY_MS = 50L;
+
     private final EventPublisher origin;
     private final int maxBatchSize;
+    private final int maxPublishAttempts;
     private final BlockingQueue<PendingAck> queue = new LinkedBlockingQueue<>();
     private final Thread worker;
     private volatile boolean running = true;
@@ -64,11 +73,19 @@ public final class AckBatchingEventPublisher implements EventPublisher, AutoClos
      * @param maxBatchSize maximum number of acknowledgments per batch (positive)
      */
     public AckBatchingEventPublisher(EventPublisher origin, int maxBatchSize) {
+        this(origin, maxBatchSize, DEFAULT_MAX_PUBLISH_ATTEMPTS);
+    }
+
+    AckBatchingEventPublisher(EventPublisher origin, int maxBatchSize, int maxPublishAttempts) {
         if (maxBatchSize <= 0) {
             throw new IllegalArgumentException("maxBatchSize must be positive");
         }
+        if (maxPublishAttempts <= 0) {
+            throw new IllegalArgumentException("maxPublishAttempts must be positive");
+        }
         this.origin = Objects.requireNonNull(origin, "origin must not be null");
         this.maxBatchSize = maxBatchSize;
+        this.maxPublishAttempts = maxPublishAttempts;
         this.worker = Thread.ofVirtual()
                 .name("event-flow-ack-batcher")
                 .start(this::drainLoop);
@@ -132,22 +149,59 @@ public final class AckBatchingEventPublisher implements EventPublisher, AutoClos
 
     private void publishBatch(List<PendingAck> batch) {
         List<LifecycleAckEvent> acks = batch.stream().map(PendingAck::ack).toList();
-        CompletableFuture<SendResults> result;
-        try {
-            AckBatchEvent batchEvent = new AckBatchEvent(acks);
-            result = origin.publish(batchEvent);
-        } catch (RuntimeException e) {
-            log.error("Failed to publish a batch of {} ack events", acks.size(), e);
-            batch.forEach(pending -> pending.result().completeExceptionally(e));
+        SendResults lastResults = null;
+        RuntimeException lastError = null;
+
+        for (int attempt = 1; attempt <= maxPublishAttempts; attempt++) {
+            try {
+                CompletableFuture<SendResults> future = origin.publish(new AckBatchEvent(acks));
+                SendResults results = future == null ? null : future.join();
+                if (results != null && !results.isAllFailure()) {
+                    batch.forEach(pending -> pending.result().complete(results));
+                    return;
+                }
+                lastResults = results;
+                lastError = null;
+            } catch (RuntimeException e) {
+                lastResults = null;
+                lastError = e;
+            }
+
+            if (attempt == maxPublishAttempts || !running) {
+                completeFailure(batch, lastResults, lastError);
+                return;
+            }
+            log.warn("Failed to publish a batch of {} ack events (attempt {}/{}), retrying",
+                    acks.size(), attempt, maxPublishAttempts);
+            if (!retryDelay(attempt)) {
+                completeFailure(batch, lastResults, lastError);
+                return;
+            }
+        }
+    }
+
+    private static void completeFailure(List<PendingAck> batch, SendResults results,
+                                        RuntimeException error) {
+        if (error != null) {
+            batch.forEach(pending -> pending.result().completeExceptionally(error));
             return;
         }
-        result.whenComplete((results, error) -> {
-            if (error == null) {
-                batch.forEach(pending -> pending.result().complete(results));
-            } else {
-                batch.forEach(pending -> pending.result().completeExceptionally(error));
-            }
-        });
+        if (results != null) {
+            batch.forEach(pending -> pending.result().complete(results));
+            return;
+        }
+        IllegalStateException cause = new IllegalStateException("publisher returned a null result");
+        batch.forEach(pending -> pending.result().completeExceptionally(cause));
+    }
+
+    private static boolean retryDelay(int attempt) {
+        try {
+            Thread.sleep(RETRY_DELAY_MS * attempt);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     private void flushRemaining() {
