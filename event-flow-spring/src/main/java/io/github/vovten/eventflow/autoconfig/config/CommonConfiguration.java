@@ -61,6 +61,7 @@ public class CommonConfiguration {
      * Always created to support local-queue transports even when event-flow is disabled.
      *
      * @return queue provider for local-queue transports
+     * @throws IllegalStateException when the configured local-queue capacity is below 1
      */
     @Bean
     @ConditionalOnMissingBean
@@ -70,6 +71,11 @@ public class CommonConfiguration {
                 .findFirst()
                 .map(EventFlowProperties.TransportConfig::getCapacity)
                 .orElse(1000);
+        if (capacity < 1) {
+            throw new IllegalStateException(
+                    "event-flow.dispatcher.transports[local-queue].capacity must be >= 1, but was "
+                            + capacity);
+        }
         log.info("Creating QueueProvider with capacity: {}", capacity);
         return new DefaultLocalQueueProvider(capacity);
     }

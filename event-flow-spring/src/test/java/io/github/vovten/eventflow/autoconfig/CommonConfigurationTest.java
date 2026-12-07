@@ -67,6 +67,30 @@ class CommonConfigurationTest {
     }
 
     @Test
+    @DisplayName("DEF-24: Should reject zero local-queue capacity with a clear message")
+    void shouldRejectZeroLocalQueueCapacity() {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            TestPropertySourceUtils.addInlinedPropertiesToEnvironment(context, "event-flow.enabled=true");
+
+            EventFlowProperties properties = new EventFlowProperties();
+            EventFlowProperties.TransportConfig transportConfig = new EventFlowProperties.TransportConfig();
+            transportConfig.setName("local-queue");
+            transportConfig.setCapacity(0);
+            properties.getDispatcher().getTransports().add(transportConfig);
+
+            context.registerBean(EventFlowProperties.class, () -> properties);
+            context.registerBean(SerializerConfiguration.class, () -> new SerializerConfiguration(Map.of(), properties));
+            context.register(CommonConfiguration.class);
+
+            org.assertj.core.api.Assertions.assertThatThrownBy(context::refresh)
+                    .rootCause()
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("capacity must be >= 1")
+                    .hasMessageContaining("0");
+        }
+    }
+
+    @Test
     @DisplayName("Should create queue provider with custom capacity from local-queue transport")
     void shouldCreateQueueProviderWithCustomCapacityFromLocalQueueTransport() {
         // given
