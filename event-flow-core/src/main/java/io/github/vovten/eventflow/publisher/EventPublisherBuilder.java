@@ -187,7 +187,8 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
      * and its lifecycle status is managed according to the event's
      * {@link io.github.vovten.eventflow.lifecycle.EventLifecycle} level:
      * <ul>
-     *   <li>{@code PERSISTED} — saved with UNDEFINED status, no further tracking</li>
+     *   <li>{@code PERSISTED} — saved with UNDEFINED status; a failed publication
+     *       is marked FAILED with the error details, no automatic retry</li>
      *   <li>{@code MANAGED} — saved with NEW status, full lifecycle tracking</li>
      * </ul>
      * Failed events are eligible for a durable retry executed by

@@ -19,8 +19,10 @@ public enum EventLifecycle {
 
     /**
      * The event is persisted with status {@link io.github.vovten.eventflow.lifecycle.store.EventStatus#UNDEFINED}
-     * but no lifecycle tracking is performed. The event record is stored for reference
-     * without any status transitions or retry capability.
+     * and no lifecycle tracking is performed. The event record is stored for reference
+     * without retry capability. A failed publication is marked
+     * {@link io.github.vovten.eventflow.lifecycle.store.EventStatus#FAILED} with the
+     * error details so the failure is visible instead of silently staying UNDEFINED.
      */
     PERSISTED,
 

@@ -34,7 +34,9 @@ import java.util.stream.Collectors;
  * <ul>
  *   <li>{@link EventLifecycle#NONE} — passes through without persistence</li>
  *   <li>{@link EventLifecycle#PERSISTED} — persists the event with
- *       {@link EventStatus#UNDEFINED} status, no further tracking</li>
+ *       {@link EventStatus#UNDEFINED} status; a failed publication is marked
+ *       {@link EventStatus#FAILED} with the error details, but no automatic
+ *       retry is scheduled</li>
  *   <li>{@link EventLifecycle#MANAGED} — persists with {@link EventStatus#NEW},
  *       tracks publication outcome ({@link EventStatus#PUBLISHED} / {@link EventStatus#FAILED})
  *       and publishes lifecycle ack events for end-to-end tracking</li>
@@ -391,7 +393,8 @@ public final class EventLifecyclePublisher implements EventPublisher {
                 UUID eventId = resolveEventId(event);
                 yield origin.publish(event)
                         .whenCompleteAsync((result, error) ->
-                                runStoreUpdate(eventId, () -> completePersistedRetry(eventId)), storeUpdater);
+                                runStoreUpdate(eventId, () ->
+                                        completePersistedAttempt(eventId, result, error)), storeUpdater);
             }
             case MANAGED -> {
                 UUID eventId = resolveEventId(event);
@@ -655,8 +658,27 @@ public final class EventLifecyclePublisher implements EventPublisher {
         }
     }
 
-    private void completePersistedRetry(UUID eventId) {
-        eventStore.updateStatus(eventId, EventStatus.UNDEFINED, null);
+    private void completePersistedAttempt(UUID eventId, SendResults result, Throwable error) {
+        if (error == null && result != null && !result.isAllFailure()) {
+            eventStore.updateStatus(eventId, EventStatus.UNDEFINED, null);
+            return;
+        }
+        String errorDetails = error != null
+                ? error.getClass().getName() + ": " + error.getMessage()
+                : persistedFailureDetails(result);
+        eventStore.updateStatus(eventId, EventStatus.FAILED, errorDetails);
+        log.warn("Persisted event publication failed: {} — {} (status FAILED)",
+                eventId, errorDetails);
+    }
+
+    private static String persistedFailureDetails(SendResults result) {
+        if (result == null) {
+            return "null result";
+        }
+        return result.getFirstFailure()
+                .map(failure -> result.getSummary() + ": "
+                        + failure.destination() + ": " + failure.errorDetails())
+                .orElseGet(result::getSummary);
     }
 
     private Event enrichWithService(Event event) {

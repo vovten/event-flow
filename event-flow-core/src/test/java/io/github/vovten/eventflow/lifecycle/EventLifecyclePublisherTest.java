@@ -392,8 +392,8 @@ class EventLifecyclePublisherTest {
         }
 
         @Test
-        @DisplayName("Should save as UNDEFINED even when publication fails")
-        void shouldStayUndefinedOnFailure() {
+        @DisplayName("Should mark FAILED when a PERSISTED publication fails")
+        void shouldMarkFailedOnFailure() {
             EventPublisher origin = e -> CompletableFuture.failedFuture(new RuntimeException("fail"));
             EventLifecyclePublisher publisher = new EventLifecyclePublisher(
                     origin, eventStore, "test-service");
@@ -401,10 +401,24 @@ class EventLifecyclePublisherTest {
             var result = publisher.publish(persistedEvent);
             assertThrows(Exception.class, result::join);
 
-            // Event is saved as UNDEFINED but never updated — stays UNDEFINED
             StoredEvent stored = eventStore.findById(persistedEvent.eventId()).orElseThrow();
-            assertThat(stored.status()).isEqualTo(EventStatus.UNDEFINED);
-            assertThat(stored.retryCount()).isZero();
+            assertThat(stored.status()).isEqualTo(EventStatus.FAILED);
+            assertThat(stored.errorDetails()).contains("fail");
+        }
+
+        @Test
+        @DisplayName("Should mark FAILED when all PERSISTED transports fail")
+        void shouldMarkFailedOnAllTransportFailures() {
+            EventPublisher origin = e -> CompletableFuture.completedFuture(
+                    SendResults.of(List.of(SendResult.failure("dest", "broker down"))));
+            EventLifecyclePublisher publisher = new EventLifecyclePublisher(
+                    origin, eventStore, "test-service");
+
+            publisher.publish(persistedEvent).join();
+
+            StoredEvent stored = eventStore.findById(persistedEvent.eventId()).orElseThrow();
+            assertThat(stored.status()).isEqualTo(EventStatus.FAILED);
+            assertThat(stored.errorDetails()).contains("broker down");
         }
 
         @Test
