@@ -206,8 +206,9 @@ event-flow:
       # Only created when the active repository is JDBC and the dialect returns
       # reliable batch update counts (PostgreSQL/H2/SQL Server; MySQL stays per-item).
       ack-db-batching:
-        # Enable batched lifecycle-write persistence.
-        enabled: false
+        # Enable batched lifecycle-write persistence (enabled by default).
+        # Only active for JDBC stores with reliable batch update counts.
+        enabled: true
         # Maximum number of lifecycle writes per JDBC batch.
         max-batch-size: 100
         # Maximum delay before a partially filled batch is flushed.

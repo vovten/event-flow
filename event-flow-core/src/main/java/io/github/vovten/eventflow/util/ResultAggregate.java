@@ -1,4 +1,4 @@
-package io.github.vovten.eventflow.internal;
+package io.github.vovten.eventflow.util;
 
 import java.util.Collections;
 import java.util.List;
@@ -14,9 +14,6 @@ import java.util.function.Predicate;
  * result containers such as {@code SendResults} and {@code HandlerResults}.
  * The caller supplies a success predicate and an error extractor, so the class
  * does not need to know the concrete result type.
- * <p>
- * <b>Internal API.</b> This class is not part of the supported public surface
- * and may change without notice.
  *
  * @param <T> result type
  *

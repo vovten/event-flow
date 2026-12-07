@@ -375,18 +375,25 @@ public class LifecycleConfiguration {
     @Bean(destroyMethod = "close")
     @ConditionalOnMissingBean
     @ConditionalOnProperty(prefix = "event-flow.publisher.lifecycle.ack-db-batching",
-            name = "enabled", havingValue = "true")
+            name = "enabled", havingValue = "true", matchIfMissing = true)
     public AckWriteBatcher ackWriteBatcher(
             ObjectProvider<LifecycleRepository> repositoryProvider) {
-        LifecycleRepository repository = repositoryProvider.getIfAvailable();
-        if (!(repository instanceof JdbcLifecycleRepository jdbcRepository)
-                || !jdbcRepository.supportsBatchUpdateCounts()) {
-            log.warn("ack-db-batching is enabled but the active LifecycleRepository does not "
-                    + "support reliable JDBC batch update counts; acknowledgments stay synchronous");
-            return null;
-        }
         EventFlowProperties.LifecyclePublisherConfig.AckDbBatchingConfig config =
                 properties.getPublisher().getLifecycle().getAckDbBatching();
+        if (!config.isEnabled()) {
+            return null;
+        }
+        LifecycleRepository repository = repositoryProvider.getIfAvailable();
+        if (!(repository instanceof JdbcLifecycleRepository jdbcRepository)) {
+            log.debug("ack-db-batching is enabled but the lifecycle repository is not JDBC; "
+                    + "acknowledgments stay synchronous");
+            return null;
+        }
+        if (!jdbcRepository.supportsBatchUpdateCounts()) {
+            log.info("ack-db-batching is enabled but the active JDBC dialect does not return "
+                    + "reliable batch update counts; acknowledgments stay synchronous");
+            return null;
+        }
         log.info("Creating AckWriteBatcher: maxBatchSize={}, flushInterval={}, "
                         + "queueCapacity={}, workers={}",
                 config.getMaxBatchSize(), config.getFlushInterval(),
