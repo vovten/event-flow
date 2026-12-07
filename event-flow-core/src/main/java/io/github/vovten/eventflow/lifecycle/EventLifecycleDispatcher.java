@@ -173,11 +173,15 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
             return;
         }
         if (results != null && results.isDuplicate()) {
-            // The original in-flight delivery owns the final ack. Publishing a
-            // SuccessAck for the skipped duplicate would mark the event HANDLED
-            // before the original handler has actually completed.
-            log.debug("Skipping lifecycle ack for duplicate event: {}",
+            // IdempotentEventDispatcher only reports a duplicate after the
+            // original dispatch completed successfully. The original ack may
+            // have been lost (for example, a retry republish was suppressed as
+            // a duplicate), so re-emit the final ack for this retry context
+            // instead of letting the retry budget expire and dead-letter an
+            // already handled event.
+            log.debug("Re-emitting lifecycle ack for duplicate event: {}",
                     ((TraceableEvent) event).eventId());
+            publishSuccessAck(event, originalService, retryContext);
             return;
         }
         if (results != null && results.isEmpty()) {

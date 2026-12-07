@@ -182,17 +182,32 @@ class EventLifecycleDispatcherTest {
     }
 
     @Test
-    @DisplayName("Should not publish a final ack for a duplicate")
-    void shouldSkipFinalAckForDuplicate() {
+    @DisplayName("Should re-emit a final ack for a duplicate")
+    void shouldPublishFinalAckForDuplicate() {
         EventDispatcher origin = new TestDispatcher(e -> CompletableFuture.completedFuture(HandlerResults.duplicate()));
         EventLifecycleDispatcher dispatcher = new EventLifecycleDispatcher(origin, ackPublisher);
 
         dispatcher.dispatch(event).join();
 
-        assertThat(publishedAcks).hasSize(1);
+        assertThat(publishedAcks).hasSize(2);
         assertThat(publishedAcks.get(0)).isInstanceOf(AcceptedAck.class);
-        assertThat(publishedAcks).noneMatch(SuccessAck.class::isInstance);
-        assertThat(publishedAcks).noneMatch(NoHandlerAck.class::isInstance);
+        assertThat(publishedAcks.get(1)).isInstanceOf(SuccessAck.class);
+    }
+
+    @Test
+    @DisplayName("Should re-emit a duplicate ack with the retry context")
+    void shouldEchoRetryContextForDuplicate() {
+        Envelope<TestEvent> envelope = Envelope.of(event)
+                .withAdditionalMetadata(RetryMetadata.RETRY_KIND, RetryKind.PROCESSING.name())
+                .withAdditionalMetadata(RetryMetadata.ATTEMPT, "2");
+        EventDispatcher origin = new TestDispatcher(e -> CompletableFuture.completedFuture(HandlerResults.duplicate()));
+        EventLifecycleDispatcher dispatcher = new EventLifecycleDispatcher(origin, ackPublisher);
+
+        dispatcher.dispatch(envelope).join();
+
+        SuccessAck success = (SuccessAck) publishedAcks.get(1);
+        assertThat(success.retryKind()).isEqualTo(RetryKind.PROCESSING);
+        assertThat(success.attempt()).isEqualTo(2);
     }
 
     @Test
