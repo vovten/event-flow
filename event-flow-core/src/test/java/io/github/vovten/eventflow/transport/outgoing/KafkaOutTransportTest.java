@@ -10,6 +10,7 @@ import org.apache.kafka.clients.producer.Callback;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.errors.NetworkException;
+import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -248,6 +249,31 @@ class KafkaOutTransportTest {
         assertThatThrownBy(future::join)
                 .hasCauseInstanceOf(IllegalStateException.class)
                 .hasRootCauseMessage("KafkaOutTransport is already closed");
+    }
+
+    @Test
+    @DisplayName("Should recreate the producer after an unknown topic or partition error")
+    void shouldRecreateProducerAfterMetadataError() {
+        TestEvent event = TestEvent.create("test-id", "test-message");
+        KafkaOutTransport transport = new KafkaOutTransport(
+                "localhost:9092", "test-topic", new JsonEventSerializer());
+        transport.producer = mockProducer;
+
+        doAnswer(invocation -> {
+            Callback callback = invocation.getArgument(1);
+            callback.onCompletion(null, new UnknownTopicOrPartitionException("stale partition metadata"));
+            return null;
+        }).when(mockProducer).send(any(), any(Callback.class));
+
+        assertThat(transport.send(event).join().success()).isFalse();
+
+        transport.refreshProducerIfRequired();
+
+        verify(mockProducer).close(AbstractKafkaOutTransport.CLOSE_TIMEOUT);
+        assertThat(transport.producer)
+                .as("the next send must not reuse the stale producer")
+                .isNotSameAs(mockProducer);
+        transport.close();
     }
 
     @Test

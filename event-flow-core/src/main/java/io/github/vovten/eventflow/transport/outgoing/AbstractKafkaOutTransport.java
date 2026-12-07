@@ -8,6 +8,8 @@ import org.apache.kafka.clients.producer.Callback;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
+import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -78,7 +80,10 @@ public abstract class AbstractKafkaOutTransport implements OutTransport, AutoClo
     /**
      * Kafka producer instance.
      */
-    protected KafkaProducer<String, byte[]> producer;
+    protected volatile KafkaProducer<String, byte[]> producer;
+
+    private final Properties producerProperties;
+    private volatile boolean producerRefreshRequired;
 
     /**
      * Target Kafka topic name.
@@ -105,7 +110,8 @@ public abstract class AbstractKafkaOutTransport implements OutTransport, AutoClo
         this.serializer = Objects.requireNonNull(serializer, "Serializer must not be null");
         this.keyResolver = Objects.requireNonNull(keyResolver, "EventKeyResolver must not be null");
 
-        this.producer = new KafkaProducer<>(buildProducerProperties(properties));
+        this.producerProperties = buildProducerProperties(properties);
+        this.producer = new KafkaProducer<>(producerProperties);
     }
 
     /**
@@ -159,6 +165,7 @@ public abstract class AbstractKafkaOutTransport implements OutTransport, AutoClo
                     new IllegalStateException("%s is already closed".formatted(getClass().getSimpleName())));
         }
         try {
+            refreshProducerIfRequired();
             String key = keyResolver.resolveKey(event);
             byte[] value = serializer.serialize(event);
             return dispatch(event, key, value);
@@ -199,6 +206,9 @@ public abstract class AbstractKafkaOutTransport implements OutTransport, AutoClo
      */
     protected Callback createSendCallback(CompletableFuture<SendResult> future) {
         return (metadata, exception) -> {
+            if (exception != null && requiresProducerRefresh(exception)) {
+                producerRefreshRequired = true;
+            }
             String destination = name() + "-" + topic + (metadata != null ? "-p" + metadata.partition() : "");
             if (exception != null) {
                 future.complete(SendResult.failure(destination, exception, buildMetaData(metadata)));
@@ -206,6 +216,52 @@ public abstract class AbstractKafkaOutTransport implements OutTransport, AutoClo
                 future.complete(SendResult.success(destination, buildMetaData(metadata)));
             }
         };
+    }
+
+    private static boolean requiresProducerRefresh(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof UnknownTopicOrPartitionException || cause instanceof TimeoutException) {
+                return true;
+            }
+            if (cause.getCause() == cause) {
+                break;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Recreates the producer before the next send when the previous send ended
+     * with a metadata or delivery-timeout error.
+     * <p>
+     * A Kafka producer caches topic metadata, and {@code partitionsFor} returns
+     * the cached value. After a topic is recreated with fewer partitions the
+     * cached partition set keeps routing records to a partition that no longer
+     * exists, and every retry burns the delivery timeout again. A fresh producer
+     * starts with empty metadata, so the next send re-reads the partition set.
+     * <p>
+     * The refresh is lazy: it runs on the caller thread of the next send, not on
+     * a Kafka callback thread, because closing a producer from a callback can
+     * block the sender.
+     */
+    void refreshProducerIfRequired() {
+        if (!producerRefreshRequired) {
+            return;
+        }
+        synchronized (this) {
+            if (!producerRefreshRequired || closed) {
+                return;
+            }
+            producerRefreshRequired = false;
+            KafkaProducer<String, byte[]> previous = producer;
+            producer = new KafkaProducer<>(producerProperties);
+            try {
+                previous.close(CLOSE_TIMEOUT);
+            } catch (RuntimeException e) {
+                log.warn("Failed to close the stale Kafka producer for topic '{}'", topic, e);
+            }
+            log.warn("Recreated Kafka producer for topic '{}' after a metadata or timeout error", topic);
+        }
     }
 
     /**
@@ -234,7 +290,7 @@ public abstract class AbstractKafkaOutTransport implements OutTransport, AutoClo
      * in-flight delivery must not be truncated. Safe to call multiple times.
      */
     @Override
-    public void close() {
+    public synchronized void close() {
         if (!closed && producer != null) {
             closed = true;
             producer.close(CLOSE_TIMEOUT);
