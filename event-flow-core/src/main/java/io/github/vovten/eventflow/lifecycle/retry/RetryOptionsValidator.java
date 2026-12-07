@@ -28,6 +28,7 @@ final class RetryOptionsValidator {
      * @param maxRetries            maximum number of retries
      * @param batchSize             maximum retry rows per cycle
      * @param payloadRetryThreshold maximum transient payload attempts
+     * @param publishTimeout        maximum publish duration
      * @throws IllegalArgumentException when a value is invalid
      */
     static void validate(String service,
@@ -39,7 +40,8 @@ final class RetryOptionsValidator {
                          Duration maxRetryDelay,
                          int maxRetries,
                          int batchSize,
-                         int payloadRetryThreshold) {
+                         int payloadRetryThreshold,
+                         Duration publishTimeout) {
         if (service == null || service.isBlank()) {
             throw new IllegalArgumentException("service must not be null or blank");
         }
@@ -47,6 +49,7 @@ final class RetryOptionsValidator {
         Objects.requireNonNull(ackTimeout, "ackTimeout must not be null");
         Objects.requireNonNull(retryDelay, "retryDelay must not be null");
         Objects.requireNonNull(maxRetryDelay, "maxRetryDelay must not be null");
+        Objects.requireNonNull(publishTimeout, "publishTimeout must not be null");
         if (interval.isZero() || interval.isNegative()) {
             throw new IllegalArgumentException("interval must be positive");
         }
@@ -73,6 +76,9 @@ final class RetryOptionsValidator {
         }
         if (payloadRetryThreshold < 1) {
             throw new IllegalArgumentException("payloadRetryThreshold must be >= 1");
+        }
+        if (publishTimeout.isZero() || publishTimeout.isNegative()) {
+            throw new IllegalArgumentException("publishTimeout must be positive");
         }
     }
 }

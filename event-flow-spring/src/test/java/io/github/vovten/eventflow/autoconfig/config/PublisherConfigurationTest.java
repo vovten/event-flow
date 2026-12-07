@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.springframework.test.context.support.TestPropertySourceUtils.addInlinedPropertiesToEnvironment;
 
@@ -42,6 +43,32 @@ import static org.springframework.test.context.support.TestPropertySourceUtils.a
  * @since 1.0.0
  */
 class PublisherConfigurationTest {
+
+    @Test
+    @DisplayName("DEF-1: Should reject in-memory publisher retry combined with durable delivery retry")
+    void shouldRejectInMemoryRetryCombinedWithDurableDeliveryRetry() {
+        EventFlowProperties.PublisherConfig config = new EventFlowProperties().getPublisher();
+        config.getRetry().setEnabled(true);
+        config.getLifecycle().setEnabled(true);
+        config.getLifecycle().getRetry().getDelivery().setEnabled(true);
+
+        assertThatThrownBy(() -> PublisherConfiguration.validateRetryCombination(config))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("cannot be combined")
+                .hasMessageContaining("publisher.retry.enabled");
+    }
+
+    @Test
+    @DisplayName("DEF-1: Should allow in-memory publisher retry when durable retries are disabled")
+    void shouldAllowInMemoryRetryWithoutDurableRetries() {
+        EventFlowProperties.PublisherConfig config = new EventFlowProperties().getPublisher();
+        config.getRetry().setEnabled(true);
+        config.getLifecycle().setEnabled(true);
+        config.getLifecycle().getRetry().getDelivery().setEnabled(false);
+        config.getLifecycle().getRetry().getProcessing().setEnabled(false);
+
+        PublisherConfiguration.validateRetryCombination(config);
+    }
 
     @Test
     @DisplayName("Should create EventPublisher with internal channel")

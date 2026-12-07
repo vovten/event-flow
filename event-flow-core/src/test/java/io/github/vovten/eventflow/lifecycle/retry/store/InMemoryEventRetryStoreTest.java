@@ -82,6 +82,26 @@ class InMemoryEventRetryStoreTest {
     }
 
     @Test
+    @DisplayName("DEF-1: Should renew the claim of the owning scheduler only")
+    void shouldRenewClaimForOwner() {
+        Instant now = Instant.now();
+        store.schedule(task(RetryKind.PROCESSING, 1, now.minusSeconds(1), SERVICE));
+        store.claim(eventId, RetryKind.PROCESSING, "scheduler-1", now.plusSeconds(30));
+
+        Instant renewedUntil = now.plusSeconds(5);
+        boolean renewed = store.renewClaim(eventId, RetryKind.PROCESSING,
+                "scheduler-1", 1, renewedUntil);
+
+        assertThat(renewed).isTrue();
+        RetryTask row = store.find(eventId, RetryKind.PROCESSING).orElseThrow();
+        assertThat(row.claimedUntil()).isEqualTo(renewedUntil);
+        assertThat(store.renewClaim(eventId, RetryKind.PROCESSING,
+                "scheduler-2", 1, now.plusSeconds(60))).isFalse();
+        assertThat(store.renewClaim(eventId, RetryKind.PROCESSING,
+                "scheduler-1", 2, now.plusSeconds(60))).isFalse();
+    }
+
+    @Test
     @DisplayName("Should reclaim a task after lease expiration")
     void shouldReclaimAfterLeaseExpiration() {
         store.schedule(task(RetryKind.PROCESSING, 1, Instant.now().minusSeconds(1), SERVICE));

@@ -2,6 +2,9 @@ package io.github.vovten.eventflow.publisher;
 
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.channel.InternalEventChannel;
+import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisherOptions;
+import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
+import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import io.github.vovten.eventflow.transport.outgoing.LocalQueueOutTransport;
 import io.github.vovten.eventflow.transport.SendResults;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,6 +16,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.LinkedBlockingDeque;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
 
 /**
  * Tests for {@link EventPublisherBuilder}.
@@ -41,6 +45,22 @@ class EventPublisherBuilderTest {
         EventPublisher publisher = EventPublisherBuilder.create(channel).build();
         assertNotNull(publisher);
         assertInstanceOf(ChannelEventPublisher.class, publisher);
+    }
+
+    @Test
+    @DisplayName("DEF-1: Should reject in-memory retry combined with durable delivery retries")
+    void shouldRejectInMemoryRetryCombinedWithDurableDeliveryRetry() {
+        EventStore eventStore = mock(EventStore.class);
+        LifecycleRepository repository = mock(LifecycleRepository.class);
+
+        IllegalStateException error = assertThrows(IllegalStateException.class, () ->
+                EventPublisherBuilder.create(channel)
+                        .retryable()
+                        .lifecycleAware(eventStore, repository,
+                                new EventLifecyclePublisherOptions(true, Duration.ofSeconds(1)))
+                        .build());
+
+        assertTrue(error.getMessage().contains("cannot be combined"));
     }
 
     @Test

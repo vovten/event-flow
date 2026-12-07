@@ -14,6 +14,14 @@ import java.time.Duration;
 public interface RetrySchedulerOptions {
 
     /**
+     * Default upper bound for a single re-publish call. Covers Kafka's default
+     * {@code delivery.timeout.ms} of 120 seconds; deployments with longer
+     * transport timeouts must raise
+     * {@code event-flow.publisher.lifecycle.retry.publish-timeout}.
+     */
+    Duration DEFAULT_PUBLISH_TIMEOUT = Duration.ofMinutes(3);
+
+    /**
      * @return the local service that owns the retried events
      */
     String service();
@@ -24,9 +32,30 @@ public interface RetrySchedulerOptions {
     Duration interval();
 
     /**
-     * @return maximum time to wait for an ack
+     * Maximum time to wait for an ack after the re-publish call completes.
+     *
+     * @return ack timeout
      */
     Duration ackTimeout();
+
+    /**
+     * Upper bound for a single re-publish call.
+     * <p>
+     * A retry row is claimed for this duration before the scheduler calls the
+     * publisher. The claim must not expire while the publish is still running,
+     * otherwise the next scheduler cycle would start a second publish for the
+     * same event. After a successful publish the claim is renewed to
+     * {@link #ackTimeout()} while the scheduler waits for the acknowledgment.
+     * <p>
+     * The default preserves the legacy behaviour for custom implementations:
+     * the claim lease equals {@link #ackTimeout()}.
+     *
+     * @return maximum publish duration
+     * @since 2.0.0
+     */
+    default Duration publishTimeout() {
+        return ackTimeout();
+    }
 
     /**
      * @return base backoff delay used when the scheduler reschedules

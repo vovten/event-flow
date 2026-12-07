@@ -110,6 +110,30 @@ public interface EventRetryStore {
                              int nextAttempt, String owner, Instant now, Instant claimedUntil);
 
     /**
+     * Extends the claim lease of an in-progress row owned by this scheduler.
+     * <p>
+     * Called after a successful re-publish to switch the lease from the publish
+     * budget to the acknowledgment timeout. The update must not resurrect a
+     * completed or dead row and must only apply to the given attempt and owner.
+     * <p>
+     * The default implementation returns {@code false} so custom stores keep
+     * working; built-in stores renew the lease atomically. When renewal is not
+     * supported, the original publish-budget lease remains in effect.
+     *
+     * @param eventId      event identifier
+     * @param retryKind    delivery or processing
+     * @param owner        scheduler instance identifier
+     * @param attempt      attempt number that was just published
+     * @param claimedUntil new lease expiration
+     * @return {@code true} if the lease was renewed
+     * @since 2.0.0
+     */
+    default boolean renewClaim(UUID eventId, RetryKind retryKind, String owner, int attempt,
+                               Instant claimedUntil) {
+        return false;
+    }
+
+    /**
      * Reschedules a claimed row for another attempt.
      *
      * @param eventId       event identifier

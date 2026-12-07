@@ -1231,9 +1231,22 @@ public class EventFlowProperties {
 
         /**
          * Age after which a NEW event is considered stuck (dispatch did not complete after commit).
-         * Used by watchdog recovery; keep conservative to avoid racing normal after-commit dispatch.
+         * Used by watchdog recovery. Keep it above {@link #publishTimeout} so a slow
+         * publish is not mistaken for a stuck event.
          */
-        private Duration newEventTimeout = Duration.ofSeconds(60);
+        private Duration newEventTimeout = Duration.ofMinutes(5);
+
+        /**
+         * Upper bound for a single re-publish call.
+         * <p>
+         * A durable retry row is claimed for this duration before the scheduler
+         * re-publishes the event. It must exceed the worst-case transport send
+         * duration (for Kafka, the producer {@code delivery.timeout.ms} plus a
+         * margin), otherwise the claim can expire while the publish is still in
+         * flight and the scheduler would start a second publish for the same
+         * event.
+         */
+        private Duration publishTimeout = Duration.ofMinutes(3);
 
         /**
          * Maximum number of retry rows handled per cycle.
@@ -1278,6 +1291,14 @@ public class EventFlowProperties {
 
         public void setNewEventTimeout(Duration newEventTimeout) {
             this.newEventTimeout = newEventTimeout;
+        }
+
+        public Duration getPublishTimeout() {
+            return publishTimeout;
+        }
+
+        public void setPublishTimeout(Duration publishTimeout) {
+            this.publishTimeout = publishTimeout;
         }
 
         public int getBatchSize() {

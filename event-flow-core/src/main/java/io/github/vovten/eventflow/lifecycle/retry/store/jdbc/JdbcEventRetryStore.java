@@ -5,6 +5,7 @@ import io.github.vovten.eventflow.lifecycle.store.db.StoredEventMapper;
 import io.github.vovten.eventflow.lifecycle.retry.store.EventRetryStore;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryKey;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryReason;
+import io.github.vovten.eventflow.lifecycle.retry.store.RetryState;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryTask;
 import io.github.vovten.eventflow.lifecycle.store.db.dialect.DatabaseDialect;
 import io.github.vovten.eventflow.lifecycle.store.db.dialect.SqlDialect;
@@ -56,6 +57,7 @@ public final class JdbcEventRetryStore implements EventRetryStore {
     private final String selectDueSql;
     private final String claimSql;
     private final String claimNextAttemptSql;
+    private final String renewClaimSql;
     private final String rescheduleSql;
     private final String tryRescheduleSql;
     private final String completeSql;
@@ -130,6 +132,10 @@ public final class JdbcEventRetryStore implements EventRetryStore {
         this.selectDueSql = sqlDialect.selectDueRetriesStatement().formatted(tableName);
         this.claimSql = sqlDialect.claimRetryStatement().formatted(tableName);
         this.claimNextAttemptSql = sqlDialect.claimNextAttemptRetryStatement().formatted(tableName);
+        this.renewClaimSql = "UPDATE " + tableName
+                + " SET claimed_by = ?, claimed_until = ?, updated_at = ?"
+                + " WHERE event_id = ? AND retry_kind = ? AND state = ?"
+                + " AND attempt = ? AND claimed_by = ?";
         this.rescheduleSql = sqlDialect.rescheduleRetryStatement().formatted(tableName);
         this.tryRescheduleSql = sqlDialect.tryRescheduleRetryStatement().formatted(tableName);
         this.completeSql = sqlDialect.completeRetryStatement().formatted(tableName);
@@ -301,6 +307,29 @@ public final class JdbcEventRetryStore implements EventRetryStore {
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new RuntimeException("Failed to claim next retry attempt for event: " + eventId, e);
+        }
+    }
+
+    @Override
+    public boolean renewClaim(UUID eventId, RetryKind retryKind, String owner, int attempt,
+                              Instant claimedUntil) {
+        Objects.requireNonNull(eventId, "eventId must not be null");
+        Objects.requireNonNull(retryKind, "retryKind must not be null");
+        Objects.requireNonNull(owner, "owner must not be null");
+        Objects.requireNonNull(claimedUntil, "claimedUntil must not be null");
+        try (Connection conn = dataSource.getConnection();
+                PreparedStatement ps = conn.prepareStatement(renewClaimSql)) {
+            ps.setString(1, owner);
+            mapper.setTimestamp(ps, 2, claimedUntil);
+            mapper.setTimestamp(ps, 3, Instant.now());
+            mapper.setUuid(ps, 4, eventId);
+            ps.setString(5, retryKind.name());
+            ps.setString(6, RetryState.IN_PROGRESS.name());
+            ps.setInt(7, attempt);
+            ps.setString(8, owner);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to renew retry claim for event: " + eventId, e);
         }
     }
 

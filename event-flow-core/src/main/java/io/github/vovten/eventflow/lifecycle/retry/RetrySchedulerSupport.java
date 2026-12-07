@@ -106,6 +106,20 @@ public final class RetrySchedulerSupport {
     }
 
     /**
+     * Extends the claim lease after a successful publish.
+     *
+     * @param task       the claimed row
+     * @param attempt    attempt number that was just published
+     * @param now        current time
+     * @param lease      new claim lease duration
+     * @return true if this scheduler still owns the row
+     */
+    public boolean renewClaim(RetryTask task, int attempt, Instant now, Duration lease) {
+        return retryStore.renewClaim(task.eventId(), task.retryKind(), owner,
+                attempt, now.plus(lease));
+    }
+
+    /**
      * Reschedules the row for the next attempt.
      *
      * @param task          the row to reschedule

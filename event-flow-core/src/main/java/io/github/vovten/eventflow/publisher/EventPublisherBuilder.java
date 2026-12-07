@@ -341,6 +341,13 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
         if (channels.isEmpty()) {
             throw new IllegalStateException("At least one channel must be configured");
         }
+        if (retryConfig != null && persistentRepository != null && persistentOptions != null) {
+            throw new IllegalStateException(
+                    "In-memory publisher retry cannot be combined with durable lifecycle "
+                            + "delivery retries: the retry campaign would outlive the watchdog "
+                            + "and claim timeouts and cause duplicate publish campaigns. "
+                            + "Disable retryable or use lifecycleAware without a retry repository.");
+        }
 
         // Start with base publisher
         EventPublisher publisher = new ChannelEventPublisher(channels);

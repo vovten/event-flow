@@ -147,6 +147,28 @@ class JdbcEventRetryStoreTest {
     }
 
     @Test
+    @DisplayName("DEF-1: Should renew the claim of the owning scheduler only")
+    void shouldRenewClaimForOwner() {
+        JdbcEventRetryStore store = new JdbcEventRetryStore(dataSource);
+        RetryTask task = task(RetryKind.PROCESSING, 1, Instant.now().minusSeconds(1));
+        store.schedule(task);
+        Instant now = Instant.now();
+        store.claim(task.eventId(), RetryKind.PROCESSING, "scheduler-1", now.plusSeconds(30));
+
+        Instant renewedUntil = now.plusSeconds(5);
+        boolean renewed = store.renewClaim(task.eventId(), RetryKind.PROCESSING,
+                "scheduler-1", 1, renewedUntil);
+
+        assertThat(renewed).isTrue();
+        RetryTask row = store.find(task.eventId(), RetryKind.PROCESSING).orElseThrow();
+        assertThat(row.claimedUntil()).isCloseTo(renewedUntil, within(1, ChronoUnit.MILLIS));
+        assertThat(store.renewClaim(task.eventId(), RetryKind.PROCESSING,
+                "scheduler-2", 1, now.plusSeconds(60))).isFalse();
+        assertThat(store.renewClaim(task.eventId(), RetryKind.PROCESSING,
+                "scheduler-1", 2, now.plusSeconds(60))).isFalse();
+    }
+
+    @Test
     @DisplayName("Should reclaim a task after lease expiration")
     void shouldReclaimAfterLeaseExpiration() {
         JdbcEventRetryStore store = new JdbcEventRetryStore(dataSource);

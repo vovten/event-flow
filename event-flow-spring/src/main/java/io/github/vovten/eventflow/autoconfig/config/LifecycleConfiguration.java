@@ -259,7 +259,8 @@ public class LifecycleConfiguration {
                         retry.getAckTimeout(), delivery.getRetryDelay(),
                         delivery.getMultiplier(), delivery.getJitter(),
                         delivery.getMaxRetryDelay(), delivery.getMaxRetries(),
-                        retry.getBatchSize(), retry.getPayloadRetryThreshold()));
+                        retry.getBatchSize(), retry.getPayloadRetryThreshold(),
+                        retry.getPublishTimeout()));
     }
 
     /**
@@ -295,7 +296,8 @@ public class LifecycleConfiguration {
                         retry.getAckTimeout(), processing.getDefaultDelay(),
                         processing.getMultiplier(), processing.getJitter(),
                         processing.getMaxDelay(), processing.getMaxAttempts(),
-                        retry.getBatchSize(), retry.getPayloadRetryThreshold()));
+                        retry.getBatchSize(), retry.getPayloadRetryThreshold(),
+                        retry.getPublishTimeout()));
     }
 
     /**
@@ -312,9 +314,16 @@ public class LifecycleConfiguration {
     public RetryWatchdog retryWatchdog(EventStore eventStore, EventRetryStore retryStore) {
         EventFlowProperties.PublisherRetryConfig retry =
                 properties.getPublisher().getLifecycle().getRetry();
+        Duration publishTimeout = retry.getPublishTimeout();
         Duration newEventTimeout = retry.getNewEventTimeout() != null
                 ? retry.getNewEventTimeout()
                 : retry.getAckTimeout().multipliedBy(2);
+        if (newEventTimeout.compareTo(publishTimeout) <= 0) {
+            log.warn("new-event-timeout ({}) does not exceed publish-timeout ({}); "
+                            + "the retry watchdog may create a delivery retry while a slow "
+                            + "publish is still in flight",
+                    newEventTimeout, publishTimeout);
+        }
         return new RetryWatchdog(eventStore, retryStore,
                 new RetryWatchdogOptions(requireService(), retry.getInterval(),
                         retry.getAckTimeout(), retry.getAckTimeout(), newEventTimeout,

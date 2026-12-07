@@ -110,6 +110,23 @@ public final class InMemoryEventRetryStore implements EventRetryStore {
     }
 
     @Override
+    public synchronized boolean renewClaim(UUID eventId, RetryKind retryKind, String owner,
+                                           int attempt, Instant claimedUntil) {
+        Objects.requireNonNull(eventId, "eventId must not be null");
+        Objects.requireNonNull(retryKind, "retryKind must not be null");
+        Objects.requireNonNull(owner, "owner must not be null");
+        Objects.requireNonNull(claimedUntil, "claimedUntil must not be null");
+        RetryKey key = new RetryKey(eventId, retryKind);
+        RetryTask task = tasks.get(key);
+        if (task == null || task.state() != RetryState.IN_PROGRESS
+                || task.attempt() != attempt || !owner.equals(task.claimedBy())) {
+            return false;
+        }
+        tasks.put(key, task.withClaim(owner, claimedUntil));
+        return true;
+    }
+
+    @Override
     public synchronized void reschedule(UUID eventId, RetryKind retryKind, int attempt,
                                         Instant nextAttemptAt, String errorType, String error) {
         RetryKey key = new RetryKey(eventId, retryKind);

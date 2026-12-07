@@ -112,9 +112,10 @@ abstract class AbstractRetryScheduler implements AutoCloseable {
                 options.interval().toMillis(),
                 TimeUnit.MILLISECONDS
         );
-        log.info("{} retry scheduler started: interval={}, ackTimeout={}, maxRetries={}, batchSize={}",
+        log.info("{} retry scheduler started: interval={}, ackTimeout={}, publishTimeout={}, "
+                        + "maxRetries={}, batchSize={}",
                 capitalizedDomain(), options.interval(), options.ackTimeout(),
-                options.maxRetries(), options.batchSize());
+                options.publishTimeout(), options.maxRetries(), options.batchSize());
     }
 
     /**
@@ -200,7 +201,7 @@ abstract class AbstractRetryScheduler implements AutoCloseable {
             support.deadLetter(task, RetryReason.CAP_EXCEEDED, domain() + " retry budget exhausted");
             return CompletableFuture.completedFuture(null);
         }
-        if (!support.claimNextAttempt(task, nextAttempt, now, options.ackTimeout())) {
+        if (!support.claimNextAttempt(task, nextAttempt, now, options.publishTimeout())) {
             log.debug("{} retry for event {} was already claimed", capitalizedDomain(), task.eventId());
             return CompletableFuture.completedFuture(null);
         }
@@ -259,11 +260,27 @@ abstract class AbstractRetryScheduler implements AutoCloseable {
             } else if (results == null || results.isAllFailure()) {
                 handleFailedResults(task, attempt, results);
             } else {
+                renewClaimForAckWait(task, attempt);
                 log.info("Re-published {} retry for event {} (attempt {}/{}){}",
                         domain(), task.eventId(), attempt, maxAttempts(), successSuffix());
             }
             return null;
         });
+    }
+
+    /**
+     * Switches the claim lease from the publish budget to the acknowledgment
+     * timeout after a successful re-publish.
+     *
+     * @param task    the claimed row
+     * @param attempt attempt number that was just published
+     */
+    private void renewClaimForAckWait(RetryTask task, int attempt) {
+        if (!support.renewClaim(task, attempt, Instant.now(), options.ackTimeout())) {
+            log.debug("Could not renew {} retry claim for event {}; "
+                            + "the publish-budget lease remains in effect",
+                    domain(), task.eventId());
+        }
     }
 
     private void handlePublishError(RetryTask task, int attempt, Throwable error) {
@@ -286,7 +303,7 @@ abstract class AbstractRetryScheduler implements AutoCloseable {
     }
 
     private CompletableFuture<Void> handleExpiredClaim(RetryTask task, Instant now) {
-        if (!support.claim(task, now, options.ackTimeout())) {
+        if (!support.claim(task, now, options.publishTimeout())) {
             log.debug("Expired {} retry for event {} was claimed by another instance",
                     domain(), task.eventId());
             return CompletableFuture.completedFuture(null);

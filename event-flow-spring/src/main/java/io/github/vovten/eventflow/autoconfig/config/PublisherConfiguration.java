@@ -112,6 +112,7 @@ public class PublisherConfiguration {
         }
         logInfo(eventChannels);
         EventFlowProperties.PublisherConfig publisherConfig = properties.getPublisher();
+        validateRetryCombination(publisherConfig);
 
         // Use Spring-aware builder
         SpringEventPublisherBuilder builder = SpringEventPublisherBuilder.create(eventChannels);
@@ -183,6 +184,38 @@ public class PublisherConfiguration {
                 "0"
         );
         return publisher;
+    }
+
+    /**
+     * Rejects a configuration that combines immediate in-memory publisher
+     * retries with durable lifecycle retries.
+     * <p>
+     * The two mechanisms multiply the publish duration: an in-memory campaign
+     * can run for several transport timeouts, while the retry watchdog and the
+     * durable claim lease assume publish attempts bounded by their own
+     * timeouts. Combining them makes a live publish look stuck and causes
+     * duplicate publish campaigns for the same event.
+     *
+     * @param publisherConfig publisher configuration to validate
+     * @throws IllegalStateException when both mechanisms are enabled
+     */
+    static void validateRetryCombination(EventFlowProperties.PublisherConfig publisherConfig) {
+        var lifecycle = publisherConfig.getLifecycle();
+        var lifecycleRetry = lifecycle.getRetry();
+        boolean durableRetryEnabled = lifecycle.isEnabled()
+                && (lifecycleRetry.getDelivery().isEnabled()
+                    || lifecycleRetry.getProcessing().isEnabled());
+        if (publisherConfig.getRetry().isEnabled() && durableRetryEnabled) {
+            throw new IllegalStateException("""
+                    event-flow.publisher.retry.enabled cannot be combined with
+                    event-flow.publisher.lifecycle.retry.delivery.enabled or
+                    event-flow.publisher.lifecycle.retry.processing.enabled.
+                    Durable lifecycle retries already cover publish failures; the
+                    in-memory retry layer multiplies the publish campaign duration
+                    and makes the watchdog/claim timeouts fire while the event is
+                    still being published. Disable publisher.retry.enabled or the
+                    durable retry domain.""");
+        }
     }
 
     private static void logInfo(List<EventChannel> eventChannels) {

@@ -31,9 +31,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
 @DisplayName("DeliveryRetryScheduler Tests")
 class DeliveryRetrySchedulerTest {
@@ -272,10 +275,48 @@ class DeliveryRetrySchedulerTest {
             scheduleDelivery(eventId, 1);
             scheduler(3).retryCycle();
 
-            lifecycleRepository.onAccepted(eventId, 1);
+            lifecycleRepository.onAccepted(eventId, 2);
 
             assertThat(retryStore.find(eventId, RetryKind.DELIVERY)).isEmpty();
             assertThat(status(eventId)).isEqualTo(EventStatus.ACCEPTED);
+        }
+
+        @Test
+        @DisplayName("DEF-1: should not start a second publish while the first is within the publish budget")
+        void doesNotReclaimWhilePublishIsWithinPublishBudget() throws Exception {
+            UUID eventId = storeEvent(EventStatus.FAILED);
+            scheduleDelivery(eventId, 1);
+            CompletableFuture<SendResults> gate = new CompletableFuture<>();
+            BlockingPublisher blocking = new BlockingPublisher(gate);
+            DeliveryRetryOptions options = new DeliveryRetryOptions(
+                    SERVICE, Duration.ofSeconds(1), Duration.ofMillis(50),
+                    Duration.ofMillis(10), 2.0, 0.0, Duration.ofSeconds(1),
+                    3, 100, 3, Duration.ofSeconds(1));
+            DeliveryRetryScheduler scheduler = new DeliveryRetryScheduler(
+                    retryStore, eventStore, lifecycleRepository, blocking, options);
+
+            CompletableFuture<Void> firstCycle = CompletableFuture.runAsync(scheduler::retryCycle);
+            await().atMost(Duration.ofSeconds(1)).until(() -> blocking.calls.get() == 1);
+            Instant publishLease = retryStore.find(eventId, RetryKind.DELIVERY)
+                    .orElseThrow().claimedUntil();
+
+            // Longer than ackTimeout, but well within publishTimeout.
+            Thread.sleep(120);
+
+            CompletableFuture<Void> secondCycle = CompletableFuture.runAsync(scheduler::retryCycle);
+            secondCycle.get(2, TimeUnit.SECONDS);
+
+            assertThat(blocking.calls.get()).isEqualTo(1);
+            assertThat(retryStore.find(eventId, RetryKind.DELIVERY).orElseThrow().state())
+                    .isEqualTo(RetryState.IN_PROGRESS);
+
+            gate.complete(SendResults.of(List.of(SendResult.success("dest"))));
+            firstCycle.get(2, TimeUnit.SECONDS);
+
+            RetryTask row = retryStore.find(eventId, RetryKind.DELIVERY).orElseThrow();
+            assertThat(row.claimedUntil())
+                    .as("after a successful publish the lease switches to ackTimeout")
+                    .isBefore(publishLease);
         }
 
         @Test
@@ -485,6 +526,21 @@ class DeliveryRetrySchedulerTest {
             DeliveryRetryScheduler scheduler = scheduler(3);
             scheduler.start();
             scheduler.close();
+        }
+    }
+
+    private static final class BlockingPublisher implements EventPublisher {
+        private final CompletableFuture<SendResults> gate;
+        private final AtomicInteger calls = new AtomicInteger();
+
+        private BlockingPublisher(CompletableFuture<SendResults> gate) {
+            this.gate = gate;
+        }
+
+        @Override
+        public CompletableFuture<SendResults> publish(Event event) {
+            calls.incrementAndGet();
+            return gate;
         }
     }
 
