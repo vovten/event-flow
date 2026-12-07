@@ -21,6 +21,7 @@ import java.util.concurrent.Executors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 /**
  * Unit tests for {@link DispatcherConfiguration}.
@@ -61,6 +62,31 @@ class DispatcherConfigurationTest {
             assertThat(dispatcher).isNotNull();
             assertThat(transports).hasSize(1);
             assertThat(transports.get(0)).isInstanceOf(LocalQueueInTransport.class);
+        }
+    }
+
+    @Test
+    @DisplayName("DEF-25: Should fail fast when the dispatcher has no transports")
+    void shouldFailFastWhenDispatcherHasNoTransports() {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            TestPropertySourceUtils.addInlinedPropertiesToEnvironment(context,
+                    "event-flow.enabled=true",
+                    "event-flow.dispatcher.enabled=true");
+            EventFlowProperties properties = new EventFlowProperties();
+            properties.getDispatcher().getTransports().clear();
+
+            context.registerBean(EventFlowProperties.class, () -> properties);
+            context.registerBean("dispatcherExecutor", ExecutorService.class,
+                    () -> Executors.newFixedThreadPool(1));
+            context.registerBean("eventHandlerRegistry", EventHandlerRegistry.class,
+                    () -> new SpringEventSubscriberRegistry(context));
+            context.registerBean("serializerRegistrationComplete", Object.class, Object::new);
+            context.register(DispatcherConfiguration.class);
+
+            assertThatThrownBy(context::refresh)
+                    .rootCause()
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("at least one transport");
         }
     }
 
@@ -248,7 +274,8 @@ class DispatcherConfigurationTest {
             context.registerBean("dispatcherExecutor", ExecutorService.class, () -> Executors.newFixedThreadPool(2));
             context.registerBean("eventHandlerRegistry", EventHandlerRegistry.class,
                     () -> new SpringEventSubscriberRegistry(context));
-            context.registerBean("dispatcherTransports", List.class, () -> List.of());
+            InTransport customTransport = mock(InTransport.class);
+            context.registerBean("dispatcherTransports", List.class, () -> List.of(customTransport));
             context.registerBean("testDispatcherTransportFactory6", LocalQueueInTransportFactory.class,
                     () -> new LocalQueueInTransportFactory(context.getBean(DefaultLocalQueueProvider.class)));
             context.registerBean("serializerRegistrationComplete", Object.class, Object::new);
@@ -257,7 +284,8 @@ class DispatcherConfigurationTest {
 
             // when & then
             assertThat(context.containsBean("dispatcherTransports")).isTrue();
-            assertThat(context.getBean("dispatcherTransports", List.class)).isEmpty();
+            assertThat(context.getBean("dispatcherTransports", List.class))
+                    .containsExactly(customTransport);
         }
     }
 
@@ -307,6 +335,8 @@ class DispatcherConfigurationTest {
                     () -> Executors.newFixedThreadPool(1));
             context.registerBean("eventHandlerRegistry", EventHandlerRegistry.class,
                     () -> new SpringEventSubscriberRegistry(context));
+            context.registerBean("dispatcherTransports", List.class,
+                    () -> List.of(mock(InTransport.class)));
             context.registerBean("serializerRegistrationComplete", Object.class, Object::new);
             context.register(DispatcherConfiguration.class);
             context.refresh();
@@ -314,6 +344,38 @@ class DispatcherConfigurationTest {
             assertThat(((org.springframework.beans.factory.support.AbstractBeanDefinition)
                     context.getBeanDefinition("eventDispatcher")).getDependsOn())
                     .contains("serializerRegistrationComplete");
+        }
+    }
+
+    @Test
+    @DisplayName("DEF-17: Negative concurrency limit fails the context startup")
+    void shouldFailStartupWithNegativeConcurrencyLimit() {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            TestPropertySourceUtils.addInlinedPropertiesToEnvironment(context,
+                    "event-flow.enabled=true",
+                    "event-flow.dispatcher.enabled=true");
+            EventFlowProperties properties = new EventFlowProperties();
+            properties.getDispatcher().getThreadPool().setConcurrencyLimit(-1);
+            EventFlowProperties.TransportConfig transportConfig = new EventFlowProperties.TransportConfig();
+            transportConfig.setName("local-queue");
+            transportConfig.setCapacity(1000);
+            properties.getDispatcher().getTransports().add(transportConfig);
+
+            context.registerBean(EventFlowProperties.class, () -> properties);
+            context.registerBean(DefaultLocalQueueProvider.class, () -> new DefaultLocalQueueProvider(1000));
+            context.registerBean("testDispatcherTransportFactory10", LocalQueueInTransportFactory.class,
+                    () -> new LocalQueueInTransportFactory(context.getBean(DefaultLocalQueueProvider.class)));
+            context.registerBean("dispatcherExecutor", ExecutorService.class,
+                    () -> Executors.newFixedThreadPool(2));
+            context.registerBean("eventHandlerRegistry", EventHandlerRegistry.class,
+                    () -> new SpringEventSubscriberRegistry(context));
+            context.registerBean("serializerRegistrationComplete", Object.class, Object::new);
+            context.register(DispatcherConfiguration.class);
+
+            assertThatThrownBy(context::refresh)
+                    .rootCause().isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("concurrency-limit must be >= 0")
+                    .hasMessageContaining("-1");
         }
     }
 

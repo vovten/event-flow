@@ -66,6 +66,8 @@ public class DispatcherConfiguration {
      * @param lifecycleResolver       optional lifecycle resolver (auto-injected); the standard
      *                                resolver is used when absent
      * @return event dispatcher instance
+     * @throws IllegalStateException when no transports are configured or
+     *                               {@code concurrency-limit} is negative
      */
     @Bean(destroyMethod = "stop")
     @ConditionalOnMissingBean
@@ -77,6 +79,11 @@ public class DispatcherConfiguration {
                                            @Autowired(required = false) EventPublisher ackPublisher,
                                            @Autowired(required = false) RetryDelayScheduler retryDelayScheduler,
                                            @Autowired(required = false) LifecycleResolver lifecycleResolver) {
+        if (inTransports.isEmpty()) {
+            throw new IllegalStateException(
+                    "event-flow.dispatcher.transports must contain at least one transport when "
+                            + "event-flow.dispatcher.enabled=true");
+        }
         RetryDelayScheduler delayScheduler = retryDelayScheduler != null
                 ? retryDelayScheduler
                 : RetryDelayScheduler.defaultScheduler();
@@ -87,6 +94,11 @@ public class DispatcherConfiguration {
                 .retryDelayScheduler(delayScheduler)
                 .localRetryCap(properties.getDispatcher().getProcessingRetry().getLocalRetryCap());
         int concurrencyLimit = properties.getDispatcher().getThreadPool().getConcurrencyLimit();
+        if (concurrencyLimit < 0) {
+            throw new IllegalStateException(
+                    "event-flow.dispatcher.thread-pool.concurrency-limit must be >= 0 "
+                            + "(0 means unlimited), but was " + concurrencyLimit);
+        }
         if (concurrencyLimit > 0) {
             builder.concurrencyLimit(concurrencyLimit);
         } else {
