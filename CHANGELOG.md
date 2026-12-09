@@ -30,8 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Lifecycle ACK protocol expanded**: managed lifecycle now uses four ack types: `AcceptedAck`, `SuccessAck`, `FailureAck`, `NoHandlerAck` (all in `lifecycle.ack`). `AckHandler` routes all four. Integrations that pattern-match/deserialize only `SuccessAck`/`FailureAck` must handle `AcceptedAck` and `NoHandlerAck`.
 - **ACK payload/schema changes**: `SuccessAck` and `FailureAck` carry `retryKind` and `attempt`; `FailureAck` additionally carries `retryable`, `failedHandlers`, `errorType`, `retryAfterMs`, `policyName`; `AcceptedAck` carries `attempt` and `maxProcessingMs`. The deprecated backward-compatibility constructors of `SuccessAck`/`FailureAck` (which defaulted to `retryKind = PROCESSING`, `attempt = 1`) were removed — use the canonical constructors so the retry context is always explicit.
 - **Event status model expanded**: `EventStatus.ACCEPTED` and `EventStatus.DEAD` added. Storage/status consumers must handle new status codes/transitions.
-- **SPI/API extensions** (source-compatible for most users, breaking for implementers): `EventStore` adds conditional transition/manual-retry/ID-deletion/query methods with defaults; `EventDispatcher` adds `maxProcessingMs(Event)` default and `start(AsyncEventConsumer)`; `EventHandler` adds `resolvedRetryPolicy()` default; `EventHandlerRegistry` adds `retryPolicyFor(EventHandler)` default. Custom implementations should review new contracts.
+- **SPI/API extensions** (source-compatible for most users, breaking for implementers): `EventStore` adds conditional transition/manual-retry/ID-deletion/query methods with defaults; `EventDispatcher` adds `maxProcessingMs(Event)` default and `start(AsyncEventConsumer)`; `EventHandler` adds `resolvedRetryPolicy()` default; `EventHandlerRegistry` adds `retryPolicyFor(EventHandler)` and `knownEventTypes()` defaults. Custom implementations should review new contracts.
 - **Retry policy rename**: processing policy budget attribute renamed from `maxRetries` to `totalRetries` (config/code naming aligned).
+- **Envelope factory overloads removed**: `Envelope.of(UUID, T)`, `Envelope.of(UUID, UUID, T)` and `Envelope.of(T, UUID)` are gone — positional UUID arguments were ambiguous (a `UUID` payload could not be told apart from `eventId`/`processId`). Use `Envelope.builder(payload)` for explicit technical metadata; `Envelope.of(payload)` and `Envelope.of(payload, Class...)` remain.
 
 ### Removed
 
@@ -45,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `EventStore.recordRetryFailure(UUID, String)` — removed from the SPI together with its JDBC/in-memory/dialect/mapper implementations; it was only used by the legacy scheduler.
 - Dead API removed: `EventDispatcherException`, `LocalQueueProvider` (local-queue transports take a `BlockingDeque` directly), `EventPublisherBuilder.isLifecycleAware()`, `DbExecutors.parallelismLimit()`, `EventSerializerFactory.getDefault()` (use `getJson()`), `EventTypeRegistry.getAllowedClasses()`, `SpringEventListenerRegistry.getScanPackage()`, `HandlerResults.hasOnlyPermanentFailures()` and `ResolvedRetryPolicy.hasRetries()`.
 - Built-in `SqlDialect` implementations and `RetryTaskMapper` are now package-private implementation details; use `SqlDialect.forDialect(DatabaseDialect)` to obtain a dialect.
+- `EventBuilder.withChannel(Class)` — removed: the singular form duplicated `withChannels(Class)`; use `withChannels(channel)` instead.
 
 ### Migration from 1.3.x
 
@@ -86,6 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Incoming Kafka: configurable `commit-timeout` (default `5s`), `max-in-flight-records-per-partition` (default `5000`) and `max-buffered-records-per-partition` (default `10000`).
 - `event-flow.serialization.overwrite-builtins` (default `false`) for deliberately replacing a built-in serializer; conflicts fail fast at startup.
 - Partial publish handling: an event delivered to only some destinations becomes `FAILED` with the failed destinations in `errorDetails`, and `LifecycleRepository.onDeliveryAbandoned` clears its delivery retry without scheduling another attempt.
+- `Envelope.builder(payload)`: fluent builder for envelope technical metadata (`eventId`, `processId`, `occurredAt`, `metadata`, `channels`); unset values default exactly like `Envelope.of(payload)`.
+- `event-flow.publisher.channel-validation` (`off`/`warn`/`fail`, default `warn`): startup validation that every event type known to the handler registry declares channels with configured channel beans. `@Event`-annotated types are read reflectively without instantiation; non-instantiable types are skipped with a debug log; missing channels fail fast in `fail` mode. Powered by the new `EventHandlerRegistry.knownEventTypes()` SPI default (empty set for custom registries).
 
 ### Changed
 
@@ -131,6 +135,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A lifecycle-store update failure is logged without failing an otherwise successful publish future.
 - `ResolvedRetryPolicy` rejects a non-positive `initialDelay`, so a zero-delay policy fails fast at startup.
 - `KafkaOffsetCommitter` bounds every `commitSync` call by the configured commit timeout; a timed-out commit is retried on the next loop iteration.
+- `EventCleanupScheduler` paginates terminal-event deletion by the `(updated_at, event_id)` keyset cursor (`EventStore.findByStatusesAfterCursor`, DEF-31): fully blocked batches no longer starve the deletable events behind them (head-of-line blocking), tied `updated_at` values are tie-broken by `event_id` in the same unsigned byte order in `JdbcEventStore` and `InMemoryEventStore` (no skipped or duplicated events across pages; the signed `UUID.compareTo` divergence is gone), and a single cycle is bounded by a per-cycle scan limit. UUID tie-break order is verified on H2 (native UUID byte order); MySQL/MSSQL/Oracle rely on the big-endian `BINARY(16)`/`RAW(16)` encoding and PostgreSQL on native UUID byte order. Custom `EventStore` implementations that do not override `findByStatusesAfterCursor` fall back to the pre-2.0.0 non-paginated scan (with a warning log).
 
 ## [1.3.1] - 2026-10-19
 

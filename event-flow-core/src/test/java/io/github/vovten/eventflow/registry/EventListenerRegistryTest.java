@@ -92,7 +92,7 @@ class EventListenerRegistryTest {
         registry.register(listener);
         PojoEvent pojoEvent = new PojoEvent("test-id");
         UUID processId = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
-        Envelope<PojoEvent> envelope = Envelope.of(pojoEvent, processId);
+        Envelope<PojoEvent> envelope = Envelope.builder(pojoEvent).processId(processId).build();
 
         // Assert
         var handlers = registry.getHandlers(envelope);
@@ -213,7 +213,7 @@ class EventListenerRegistryTest {
         registry.register(listener);
         TestEvent testEvent = new TestEvent("payload-data");
         UUID processId = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
-        Envelope<TestEvent> envelope = Envelope.of(testEvent, processId);
+        Envelope<TestEvent> envelope = Envelope.builder(testEvent).processId(processId).build();
 
         // Act
         var handlers = registry.getHandlers(envelope);

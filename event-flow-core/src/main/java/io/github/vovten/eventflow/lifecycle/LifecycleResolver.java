@@ -2,6 +2,7 @@ package io.github.vovten.eventflow.lifecycle;
 
 import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
+import io.github.vovten.eventflow.event.EventMetadataResolver;
 
 /**
  * Resolves the {@link EventLifecycle} level for a given event.
@@ -41,32 +42,9 @@ public interface LifecycleResolver {
     static LifecycleResolver standard() {
         return event -> {
             if (event instanceof Envelope<?> envelope) {
-                return resolveEnvelopeLifecycle(envelope);
+                return EventMetadataResolver.resolveLifecycle(envelope.payload());
             }
-            var ann = event.getClass().getAnnotation(io.github.vovten.eventflow.event.annotation.Event.class);
-            if (ann != null) {
-                return ann.lifecycle();
-            }
-            return event.lifecycle();
+            return EventMetadataResolver.resolveLifecycle(event);
         };
-    }
-
-    /**
-     * Resolves lifecycle for an {@link Envelope}.
-     * Priority: annotation on payload → payload.lifecycle() → PERSISTED.
-     *
-     * @param envelope the envelope to resolve lifecycle for
-     * @return the resolved lifecycle level
-     */
-    private static EventLifecycle resolveEnvelopeLifecycle(Envelope<?> envelope) {
-        Object payload = envelope.payload();
-        var ann = payload.getClass().getAnnotation(io.github.vovten.eventflow.event.annotation.Event.class);
-        if (ann != null) {
-            return ann.lifecycle();
-        }
-        if (payload instanceof Event evt) {
-            return evt.lifecycle();
-        }
-        return EventLifecycle.PERSISTED;
     }
 }

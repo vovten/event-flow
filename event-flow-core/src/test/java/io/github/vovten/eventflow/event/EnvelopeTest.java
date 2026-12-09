@@ -290,6 +290,61 @@ class EnvelopeTest {
         assertThrows(JsonMappingException.class, () -> mapper.readValue(json, Envelope.class));
     }
 
+    @Test
+    @DisplayName("Should build envelope with builder defaults matching Envelope.of(payload)")
+    void builderDefaultsMatchFactory() {
+        PojoEvent payload = new PojoEvent("payload");
+        Envelope<PojoEvent> built = Envelope.builder(payload).build();
+
+        assertSame(payload, built.payload());
+        assertNotNull(built.eventId());
+        assertNull(built.processId());
+        assertNotNull(built.occurredAt());
+        assertTrue(built.metadata().isEmpty());
+        assertEquals(Envelope.of(payload).channels(), built.channels());
+    }
+
+    @Test
+    @DisplayName("Should build envelope with all technical metadata via builder")
+    void builderSetsAllTechnicalMetadata() {
+        UUID eventId = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
+        UUID processId = UUID.fromString("550e8400-e29b-41d4-a716-446655440001");
+        Instant occurredAt = Instant.parse("2026-01-02T03:04:05Z");
+
+        Envelope<PojoEvent> envelope = Envelope.builder(new PojoEvent("payload"))
+                .eventId(eventId)
+                .processId(processId)
+                .occurredAt(occurredAt)
+                .metadata("tenant", "acme")
+                .channels(BroadcastEventChannel.class)
+                .build();
+
+        assertEquals(eventId, envelope.eventId());
+        assertEquals(processId, envelope.processId());
+        assertEquals(occurredAt, envelope.occurredAt());
+        assertEquals(Map.of("tenant", "acme"), envelope.metadata());
+        assertEquals(List.of(BroadcastEventChannel.class), envelope.channels());
+    }
+
+    @Test
+    @DisplayName("Should reject an empty channel list in the builder")
+    void builderRejectsEmptyChannels() {
+        assertThrows(IllegalArgumentException.class,
+                () -> Envelope.builder(new PojoEvent("payload")).channels(List.of()));
+    }
+
+    @Test
+    @DisplayName("Should resolve a UUID payload without overload ambiguity via builder")
+    void builderResolvesUuidPayloadWithoutAmbiguity() {
+        UUID payload = UUID.randomUUID();
+        UUID processId = UUID.randomUUID();
+
+        Envelope<UUID> envelope = Envelope.builder(payload).processId(processId).build();
+
+        assertEquals(payload, envelope.payload());
+        assertEquals(processId, envelope.processId());
+    }
+
     private static final class PojoEvent {
 
         private String data;

@@ -88,6 +88,7 @@ See [`event-flow.yml`](src/main/resources/event-flow.yml) for all available opti
 | `event-flow.publisher.enabled` | `false` | Enable/disable publisher |
 | `event-flow.dispatcher.enabled` | `false` | Enable/disable dispatcher |
 | `event-flow.publisher.transactional` | `true` | Defer publishing until after transaction commit |
+| `event-flow.publisher.channel-validation` | `warn` | Startup validation that every channel declared by known event types has a configured channel bean: `off` / `warn` / `fail` |
 | `event-flow.publisher.outbox-enabled` | `true` | For `transactional + lifecycle`: persist lifecycle intent in business TX, dispatch after commit (outbox mode) |
 | `event-flow.publisher.db-executor.parallelism` | `32` | Max concurrent blocking publisher DB tasks (lifecycle store updates + after-commit transactional/outbox dispatch). Keep close to the JDBC pool size; read once at startup |
 | `event-flow.publisher.retry.enabled` | `false` | Enable retry on publish failure |

@@ -52,6 +52,14 @@ public final class EventCleanupScheduler implements AutoCloseable {
     private static final int MAX_DELETE_PER_CYCLE = 100_000;
 
     /**
+     * Maximum candidate events scanned in a single cleanup cycle.
+     * {@link #MAX_DELETE_PER_CYCLE} alone limits deletions, but a cycle whose
+     * candidates never become deletable (active retry rows) could still
+     * traverse an unbounded tail. The remainder is picked up by the next cycle.
+     */
+    private static final int MAX_SCANNED_PER_CYCLE = MAX_DELETE_PER_CYCLE * 10;
+
+    /**
      * Terminal statuses safe for automatic cleanup.
      * HANDLED = successfully processed,
      * UNDEFINED = PERSISTED-lifecycle events that never transition further.
@@ -65,6 +73,7 @@ public final class EventCleanupScheduler implements AutoCloseable {
     private final Duration pauseBetweenBatches;
     private final EventRetryStore retryStore;
     private final Duration deadLetterMaxAge;
+    private final int maxScannedPerCycle;
     private final ScheduledExecutorService scheduler;
 
     /**
@@ -103,6 +112,32 @@ public final class EventCleanupScheduler implements AutoCloseable {
                                   Duration pauseBetweenBatches,
                                   EventRetryStore retryStore,
                                   Duration deadLetterMaxAge) {
+        this(eventStore, interval, maxAge, batchSize, pauseBetweenBatches,
+                retryStore, deadLetterMaxAge, MAX_SCANNED_PER_CYCLE);
+    }
+
+    /**
+     * Creates a cleanup scheduler with an explicit per-cycle scan limit.
+     * Package-private for testing the scan bound; production code uses the
+     * public constructor with {@link #MAX_SCANNED_PER_CYCLE}.
+     *
+     * @param eventStore          the event store to clean up
+     * @param interval            delay between cleanup cycles
+     * @param maxAge              terminal events older than this are eligible for deletion
+     * @param batchSize           maximum number of events to delete per batch
+     * @param pauseBetweenBatches pause between consecutive delete batches
+     * @param retryStore          durable retry store, or null to disable dead-letter handling
+     * @param deadLetterMaxAge    retention of dead-lettered events, or null to disable dead-letter handling
+     * @param maxScannedPerCycle  maximum candidate events scanned per cycle
+     */
+    EventCleanupScheduler(EventStore eventStore,
+                          Duration interval,
+                          Duration maxAge,
+                          int batchSize,
+                          Duration pauseBetweenBatches,
+                          EventRetryStore retryStore,
+                          Duration deadLetterMaxAge,
+                          int maxScannedPerCycle) {
         this.eventStore = Objects.requireNonNull(eventStore, "eventStore must not be null");
         this.interval = Objects.requireNonNull(interval, "interval must not be null");
         this.maxAge = Objects.requireNonNull(maxAge, "maxAge must not be null");
@@ -125,6 +160,10 @@ public final class EventCleanupScheduler implements AutoCloseable {
         }
         this.retryStore = retryStore;
         this.deadLetterMaxAge = deadLetterMaxAge;
+        if (maxScannedPerCycle < 1) {
+            throw new IllegalArgumentException("maxScannedPerCycle must be >= 1");
+        }
+        this.maxScannedPerCycle = maxScannedPerCycle;
         if (!pauseBetweenBatches.isZero() && pauseBetweenBatches.compareTo(interval) >= 0) {
             log.warn("pauseBetweenBatches ({}) is >= cleanup interval ({}). "
                     + "The next cycle may be delayed while the previous batch pause is still active.",
@@ -199,11 +238,119 @@ public final class EventCleanupScheduler implements AutoCloseable {
     }
 
     private int deleteTerminalSkippingRetries() throws InterruptedException {
-        Instant deadline = Instant.now().minus(maxAge);
+        return deleteTerminalSkippingRetriesFor(TERMINAL_STATUSES, maxAge);
+    }
+
+    private int deleteDeadLetters() throws InterruptedException {
+        return deleteTerminalSkippingRetriesFor(List.of(EventStatus.DEAD), deadLetterMaxAge);
+    }
+
+    /**
+     * Deletes events with the given statuses older than {@code age}, skipping
+     * events whose durable retry row is still active.
+     * <p>
+     * The primary path advances by the {@code (updated_at, event_id)} keyset
+     * cursor ({@link EventStore#findByStatusesAfterCursor}): a batch whose
+     * events are all skipped (active retry row) must not end the cycle,
+     * otherwise the skipped events — which are always the oldest — keep
+     * occupying the first batch and starve the deletable events behind them
+     * (head-of-line blocking). Candidates blocked at one cycle are re-scanned
+     * from the start of the next cycle; the per-cycle scan limit bounds that
+     * repeated work.
+     * <p>
+     * Stores that do not override {@link EventStore#findByStatusesAfterCursor}
+     * (the default method throws {@link UnsupportedOperationException}) fall
+     * back to the non-paginated legacy scan: cleanup keeps working with the
+     * pre-2.0.0 behavior, including head-of-line blocking on fully blocked
+     * batches.
+     *
+     * @param statuses statuses eligible for deletion
+     * @param age      maximum age of deletable events
+     * @return the number of deleted events
+     * @throws InterruptedException if the batch pause is interrupted
+     */
+    private int deleteTerminalSkippingRetriesFor(List<EventStatus> statuses, Duration age) throws InterruptedException {
+        try {
+            return deleteWithKeysetPagination(statuses, age);
+        } catch (UnsupportedOperationException e) {
+            log.warn("Event store '{}' does not support cursor pagination; "
+                            + "falling back to non-paginated cleanup for statuses {}",
+                    eventStore.getType(), statuses);
+            return deleteWithoutPagination(statuses, age);
+        }
+    }
+
+    /**
+     * Keyset-paginated scan: advances by the {@code (updated_at, event_id)}
+     * cursor instead of re-querying the oldest events on every batch, so a
+     * fully skipped batch does not end the cycle.
+     *
+     * @param statuses statuses eligible for deletion
+     * @param age      maximum age of deletable events
+     * @return the number of deleted events
+     * @throws InterruptedException if the batch pause is interrupted
+     */
+    private int deleteWithKeysetPagination(List<EventStatus> statuses, Duration age) throws InterruptedException {
+        Instant deadline = Instant.now().minus(age);
+        int totalDeleted = 0;
+        int scanned = 0;
+        Instant cursorUpdated = null;
+        UUID cursorEventId = null;
+        while (totalDeleted < MAX_DELETE_PER_CYCLE) {
+            if (scanned >= maxScannedPerCycle) {
+                log.info("Cleanup scan reached the per-cycle limit of {} candidate event(s); "
+                                + "deleted {} so far, the remainder is deferred to the next cycle",
+                        maxScannedPerCycle, totalDeleted);
+                break;
+            }
+            int batch = Math.min(batchSize, MAX_DELETE_PER_CYCLE - totalDeleted);
+            List<StoredEvent> candidates = eventStore.findByStatusesAfterCursor(
+                    statuses, deadline, cursorUpdated, cursorEventId, batch);
+            if (candidates.isEmpty()) {
+                break;
+            }
+            scanned += candidates.size();
+            StoredEvent last = candidates.getLast();
+            if (!advancesPast(cursorUpdated, cursorEventId, last)) {
+                log.warn("Cleanup scan did not advance past cursor (updated_at={}, event_id={}); "
+                                + "deferring the remaining {} event(s) to the next cycle",
+                        cursorUpdated, cursorEventId, candidates.size());
+                break;
+            }
+            cursorUpdated = last.updatedAt();
+            cursorEventId = last.eventId();
+            List<UUID> deletable = candidates.stream()
+                    .map(StoredEvent::eventId)
+                    .filter(this::retryIsTerminal)
+                    .toList();
+            if (!deletable.isEmpty()) {
+                totalDeleted += deleteWithRetries(deletable);
+            }
+            pauseIfFullBatch(candidates.size(), batch);
+            if (candidates.size() < batch) {
+                break;
+            }
+        }
+        return totalDeleted;
+    }
+
+    /**
+     * Non-paginated legacy scan for stores without cursor pagination:
+     * re-queries the oldest eligible batch every iteration and stops when a
+     * batch contains no deletable events — the pre-2.0.0 behavior, including
+     * head-of-line blocking on fully blocked batches.
+     *
+     * @param statuses statuses eligible for deletion
+     * @param age      maximum age of deletable events
+     * @return the number of deleted events
+     * @throws InterruptedException if the batch pause is interrupted
+     */
+    private int deleteWithoutPagination(List<EventStatus> statuses, Duration age) throws InterruptedException {
+        Instant deadline = Instant.now().minus(age);
         int totalDeleted = 0;
         while (totalDeleted < MAX_DELETE_PER_CYCLE) {
             int batch = Math.min(batchSize, MAX_DELETE_PER_CYCLE - totalDeleted);
-            List<StoredEvent> candidates = eventStore.findByStatuses(TERMINAL_STATUSES, deadline, batch);
+            List<StoredEvent> candidates = eventStore.findByStatuses(statuses, deadline, batch);
             if (candidates.isEmpty()) {
                 break;
             }
@@ -223,30 +370,27 @@ public final class EventCleanupScheduler implements AutoCloseable {
         return totalDeleted;
     }
 
-    private int deleteDeadLetters() throws InterruptedException {
-        Instant deadline = Instant.now().minus(deadLetterMaxAge);
-        int totalDeleted = 0;
-        while (totalDeleted < MAX_DELETE_PER_CYCLE) {
-            int batch = Math.min(batchSize, MAX_DELETE_PER_CYCLE - totalDeleted);
-            List<StoredEvent> candidates = eventStore.findByStatuses(
-                    List.of(EventStatus.DEAD), deadline, batch);
-            if (candidates.isEmpty()) {
-                break;
-            }
-            List<UUID> deletable = candidates.stream()
-                    .map(StoredEvent::eventId)
-                    .filter(this::retryIsTerminal)
-                    .toList();
-            if (deletable.isEmpty()) {
-                break;
-            }
-            totalDeleted += deleteWithRetries(deletable);
-            pauseIfFullBatch(candidates.size(), batch);
-            if (candidates.size() < batch) {
-                break;
-            }
+    /**
+     * Checks that the last event of a candidate batch moves the scan cursor.
+     * <p>
+     * This is a loop guard, not an ordering check: the store's cursor
+     * pagination defines the scan order, and the cycle stops only when a
+     * batch repeats the cursor position exactly — a store that cannot page
+     * forward would otherwise spin on the same page forever.
+     *
+     * @param cursorUpdated current cursor {@code updated_at}, or {@code null}
+     *                      for the first page
+     * @param cursorEventId current cursor {@code event_id}, or {@code null}
+     *                      for the first page
+     * @param last          last event of the candidate batch
+     * @return {@code true} when {@code last} differs from the current cursor,
+     *         or the cursor is still empty (first page)
+     */
+    private boolean advancesPast(Instant cursorUpdated, UUID cursorEventId, StoredEvent last) {
+        if (cursorUpdated == null) {
+            return true;
         }
-        return totalDeleted;
+        return !last.updatedAt().equals(cursorUpdated) || !last.eventId().equals(cursorEventId);
     }
 
     private int deleteWithRetries(List<UUID> eventIds) {

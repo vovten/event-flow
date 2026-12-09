@@ -48,7 +48,7 @@ class UnifiedEventDispatcherEnvelopeTest {
 
         PlainDomainEvent payload = new PlainDomainEvent("order-123", "test@mail.ru");
         UUID processId = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
-        Envelope<PlainDomainEvent> envelope = Envelope.of(payload, processId);
+        Envelope<PlainDomainEvent> envelope = Envelope.builder(payload).processId(processId).build();
         dispatcher.dispatch(envelope);
 
         await().atMost(Duration.ofSeconds(2)).until(() -> subscriber.receivedEvent != null);
@@ -69,7 +69,7 @@ class UnifiedEventDispatcherEnvelopeTest {
         dispatcher = new UnifiedEventDispatcher(executorService, handlerRegistry, List.of());
 
         UUID processId = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
-        Envelope<NonEventPayload> envelope = Envelope.of(payload, processId);
+        Envelope<NonEventPayload> envelope = Envelope.builder(payload).processId(processId).build();
         dispatcher.dispatch(envelope);
 
         await().atMost(Duration.ofSeconds(2)).until(() -> subscriber.receivedEvent != null);

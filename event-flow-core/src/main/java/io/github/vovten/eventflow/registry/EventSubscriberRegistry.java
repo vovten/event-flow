@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -210,6 +211,16 @@ public class EventSubscriberRegistry implements EventHandlerRegistry {
     @Override
     public int handlerCount() {
         return eventSubscribers.size();
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * @since 2.0.0
+     */
+    @Override
+    public Set<Class<?>> knownEventTypes() {
+        return Set.copyOf(eventSubscribers.keySet());
     }
 
     /**

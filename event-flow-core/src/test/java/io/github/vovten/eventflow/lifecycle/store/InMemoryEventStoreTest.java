@@ -260,6 +260,88 @@ class InMemoryEventStoreTest {
     }
 
     @Test
+    @DisplayName("Should paginate findByStatusesAfterCursor strictly past the keyset cursor")
+    void shouldPaginateFindByStatusesAfterCursor() {
+        Instant base = Instant.now().minusSeconds(600);
+        UUID[] ids = new UUID[5];
+        for (int i = 0; i < 5; i++) {
+            ids[i] = UUID.randomUUID();
+            store.save(new StoredEvent(ids[i], "test.T", null, "{}", null, null,
+                    EventStatus.HANDLED, 0, false, base.plusSeconds(i), base.plusSeconds(i), null));
+        }
+        Instant deadline = Instant.now();
+
+        List<StoredEvent> firstPage = store.findByStatusesAfterCursor(
+                List.of(EventStatus.HANDLED), deadline, null, null, 2);
+        assertThat(firstPage).hasSize(2);
+        assertThat(firstPage.get(0).eventId()).isEqualTo(ids[0]);
+        assertThat(firstPage.get(1).eventId()).isEqualTo(ids[1]);
+
+        StoredEvent last = firstPage.get(1);
+        List<StoredEvent> secondPage = store.findByStatusesAfterCursor(
+                List.of(EventStatus.HANDLED), deadline, last.updatedAt(), last.eventId(), 2);
+        assertThat(secondPage).hasSize(2);
+        assertThat(secondPage.get(0).eventId()).isEqualTo(ids[2]);
+
+        StoredEvent last2 = secondPage.get(1);
+        List<StoredEvent> thirdPage = store.findByStatusesAfterCursor(
+                List.of(EventStatus.HANDLED), deadline, last2.updatedAt(), last2.eventId(), 2);
+        assertThat(thirdPage).hasSize(1);
+        assertThat(thirdPage.get(0).eventId()).isEqualTo(ids[4]);
+
+        StoredEvent last3 = thirdPage.get(0);
+        List<StoredEvent> emptyPage = store.findByStatusesAfterCursor(
+                List.of(EventStatus.HANDLED), deadline, last3.updatedAt(), last3.eventId(), 2);
+        assertThat(emptyPage).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Should order events with equal updatedAt by eventId in findByStatusesAfterCursor")
+    void shouldOrderTiedTimestampsByEventId() {
+        Instant ts = Instant.now().minusSeconds(60);
+        UUID smaller = new UUID(1L, 1L);
+        UUID larger = new UUID(1L, 2L);
+        store.save(new StoredEvent(smaller, "test.T", null, "{}", null, null,
+                EventStatus.HANDLED, 0, false, ts, ts, null));
+        store.save(new StoredEvent(larger, "test.T", null, "{}", null, null,
+                EventStatus.HANDLED, 0, false, ts, ts, null));
+
+        List<StoredEvent> page = store.findByStatusesAfterCursor(
+                List.of(EventStatus.HANDLED), Instant.now(), null, null, 1);
+        assertThat(page).hasSize(1);
+        assertThat(page.get(0).eventId()).isEqualTo(smaller);
+
+        List<StoredEvent> nextPage = store.findByStatusesAfterCursor(
+                List.of(EventStatus.HANDLED), Instant.now(), ts, smaller, 1);
+        assertThat(nextPage).hasSize(1);
+        assertThat(nextPage.get(0).eventId()).isEqualTo(larger);
+    }
+
+    @Test
+    @DisplayName("Should order tied timestamps by unsigned eventId order matching database byte order")
+    void shouldOrderTiedTimestampsByUnsignedEventId() {
+        Instant ts = Instant.now().minusSeconds(60);
+        UUID positiveMostSigBits = new UUID(1L, 2L);
+        UUID highBitSet = new UUID(-1L, -1L);
+        store.save(new StoredEvent(positiveMostSigBits, "test.T", null, "{}", null, null,
+                EventStatus.HANDLED, 0, false, ts, ts, null));
+        store.save(new StoredEvent(highBitSet, "test.T", null, "{}", null, null,
+                EventStatus.HANDLED, 0, false, ts, ts, null));
+
+        // unsigned byte order: mostSigBits 1 sorts before 0xFFFF_FFFF_FFFF_FFFF,
+        // while the signed UUID.compareTo would put the high-bit UUID first
+        List<StoredEvent> firstPage = store.findByStatusesAfterCursor(
+                List.of(EventStatus.HANDLED), Instant.now(), null, null, 1);
+        assertThat(firstPage).hasSize(1);
+        assertThat(firstPage.get(0).eventId()).isEqualTo(positiveMostSigBits);
+
+        List<StoredEvent> secondPage = store.findByStatusesAfterCursor(
+                List.of(EventStatus.HANDLED), Instant.now(), ts, positiveMostSigBits, 1);
+        assertThat(secondPage).hasSize(1);
+        assertThat(secondPage.get(0).eventId()).isEqualTo(highBitSet);
+    }
+
+    @Test
     @DisplayName("Should filter findByStatusesAndService by service and apply the limit")
     void shouldFilterFindByStatusesAndService() {
         Instant now = Instant.now();

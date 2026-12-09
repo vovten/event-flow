@@ -388,12 +388,14 @@ Envelope<OrderCreatedEvent> envelope = Envelope.of(new OrderCreatedEvent("123"))
 
 // With custom processId (correlation)
 UUID processId = UUID.fromString("...");
-Envelope<OrderCreatedEvent> envelope = Envelope.of(new OrderCreatedEvent("123"), processId);
+Envelope<OrderCreatedEvent> envelope = Envelope.builder(new OrderCreatedEvent("123"))
+        .processId(processId)
+        .build();
 
 // With explicit channels
 Envelope<OrderCreatedEvent> envelope = Envelope.of(
     new OrderCreatedEvent("123"),
-    List.of(ExternalEventChannel.class)
+    ExternalEventChannel.class
 );
 ```
 
@@ -1152,7 +1154,6 @@ eventPublisher.prepare(new OrderCreated("order-123", "user@example.com"))
 **Available builder methods:**
 - `withMetadata(key, value)` — add single metadata entry
 - `withMetadata(Map)` — add multiple metadata entries
-- `withChannel(channel)` — set single channel (convenience alias)
 - `withChannels(c1)` — set one channel
 - `withChannels(c1, c2)` — set two channels
 - `withChannels(c1, c2, c3)` — set three channels

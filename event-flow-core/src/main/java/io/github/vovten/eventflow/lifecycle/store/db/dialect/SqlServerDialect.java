@@ -104,7 +104,7 @@ final class SqlServerDialect implements SqlDialect {
                 + " status, retry_count, retry, created_at, updated_at, error_details"
                 + " FROM %s"
                 + " WHERE status IN (" + placeholders + ") AND updated_at < ?"
-                + " ORDER BY updated_at ASC"
+                + " ORDER BY updated_at ASC, event_id ASC"
                 + " " + limitClause();
     }
 

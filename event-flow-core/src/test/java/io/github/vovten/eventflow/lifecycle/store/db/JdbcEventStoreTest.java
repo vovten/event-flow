@@ -16,6 +16,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Optional;
@@ -282,6 +283,77 @@ class JdbcEventStoreTest {
                 List.of(EventStatus.FAILED), deadline, 2);
 
         assertThat(limited).hasSize(2);
+    }
+
+    @Test
+    @DisplayName("Should paginate findByStatusesAfterCursor strictly past the keyset cursor")
+    void shouldPaginateFindByStatusesAfterCursor() {
+        JdbcEventStore store = new JdbcEventStore(dataSource);
+        Instant base = Instant.now().minusSeconds(600);
+        UUID[] ids = new UUID[5];
+        for (int i = 0; i < 5; i++) {
+            ids[i] = UUID.randomUUID();
+            store.save(new StoredEvent(ids[i], "test.T", null, "{}", null, null,
+                    EventStatus.HANDLED, 0, false, base.plusSeconds(i), base.plusSeconds(i), null));
+        }
+        Instant deadline = Instant.now();
+
+        List<StoredEvent> firstPage = store.findByStatusesAfterCursor(
+                List.of(EventStatus.HANDLED), deadline, null, null, 2);
+        assertThat(firstPage).hasSize(2);
+        assertThat(firstPage.get(0).eventId()).isEqualTo(ids[0]);
+        assertThat(firstPage.get(1).eventId()).isEqualTo(ids[1]);
+
+        StoredEvent last = firstPage.get(1);
+        List<StoredEvent> secondPage = store.findByStatusesAfterCursor(
+                List.of(EventStatus.HANDLED), deadline, last.updatedAt(), last.eventId(), 2);
+        assertThat(secondPage).hasSize(2);
+        assertThat(secondPage.get(0).eventId()).isEqualTo(ids[2]);
+
+        StoredEvent last2 = secondPage.get(1);
+        List<StoredEvent> thirdPage = store.findByStatusesAfterCursor(
+                List.of(EventStatus.HANDLED), deadline, last2.updatedAt(), last2.eventId(), 2);
+        assertThat(thirdPage).hasSize(1);
+        assertThat(thirdPage.get(0).eventId()).isEqualTo(ids[4]);
+
+        StoredEvent last3 = thirdPage.get(0);
+        List<StoredEvent> emptyPage = store.findByStatusesAfterCursor(
+                List.of(EventStatus.HANDLED), deadline, last3.updatedAt(), last3.eventId(), 2);
+        assertThat(emptyPage).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Should break updated_at ties by event_id in database byte order across pages")
+    void shouldBreakTiedTimestampsByEventIdByteOrder() {
+        JdbcEventStore store = new JdbcEventStore(dataSource);
+        Instant ts = Instant.now().minusSeconds(60);
+        UUID[] tied = {
+                new UUID(1L, 1L),
+                new UUID(1L, 2L),
+                new UUID(-1L, 1L),
+                new UUID(-1L, 2L),
+        };
+        for (UUID id : tied) {
+            store.save(new StoredEvent(id, "test.T", null, "{}", null, null,
+                    EventStatus.HANDLED, 0, false, ts, ts, null));
+        }
+
+        List<UUID> scanned = new ArrayList<>();
+        Instant cursorUpdated = null;
+        UUID cursorEventId = null;
+        for (int page = 0; page < 2; page++) {
+            List<StoredEvent> batch = store.findByStatusesAfterCursor(
+                    List.of(EventStatus.HANDLED), Instant.now(), cursorUpdated, cursorEventId, 2);
+            assertThat(batch).hasSize(2);
+            batch.forEach(event -> scanned.add(event.eventId()));
+            cursorUpdated = batch.getLast().updatedAt();
+            cursorEventId = batch.getLast().eventId();
+        }
+
+        // unsigned byte order: UUIDs with mostSigBits 1 sort before UUIDs with
+        // the high bit set (0xFFFF_FFFF_FFFF_FFFF), within each group by
+        // leastSigBits ascending — the same order InMemoryEventStore uses
+        assertThat(scanned).containsExactly(tied[0], tied[1], tied[2], tied[3]);
     }
 
     @Test

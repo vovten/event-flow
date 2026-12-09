@@ -423,4 +423,19 @@ class SqlDialectTest {
                     .contains("IN (?, ?)");
         }
     }
+
+    @Test
+    @DisplayName("Should order status selects by (updated_at, event_id) for every dialect")
+    void statusSelectsOrderedByUpdatedAtThenEventIdForEveryDialect() {
+        for (DatabaseDialect databaseDialect : DatabaseDialect.values()) {
+            SqlDialect dialect = SqlDialect.forDialect(databaseDialect);
+            assertThat(dialect.selectByStatusesStatement(2))
+                    .as("%s SELECT BY STATUSES", databaseDialect)
+                    .contains("ORDER BY updated_at ASC, event_id ASC");
+            assertThat(dialect.selectByStatusesAfterCursorStatement(2))
+                    .as("%s SELECT BY STATUSES AFTER CURSOR", databaseDialect)
+                    .contains("(updated_at > ? OR (updated_at = ? AND event_id > ?))")
+                    .contains("ORDER BY updated_at ASC, event_id ASC");
+        }
+    }
 }

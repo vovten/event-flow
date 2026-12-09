@@ -112,7 +112,7 @@ class KafkaOutTransportFactoryTest {
         EventFlowProperties.TransportConfig config = transportConfig();
         config.setKey("process-id");
         UUID processId = UUID.randomUUID();
-        Envelope<String> envelope = Envelope.of("payload", processId);
+        Envelope<String> envelope = Envelope.builder("payload").processId(processId).build();
 
         // when
         KafkaOutTransport transport = (KafkaOutTransport) factory.createPublisher(config);

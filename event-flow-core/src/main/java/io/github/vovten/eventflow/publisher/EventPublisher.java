@@ -68,7 +68,7 @@ public interface EventPublisher {
      * <p>
      * Convenience method that wraps the payload in an {@link Envelope} with
      * the given processId, auto-generated eventId, and current timestamp.
-     * Equivalent to {@code publish(Envelope.of(payload, processId))}.
+     * Equivalent to {@code publish(Envelope.builder(payload).processId(processId).build())}.
      * <p>
      * Example:
      * <pre>{@code
@@ -82,7 +82,7 @@ public interface EventPublisher {
      * @return CompletableFuture that completes with SendResults
      */
     default <T> CompletableFuture<SendResults> publish(UUID processId, T payload) {
-        return publish(Envelope.of(payload, processId));
+        return publish(Envelope.builder(payload).processId(processId).build());
     }
 
     /**

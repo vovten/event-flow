@@ -179,7 +179,7 @@ class DefaultEventBuilderTest {
 
         TestPayload payload = new TestPayload("test");
         new DefaultEventBuilder<>(publisher, payload)
-                .withChannel(ExternalEventChannel.class)
+                .withChannels(ExternalEventChannel.class)
                 .publish()
                 .join();
 
