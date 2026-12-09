@@ -4,9 +4,11 @@ import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.channel.InternalEventChannel;
 import io.github.vovten.eventflow.lifecycle.EventLifecycle;
 
+import java.lang.reflect.Modifier;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Single source of truth for resolving event metadata (channels and lifecycle)
@@ -81,6 +83,51 @@ public final class EventMetadataResolver {
             return List.copyOf(event.channels());
         }
         return List.of(InternalEventChannel.class);
+    }
+
+    /**
+     * Resolves channels for an event <em>type</em>, reading what can be read
+     * without instantiation:
+     * <ol>
+     *   <li>{@code @Event} annotation — read reflectively, no instance needed;</li>
+     *   <li>{@link Event} implementors — a concrete class with a <b>public</b>
+     *       no-arg constructor is instantiated to read {@link Event#channels()};</li>
+     *   <li>plain payloads without annotation or interface — the framework default
+     *       ({@link InternalEventChannel}), deterministic without instantiation.</li>
+     * </ol>
+     * <p>
+     * Interfaces, abstract classes and {@link Event} implementors without a public
+     * no-arg constructor are reported as unreadable (empty {@link Optional}): the
+     * caller skips them instead of failing. This keeps startup validation working
+     * for records and builder-style event types. Only the public no-arg
+     * constructor ({@link Class#getConstructor()}) is used — never
+     * {@code setAccessible(true)}.
+     *
+     * @param eventType the event class (may be null)
+     * @return resolved channels, or empty when the type is unreadable without
+     *         instantiation
+     * @since 2.0.0
+     */
+    public static Optional<List<Class<? extends EventChannel>>> resolveChannelsForType(Class<?> eventType) {
+        if (eventType == null) {
+            return Optional.empty();
+        }
+        var annotation = eventType.getAnnotation(io.github.vovten.eventflow.event.annotation.Event.class);
+        if (annotation != null) {
+            return Optional.of(List.of(annotation.channels()));
+        }
+        if (!Event.class.isAssignableFrom(eventType)) {
+            return Optional.of(List.of(InternalEventChannel.class));
+        }
+        if (eventType.isInterface() || Modifier.isAbstract(eventType.getModifiers())) {
+            return Optional.empty();
+        }
+        try {
+            Event instance = (Event) eventType.getConstructor().newInstance();
+            return Optional.of(List.copyOf(instance.channels()));
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return Optional.empty();
+        }
     }
 
     /**

@@ -2,6 +2,7 @@ package io.github.vovten.eventflow.registry;
 
 import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
+import io.github.vovten.eventflow.event.EventMetadataResolver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import io.github.vovten.eventflow.EventHandler;
@@ -19,6 +20,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -383,6 +385,16 @@ public class EventListenerRegistry implements EventHandlerRegistry {
     }
 
     /**
+     * {@inheritDoc}
+     *
+     * @since 2.0.0
+     */
+    @Override
+    public Set<Class<?>> knownEventTypes() {
+        return Set.copyOf(eventListeners.keySet());
+    }
+
+    /**
      * Register an object as an event listener.
      * <p>
      * Scans all public methods of the object for {@code @EventListener} annotation.
@@ -488,24 +500,19 @@ public class EventListenerRegistry implements EventHandlerRegistry {
 
     /**
      * Warn if the event class has both {@code @Event} annotation and implements {@link Event}.
-     * Using both can confuse which channels are actually applied — the annotation is used
-     * when wrapped in Envelope, the overridden method when dispatched directly.
+     * Using both can confuse which channels are actually applied — the annotation silently
+     * wins and overrides {@link Event#channels()} / {@link Event#lifecycle()}.
      *
      * @param eventType      the resolved event type (payload class)
      * @param listenerMethod the {@code @EventListener}-annotated method
      */
     private void warnIfAmbiguousChannels(Class<?> eventType, Method listenerMethod) {
-        if (!Event.class.isAssignableFrom(eventType)) {
+        String conflict = EventMetadataResolver.describeConflict(eventType);
+        if (conflict == null) {
             return;
         }
-        if (!eventType.isAnnotationPresent(io.github.vovten.eventflow.event.annotation.Event.class)) {
-            return;
-        }
-        log.warn("Class '{}' has both @Event annotation and implements Event interface. " +
-                        "To avoid confusion, use one approach: " +
-                        "either annotate with @Event (for POJO/record events) or implement Event interface. " +
-                        "Listener method: {}#{}",
-                eventType.getName(),
+        log.warn("{} Listener method: {}#{}",
+                conflict,
                 listenerMethod.getDeclaringClass().getSimpleName(),
                 listenerMethod.getName());
     }

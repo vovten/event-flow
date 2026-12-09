@@ -4,8 +4,11 @@ import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.EventHandler;
 import io.github.vovten.eventflow.retry.policy.ResolvedRetryPolicy;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Collectors;
 
 /**
  * Composite registry that combines multiple {@link EventHandlerRegistry} implementations.
@@ -129,6 +132,15 @@ public class CompositeEventHandlerRegistry implements EventHandlerRegistry {
     }
 
     @Override
+    public Set<Class<?>> knownEventTypes() {
+        Set<Class<?>> types = new HashSet<>();
+        for (EventHandlerRegistry registry : registries) {
+            types.addAll(registry.knownEventTypes());
+        }
+        return Set.copyOf(types);
+    }
+
+    @Override
     public int handlerCount() {
         return registries.stream()
                 .mapToInt(EventHandlerRegistry::handlerCount)
@@ -195,6 +207,6 @@ public class CompositeEventHandlerRegistry implements EventHandlerRegistry {
     public String name() {
         return "composite[" + registries.stream()
                 .map(EventHandlerRegistry::name)
-                .collect(java.util.stream.Collectors.joining(",")) + "]";
+                .collect(Collectors.joining(",")) + "]";
     }
 }

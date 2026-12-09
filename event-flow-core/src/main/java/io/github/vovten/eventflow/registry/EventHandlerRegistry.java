@@ -6,6 +6,7 @@ import io.github.vovten.eventflow.EventHandler;
 import io.github.vovten.eventflow.retry.policy.ResolvedRetryPolicy;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * Registry for managing event handlers.
@@ -170,4 +171,22 @@ public interface EventHandlerRegistry {
      * @return human-readable identifier/name
      */
     String name();
+
+    /**
+     * Returns the event types known to this registry (the keys handlers are
+     * registered under).
+     * <p>
+     * Used at startup to validate that every channel declared by a known event
+     * type is actually configured, turning a runtime
+     * {@code EventPublisherException} into a fast configuration failure.
+     * <p>
+     * The default implementation returns an empty set, so existing custom
+     * registries keep working until they choose to expose their types.
+     *
+     * @return known event types, never null
+     * @since 2.0.0
+     */
+    default Set<Class<?>> knownEventTypes() {
+        return Set.of();
+    }
 }

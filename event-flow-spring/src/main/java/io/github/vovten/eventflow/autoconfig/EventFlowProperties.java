@@ -184,6 +184,25 @@ public class EventFlowProperties {
         private boolean enabled = false;
         private boolean transactional = true;
         private boolean outboxEnabled = true;
+
+        /**
+         * Startup validation of declared event channels against configured channels.
+         * <p>
+         * When enabled, every event type known to the {@code EventHandlerRegistry}
+         * is checked: {@code @Event} annotation channels are read reflectively
+         * without instantiation; types implementing {@code Event} are validated
+         * only when they are concrete classes with a public no-arg constructor;
+         * types whose channels cannot be read are skipped with a debug log and
+         * never fail startup. A missing channel is otherwise reported only when
+         * the first event of that type is published.
+         * <ul>
+         *   <li>{@code off} — no validation</li>
+         *   <li>{@code warn} (default) — log a warning listing every problem</li>
+         *   <li>{@code fail} — abort startup with
+         *       {@code EventPublisherConfigException}</li>
+         * </ul>
+         */
+        private ChannelValidation channelValidation = ChannelValidation.WARN;
         private LoggingConfig logging = new LoggingConfig();
         private RetryConfig retry = new RetryConfig();
         private LifecyclePublisherConfig lifecycle = new LifecyclePublisherConfig();
@@ -212,6 +231,14 @@ public class EventFlowProperties {
 
         public void setOutboxEnabled(boolean outboxEnabled) {
             this.outboxEnabled = outboxEnabled;
+        }
+
+        public ChannelValidation getChannelValidation() {
+            return channelValidation;
+        }
+
+        public void setChannelValidation(ChannelValidation channelValidation) {
+            this.channelValidation = channelValidation;
         }
 
         public LoggingConfig getLogging() {
@@ -1827,5 +1854,25 @@ public class EventFlowProperties {
         public void setNoRetryOn(List<String> noRetryOn) {
             this.noRetryOn = noRetryOn;
         }
+    }
+
+    /**
+     * Startup behaviour when a declared event channel has no configured bean.
+     *
+     * @since 2.0.0
+     */
+    public enum ChannelValidation {
+        /**
+         * Skip validation entirely.
+         */
+        OFF,
+        /**
+         * Log every problem as a warning and continue starting.
+         */
+        WARN,
+        /**
+         * Abort startup with {@code EventPublisherConfigException}.
+         */
+        FAIL
     }
 }

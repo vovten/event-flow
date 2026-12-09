@@ -40,6 +40,13 @@ event-flow:
     # When false: legacy behavior (transactional deferral wraps the whole publish chain, including persistence).
     outbox-enabled: true
 
+    # Startup validation of declared event channels against configured channels.
+    # @Event-annotated types are read reflectively without instantiation; Event
+    # implementors are checked only when they are concrete classes with a public
+    # no-arg constructor; unreadable types are skipped with a debug log.
+    # off — no validation, warn — log every problem (default), fail — abort startup.
+    channel-validation: warn
+
     # Shared bounded executor for blocking publisher-side database work:
     # lifecycle-store updates and after-commit transactional/outbox dispatch.
     #

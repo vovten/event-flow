@@ -4,6 +4,7 @@ import io.github.vovten.eventflow.autoconfig.EventFlowProperties;
 import io.github.vovten.eventflow.autoconfig.transport.OutTransportFactory;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.publisher.EventPublisher;
+import io.github.vovten.eventflow.registry.EventHandlerRegistry;
 import io.github.vovten.eventflow.publisher.SpringEventPublisherBuilder;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisherOptions;
@@ -19,6 +20,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -68,6 +70,51 @@ public class PublisherConfiguration {
         int parallelism = properties.getPublisher().getDbExecutor().getParallelism();
         log.info("Configured publisher DB executor parallelism: {}", parallelism);
         return new BlockingTaskExecutor(parallelism);
+    }
+
+    /**
+     * Creates the startup channel-configuration validator.
+     * <p>
+     * The validator is always created; the {@code off} mode is handled inside
+     * {@code afterSingletonsInstantiated()} (no {@code null} bean). The handler
+     * registry is resolved lazily there — resolving it in this factory method
+     * would force-early-initialize the registry and risk
+     * {@code BeanCurrentlyInCreationException} when registry beans depend on
+     * other beans.
+     *
+     * @param eventChannels      configured channel beans
+     * @param applicationContext context used for lazy registry resolution
+     * @return the channel configuration validator
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "event-flow.publisher", name = "enabled", havingValue = "true")
+    public ChannelConfigurationValidator channelConfigurationValidator(
+            List<EventChannel> eventChannels,
+            ApplicationContext applicationContext) {
+        return new ChannelConfigurationValidator(eventChannels,
+                () -> resolveHandlerRegistry(applicationContext),
+                properties.getPublisher().getChannelValidation());
+    }
+
+    /**
+     * Resolves the handler registry used for channel validation.
+     * <p>
+     * Called lazily from {@code ChannelConfigurationValidator.afterSingletonsInstantiated()},
+     * not during bean creation. Prefers the composite registry bean named
+     * {@code eventHandlerRegistry}, then any single {@code EventHandlerRegistry}
+     * bean. Returns {@code null} when the module runs without a dispatcher, so
+     * publisher-only setups still start.
+     *
+     * @param applicationContext context to inspect
+     * @return handler registry or {@code null} when none is available
+     */
+    private static EventHandlerRegistry resolveHandlerRegistry(
+            ApplicationContext applicationContext) {
+        if (applicationContext.containsBean("eventHandlerRegistry")) {
+            return applicationContext.getBean("eventHandlerRegistry", EventHandlerRegistry.class);
+        }
+        return applicationContext.getBeanProvider(EventHandlerRegistry.class).getIfUnique();
     }
 
     /**

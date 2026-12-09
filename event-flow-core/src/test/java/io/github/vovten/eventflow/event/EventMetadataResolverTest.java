@@ -164,4 +164,103 @@ class EventMetadataResolverTest {
             assertThat(EventMetadataResolver.describeConflict(BarePayload.class)).isNull();
         }
     }
+
+    // -------------------------------------------------------
+    // Type-level resolution (startup validation)
+    // -------------------------------------------------------
+
+    @io.github.vovten.eventflow.event.annotation.Event(
+            channels = {ExternalEventChannel.class})
+    record AnnotatedRecord(String value) {
+    }
+
+    @io.github.vovten.eventflow.event.annotation.Event(
+            channels = {BroadcastEventChannel.class})
+    static class AnnotatedNoArglessEvent implements Event {
+        AnnotatedNoArglessEvent(String value) {
+        }
+
+        @Override
+        public Class<?> type() {
+            return AnnotatedNoArglessEvent.class;
+        }
+    }
+
+    static class NoArglessEvent implements Event {
+        NoArglessEvent(String value) {
+        }
+
+        @Override
+        public Class<?> type() {
+            return NoArglessEvent.class;
+        }
+
+        @Override
+        public List<Class<? extends EventChannel>> channels() {
+            return List.of(InternalEventChannel.class);
+        }
+    }
+
+    abstract static class AbstractEvent implements Event {
+        @Override
+        public Class<?> type() {
+            return AbstractEvent.class;
+        }
+    }
+
+    interface MarkerEvent extends Event {
+    }
+
+    @Nested
+    @DisplayName("type-level resolution")
+    class TypeLevelResolution {
+
+        @Test
+        @DisplayName("record with @Event resolves channels without instantiation")
+        void recordWithAnnotationResolves() {
+            assertThat(EventMetadataResolver.resolveChannelsForType(AnnotatedRecord.class).orElseThrow())
+                    .containsExactly(ExternalEventChannel.class);
+        }
+
+        @Test
+        @DisplayName("@Event annotation wins for non-instantiable Event implementors")
+        void annotationWinsForNoArglessImplementor() {
+            assertThat(EventMetadataResolver.resolveChannelsForType(AnnotatedNoArglessEvent.class).orElseThrow())
+                    .containsExactly(BroadcastEventChannel.class);
+        }
+
+        @Test
+        @DisplayName("instantiable Event implementor resolves channels from the interface")
+        void instantiableImplementorResolves() {
+            assertThat(EventMetadataResolver.resolveChannelsForType(InstantiableTestEvent.class).orElseThrow())
+                    .containsExactly(BroadcastEventChannel.class);
+        }
+
+        @Test
+        @DisplayName("Event implementor without a no-arg constructor is unreadable")
+        void noArglessImplementorIsUnreadable() {
+            assertThat(EventMetadataResolver.resolveChannelsForType(NoArglessEvent.class)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("abstract class, interface and Event.class itself are unreadable")
+        void abstractAndInterfaceAreUnreadable() {
+            assertThat(EventMetadataResolver.resolveChannelsForType(AbstractEvent.class)).isEmpty();
+            assertThat(EventMetadataResolver.resolveChannelsForType(MarkerEvent.class)).isEmpty();
+            assertThat(EventMetadataResolver.resolveChannelsForType(Event.class)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("bare payload defaults to the internal channel without instantiation")
+        void barePayloadDefaultsToInternal() {
+            assertThat(EventMetadataResolver.resolveChannelsForType(BarePayload.class).orElseThrow())
+                    .containsExactly(InternalEventChannel.class);
+        }
+
+        @Test
+        @DisplayName("null type is unreadable")
+        void nullTypeIsUnreadable() {
+            assertThat(EventMetadataResolver.resolveChannelsForType(null)).isEmpty();
+        }
+    }
 }
