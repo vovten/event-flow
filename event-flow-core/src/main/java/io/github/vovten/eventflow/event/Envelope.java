@@ -6,11 +6,9 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import io.github.vovten.eventflow.channel.EventChannel;
-import io.github.vovten.eventflow.channel.InternalEventChannel;
 import io.github.vovten.eventflow.lifecycle.EventLifecycle;
 import io.github.vovten.eventflow.lifecycle.LifecycleResolver;
 import java.time.Instant;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -355,21 +353,20 @@ public final class Envelope<T> implements TraceableEvent {
     }
 
     /**
-     * Resolves channels from the payload when no explicit channels were given:
-     * annotation → {@link Event} interface override → {@link InternalEventChannel}.
+     * Resolves channels from the payload when no explicit channels were given,
+     * delegating to {@link EventMetadataResolver} (annotation → interface override → internal).
      *
      * @param payload the wrapped payload (must not be null)
      * @param <T>     the payload type
      * @return immutable, non-null list of channel classes
      */
     private static <T> List<Class<? extends EventChannel>> resolveChannels(T payload) {
-        return resolveChannels(payload, null);
+        return EventMetadataResolver.resolveChannels(payload);
     }
 
     /**
-     * Resolves channels: explicit channels take priority, otherwise channels are
-     * resolved from the payload:
-     * annotation → {@link Event} interface override → {@link InternalEventChannel}.
+     * Resolves channels, honouring explicit channels first, otherwise delegating
+     * to {@link EventMetadataResolver}: explicit → annotation → interface override → internal.
      *
      * @param payload  the wrapped payload (must not be null)
      * @param explicit explicitly specified channels, may be null or empty
@@ -378,16 +375,6 @@ public final class Envelope<T> implements TraceableEvent {
      */
     private static <T> List<Class<? extends EventChannel>> resolveChannels(
             T payload, List<Class<? extends EventChannel>> explicit) {
-        if (explicit != null && !explicit.isEmpty()) {
-            return List.copyOf(explicit);
-        }
-        var annotation = payload.getClass().getAnnotation(io.github.vovten.eventflow.event.annotation.Event.class);
-        if (annotation != null) {
-            return List.copyOf(Arrays.asList(annotation.channels()));
-        }
-        if (payload instanceof Event evt) {
-            return List.copyOf(evt.channels());
-        }
-        return List.of(InternalEventChannel.class);
+        return EventMetadataResolver.resolveChannels(payload, explicit);
     }
 }
