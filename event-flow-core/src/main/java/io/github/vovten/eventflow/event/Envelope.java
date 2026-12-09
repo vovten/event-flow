@@ -19,7 +19,7 @@ import java.util.UUID;
  * Envelope wrapper for events that adds technical metadata.
  * <p>
  * Automatically captures: eventId (UUID), occurredAt (Instant).
- * processId is optional and can be set via factory methods or builder.
+ * processId is optional and can be set via {@link Builder} or the constructor.
  * Additional metadata can be added via {@link #metadata()}.
  * <p>
  * The envelope implements {@link Event} interface, so it passes through
@@ -125,67 +125,6 @@ public final class Envelope<T> implements TraceableEvent {
     }
 
     /**
-     * Create envelope with specified eventId, null processId, and current timestamp.
-     * Channels are resolved from payload's {@link Event} annotation, or default to internal.
-     *
-     * @param <T>     the payload type
-     * @param eventId the explicit event identifier
-     * @param payload the event to wrap
-     * @return new envelope instance
-     */
-    public static <T> Envelope<T> of(UUID eventId, T payload) {
-        return new Envelope<>(
-                eventId,
-                null,
-                Instant.now(),
-                payload,
-                Map.of(),
-                null
-        );
-    }
-
-    /**
-     * Create envelope with specified eventId, specified processId, and current timestamp.
-     * Channels are resolved from payload's {@link Event} annotation, or default to internal.
-     *
-     * @param <T>        the payload type
-     * @param eventId    the explicit event identifier
-     * @param processId  the process identifier (e.g., saga ID)
-     * @param payload    the domain event to wrap
-     * @return new envelope instance
-     */
-    public static <T> Envelope<T> of(UUID eventId, UUID processId, T payload) {
-        return new Envelope<>(
-                eventId,
-                processId,
-                Instant.now(),
-                payload,
-                Map.of(),
-                null
-        );
-    }
-
-    /**
-     * Create envelope with auto-generated eventId, specified processId, and current timestamp.
-     * Channels are resolved from payload's {@link Event} annotation, or default to internal.
-     *
-     * @param <T>        the payload type
-     * @param payload    the domain event to wrap
-     * @param processId  the process identifier (e.g., saga ID)
-     * @return new envelope instance
-     */
-    public static <T> Envelope<T> of(T payload, UUID processId) {
-        return new Envelope<>(
-                UUID.randomUUID(),
-                processId,
-                Instant.now(),
-                payload,
-                Map.of(),
-                null
-        );
-    }
-
-    /**
      * Create envelope with auto-generated eventId, null processId, and specified channels.
      * Channels take priority over payload's {@link Event} annotation.
      *
@@ -209,6 +148,29 @@ public final class Envelope<T> implements TraceableEvent {
                 Map.of(),
                 List.of(channels)
         );
+    }
+
+    /**
+     * Starts building an envelope around the given payload.
+     * <p>
+     * Preferred over the {@code of(...)} overloads when more than one piece of
+     * technical metadata must be set: argument order in {@code of(...)} is easy
+     * to confuse, and positional overloads cannot be told apart when the payload
+     * itself is a {@link UUID}.
+     * <pre>{@code
+     * Envelope.builder(payload)
+     *         .eventId(orderId)
+     *         .processId(sagaId)
+     *         .channels(ExternalEventChannel.class)
+     *         .build();
+     * }</pre>
+     *
+     * @param payload the event to wrap (must not be null)
+     * @param <T>     the payload type
+     * @return a new builder
+     */
+    public static <T> Builder<T> builder(T payload) {
+        return new Builder<>(payload);
     }
 
     /**
@@ -350,5 +312,129 @@ public final class Envelope<T> implements TraceableEvent {
             throw new IllegalArgumentException("payload must not be an Envelope");
         }
         return payload;
+    }
+
+    /**
+     * Fluent builder for {@link Envelope}.
+     * <p>
+     * Unset values get the same defaults as {@link #of(Object)}: a random eventId,
+     * no processId, the current timestamp, empty metadata and payload-resolved channels.
+     *
+     * @param <T> the type of the wrapped payload
+     */
+    public static final class Builder<T> {
+
+        private final T payload;
+        private UUID eventId;
+        private UUID processId;
+        private Instant occurredAt;
+        private final Map<String, String> metadata = new HashMap<>();
+        private List<Class<? extends EventChannel>> channels;
+
+        private Builder(T payload) {
+            this.payload = Objects.requireNonNull(payload, "payload must not be null");
+        }
+
+        /**
+         * @param eventId explicit event identifier; random when not set
+         * @return this builder
+         */
+        public Builder<T> eventId(UUID eventId) {
+            this.eventId = Objects.requireNonNull(eventId, "eventId must not be null");
+            return this;
+        }
+
+        /**
+         * @param processId correlation / saga identifier
+         * @return this builder
+         */
+        public Builder<T> processId(UUID processId) {
+            this.processId = processId;
+            return this;
+        }
+
+        /**
+         * @param occurredAt occurrence timestamp; now when not set
+         * @return this builder
+         */
+        public Builder<T> occurredAt(Instant occurredAt) {
+            this.occurredAt = Objects.requireNonNull(occurredAt, "occurredAt must not be null");
+            return this;
+        }
+
+        /**
+         * Adds a single metadata entry.
+         *
+         * @param key   metadata key (must not be null)
+         * @param value metadata value (must not be null)
+         * @return this builder
+         */
+        public Builder<T> metadata(String key, String value) {
+            Objects.requireNonNull(key, "metadata key must not be null");
+            Objects.requireNonNull(value, "metadata value must not be null");
+            this.metadata.put(key, value);
+            return this;
+        }
+
+        /**
+         * Adds all given metadata entries.
+         *
+         * @param entries metadata entries, may be null
+         * @return this builder
+         */
+        public Builder<T> metadata(Map<String, String> entries) {
+            if (entries != null) {
+                entries.forEach(this::metadata);
+            }
+            return this;
+        }
+
+        /**
+         * Sets explicit channels, overriding the payload's {@code @Event} annotation.
+         *
+         * @param channels channel classes (must not be null or empty)
+         * @return this builder
+         * @throws IllegalArgumentException if no channel is given
+         */
+        @SafeVarargs
+        public final Builder<T> channels(Class<? extends EventChannel>... channels) {
+            Objects.requireNonNull(channels, "channels must not be null");
+            if (channels.length == 0) {
+                throw new IllegalArgumentException("At least one channel must be specified");
+            }
+            this.channels = List.of(channels);
+            return this;
+        }
+
+        /**
+         * Sets explicit channels, overriding the payload's {@code @Event} annotation.
+         *
+         * @param channels channel classes (must not be null or empty)
+         * @return this builder
+         * @throws IllegalArgumentException if the list is empty
+         */
+        public Builder<T> channels(List<Class<? extends EventChannel>> channels) {
+            Objects.requireNonNull(channels, "channels must not be null");
+            if (channels.isEmpty()) {
+                throw new IllegalArgumentException("At least one channel must be specified");
+            }
+            this.channels = List.copyOf(channels);
+            return this;
+        }
+
+        /**
+         * Builds the envelope.
+         *
+         * @return a new envelope instance
+         */
+        public Envelope<T> build() {
+            return new Envelope<>(
+                    eventId != null ? eventId : UUID.randomUUID(),
+                    processId,
+                    occurredAt != null ? occurredAt : Instant.now(),
+                    payload,
+                    metadata,
+                    channels);
+        }
     }
 }

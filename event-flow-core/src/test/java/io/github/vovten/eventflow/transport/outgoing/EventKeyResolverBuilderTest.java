@@ -28,7 +28,7 @@ class EventKeyResolverBuilderTest {
     @DisplayName("Should build none resolver for null, blank and 'none' specs")
     void shouldBuildNoneResolverForEmptyAndNoneSpecs() {
         UUID processId = UUID.randomUUID();
-        Envelope<String> envelope = Envelope.of("payload", processId);
+        Envelope<String> envelope = Envelope.builder("payload").processId(processId).build();
 
         for (String spec : new String[]{null, "", "   ", "none", "NONE"}) {
             assertThat(new EventKeyResolverBuilder(spec).build().resolveKey(envelope))
@@ -41,7 +41,7 @@ class EventKeyResolverBuilderTest {
     @DisplayName("Should build process-id resolver, case-insensitive")
     void shouldBuildProcessIdResolver() {
         UUID processId = UUID.randomUUID();
-        Envelope<String> envelope = Envelope.of("payload", processId);
+        Envelope<String> envelope = Envelope.builder("payload").processId(processId).build();
 
         for (String spec : new String[]{"process-id", "PROCESS-ID", "Process-Id"}) {
             assertThat(new EventKeyResolverBuilder(spec).build().resolveKey(envelope))
@@ -131,7 +131,7 @@ class EventKeyResolverBuilderTest {
     @DisplayName("Should ignore surrounding whitespace in spec and in name parts")
     void shouldTrimSpecAndNameParts() {
         UUID processId = UUID.randomUUID();
-        Envelope<String> envelope = Envelope.of("payload", processId)
+        Envelope<String> envelope = Envelope.builder("payload").processId(processId).build()
                 .withAdditionalMetadata("orderId", "order-123");
 
         assertThat(new EventKeyResolverBuilder("  process-id  ").build().resolveKey(envelope))

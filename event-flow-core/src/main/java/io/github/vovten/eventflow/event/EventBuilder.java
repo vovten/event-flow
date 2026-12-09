@@ -141,18 +141,6 @@ public interface EventBuilder<T> {
     }
 
     /**
-     * Set single target event channel for routing.
-     * <p>
-     * Shortcut for convenience.
-     *
-     * @param channel the target channel class
-     * @return this builder
-     */
-    default EventBuilder<T> withChannel(Class<? extends EventChannel> channel) {
-        return withChannels(List.of(channel));
-    }
-
-    /**
      * Build the envelope and publish via the associated publisher.
      *
      * @return CompletableFuture with send results

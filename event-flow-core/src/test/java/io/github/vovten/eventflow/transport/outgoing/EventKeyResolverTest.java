@@ -35,7 +35,7 @@ class EventKeyResolverTest {
         UUID processId = UUID.randomUUID();
         EventKeyResolver resolver = EventKeyResolver.processId();
 
-        assertThat(resolver.resolveKey(Envelope.of("payload", processId)))
+        assertThat(resolver.resolveKey(Envelope.builder("payload").processId(processId).build()))
                 .isEqualTo(processId.toString());
     }
 
