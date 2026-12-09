@@ -2,12 +2,10 @@ package io.github.vovten.eventflow.publisher;
 
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
+import io.github.vovten.eventflow.publisher.transaction.TransactionSupport;
 import io.github.vovten.eventflow.transport.SendResults;
-import io.github.vovten.eventflow.util.DbExecutors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -16,7 +14,7 @@ import java.util.concurrent.Executor;
 /**
  * Transactional outbox publisher for lifecycle-aware publishing.
  * <p>
- * When a Spring transaction is active, this decorator performs a two-phase publish:
+ * When a transaction is active, this decorator performs a two-phase publish:
  * <ol>
  *   <li><b>Phase A (before commit, caller thread):</b> persists lifecycle intent via
  *       {@link EventLifecyclePublisher#persistPhase(Event)} so the event row participates in
@@ -30,12 +28,20 @@ import java.util.concurrent.Executor;
  * <p>
  * When no transaction is active, publishing is delegated to the wrapped publisher as-is.
  * <p>
+ * Transaction observation is delegated to the {@link TransactionSupport} SPI: Spring wiring passes
+ * {@code SpringTransactionSupport}; other stacks provide an adapter for their transaction model.
+ * Outbox correctness additionally requires a transaction-aware {@code DataSource} so that
+ * Phase A participates in the business transaction.
+ * <p>
  * <b>Important: do not block on the returned future inside the transaction.</b>
  * The future completes only after the transaction commits and the deferred
  * dispatch runs. Calling {@link java.util.concurrent.CompletableFuture#join()}
  * or {@code get()} inside the transaction deadlocks, because the transaction
  * cannot commit until the method returns. Use {@code whenComplete}/
  * {@code thenAccept} callbacks, or await the result outside the transaction.
+ *
+ * @author Vladimir Aleshkov
+ * @since 1.0.0
  */
 public class OutboxTransactionalEventPublisher implements EventPublisher {
 
@@ -44,47 +50,44 @@ public class OutboxTransactionalEventPublisher implements EventPublisher {
     private final Executor deferredExecutor;
     private final EventPublisher origin;
     private final EventLifecyclePublisher lifecyclePublisher;
+    private final TransactionSupport transactionSupport;
 
     /**
-     * Creates an outbox publisher with the default deferred executor.
-     *
-     * @param origin            the delegate publisher that performs after-commit dispatch
-     * @param lifecyclePublisher lifecycle publisher used for the persist and dispatch phases
-     */
-    public OutboxTransactionalEventPublisher(EventPublisher origin, EventLifecyclePublisher lifecyclePublisher) {
-        this(origin, lifecyclePublisher, DbExecutors.executor("event-flow-outbox-publisher"));
-    }
-
-    /**
-     * Creates an outbox publisher with a caller-supplied deferred executor.
+     * Creates an outbox publisher with a caller-supplied deferred executor and
+     * transaction support.
      * <p>
-     * The executor runs the after-commit dispatch. Spring wiring passes the
-     * shared publisher database executor so the limit is configured by
-     * {@code event-flow.publisher.db-executor.parallelism}.
+     * Since 2.0.0 a {@link TransactionSupport} is required: the publisher no longer
+     * talks to a concrete transaction framework. There is deliberately no overload
+     * defaulting to {@link TransactionSupport#none()} — it would silently turn the
+     * outbox into a pass-through publisher.
      *
-     * @param origin            the delegate publisher that performs after-commit dispatch
+     * @param origin             the delegate publisher that performs after-commit dispatch
      * @param lifecyclePublisher lifecycle publisher used for the persist and dispatch phases
-     * @param deferredExecutor  executor for after-commit dispatch (must not be null)
+     * @param deferredExecutor   executor for after-commit dispatch (must not be null)
+     * @param transactionSupport transaction observer and callback registrar (must not be null)
      * @since 2.0.0
      */
-    public OutboxTransactionalEventPublisher(EventPublisher origin, EventLifecyclePublisher lifecyclePublisher,
-                                             Executor deferredExecutor) {
+    public OutboxTransactionalEventPublisher(EventPublisher origin,
+                                             EventLifecyclePublisher lifecyclePublisher,
+                                             Executor deferredExecutor,
+                                             TransactionSupport transactionSupport) {
         this.origin = Objects.requireNonNull(origin, "origin must not be null");
         this.lifecyclePublisher = Objects.requireNonNull(lifecyclePublisher, "lifecyclePublisher must not be null");
         this.deferredExecutor = Objects.requireNonNull(deferredExecutor, "deferredExecutor must not be null");
+        this.transactionSupport = Objects.requireNonNull(transactionSupport, "transactionSupport must not be null");
     }
 
     @Override
     public CompletableFuture<SendResults> publish(Event event) {
         Objects.requireNonNull(event, "event must not be null");
-        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+        if (!transactionSupport.isTransactionActive()) {
             return publishImmediately(event);
         }
         return publishAfterCommit(event);
     }
 
     private CompletableFuture<SendResults> publishAfterCommit(Event event) {
-        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+        if (!transactionSupport.isSynchronizationAvailable()) {
             String message = "Transaction is active but synchronization is not available; "
                     + "cannot defer event publication until commit";
             log.error("{} for event {}", message, event.type().getSimpleName());
@@ -101,9 +104,8 @@ public class OutboxTransactionalEventPublisher implements EventPublisher {
 
         CompletableFuture<SendResults> resultFuture = new CompletableFuture<>();
         try {
-            TransactionSynchronizationManager.registerSynchronization(
-                    new DeferredOutboxSynchronization(resultFuture,
-                            () -> dispatchDeferred(resultFuture, decision), deferredExecutor));
+            transactionSupport.register(new DeferredOutboxCallback(resultFuture,
+                    () -> dispatchDeferred(resultFuture, decision), deferredExecutor));
         } catch (RuntimeException e) {
             // Persist already happened in the current TX; fail fast to roll back business TX.
             throw new EventPublisherException(
@@ -133,15 +135,23 @@ public class OutboxTransactionalEventPublisher implements EventPublisher {
         });
     }
 
-    private static final class DeferredOutboxSynchronization implements TransactionSynchronization {
+    /**
+     * Completes the deferred dispatch future on transaction commit/rollback.
+     * <p>
+     * Transaction frameworks may swallow exceptions thrown from {@code afterCommit}
+     * (they only log them), so any synchronous dispatch failure must be
+     * translated into an exceptional completion; otherwise the caller would
+     * block forever.
+     */
+    private static final class DeferredOutboxCallback implements TransactionSupport.TransactionCallback {
 
         private final CompletableFuture<SendResults> resultFuture;
         private final Runnable dispatchAction;
         private final Executor deferredExecutor;
 
-        private DeferredOutboxSynchronization(CompletableFuture<SendResults> resultFuture,
-                                              Runnable dispatchAction,
-                                              Executor deferredExecutor) {
+        private DeferredOutboxCallback(CompletableFuture<SendResults> resultFuture,
+                                       Runnable dispatchAction,
+                                       Executor deferredExecutor) {
             this.resultFuture = resultFuture;
             this.dispatchAction = dispatchAction;
             this.deferredExecutor = deferredExecutor;
@@ -161,8 +171,8 @@ public class OutboxTransactionalEventPublisher implements EventPublisher {
         }
 
         @Override
-        public void afterCompletion(int status) {
-            if (status != TransactionSynchronization.STATUS_COMMITTED) {
+        public void afterCompletion(TransactionSupport.CompletionStatus status) {
+            if (status != TransactionSupport.CompletionStatus.COMMITTED) {
                 resultFuture.completeExceptionally(new EventPublisherException(
                         "Transaction was not committed (status: " + status + "), event publication aborted"));
             }

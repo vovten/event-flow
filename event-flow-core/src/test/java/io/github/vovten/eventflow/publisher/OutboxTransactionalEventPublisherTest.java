@@ -1,20 +1,18 @@
 package io.github.vovten.eventflow.publisher;
 
-import io.github.vovten.eventflow.TestEvent;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.channel.InternalEventChannel;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
 import io.github.vovten.eventflow.lifecycle.store.InMemoryEventStore;
+import io.github.vovten.eventflow.publisher.transaction.TransactionSupport;
+import io.github.vovten.eventflow.test.TestEvent;
 import io.github.vovten.eventflow.transport.OutTransport;
 import io.github.vovten.eventflow.transport.SendResult;
 import io.github.vovten.eventflow.transport.SendResults;
-import io.github.vovten.eventflow.util.DbExecutors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -29,19 +27,18 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DisplayName("OutboxTransactionalEventPublisher Tests")
 class OutboxTransactionalEventPublisherTest {
 
+    private static final Executor DIRECT_EXECUTOR = Runnable::run;
+
+    private FakeTransactionSupport transactionSupport;
+
     @BeforeEach
     void setUp() {
-        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.initSynchronization();
-        }
+        transactionSupport = new FakeTransactionSupport();
     }
 
     @AfterEach
     void tearDown() {
-        TransactionSynchronizationManager.setActualTransactionActive(false);
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.clearSynchronization();
-        }
+        transactionSupport.reset();
     }
 
     @Test
@@ -66,20 +63,39 @@ class OutboxTransactionalEventPublisherTest {
         InMemoryEventStore store = new InMemoryEventStore();
         OutboxTransactionalEventPublisher publisher = publisher(store, sendCalled);
 
-        TransactionSynchronizationManager.clearSynchronization();
-        TransactionSynchronizationManager.setActualTransactionActive(true);
-        try {
-            AtomicReference<CompletableFuture<SendResults>> captured = new AtomicReference<>();
-            assertThatCode(() -> captured.set(publisher.publish(TestEvent.create("no-sync"))))
-                    .doesNotThrowAnyException();
+        transactionSupport.beginTransaction();
+        transactionSupport.withoutSynchronization();
+        AtomicReference<CompletableFuture<SendResults>> captured = new AtomicReference<>();
+        assertThatCode(() -> captured.set(publisher.publish(TestEvent.create("no-sync"))))
+                .doesNotThrowAnyException();
 
-            assertThat(captured.get()).isNotNull();
-            assertThat(captured.get().isCompletedExceptionally()).isTrue();
-            assertThatThrownBy(captured.get()::join).hasCauseInstanceOf(EventPublisherException.class);
-            assertThat(sendCalled.get()).isFalse();
-        } finally {
-            TransactionSynchronizationManager.setActualTransactionActive(false);
-        }
+        assertThat(captured.get()).isNotNull();
+        assertThat(captured.get().isCompletedExceptionally()).isTrue();
+        assertThatThrownBy(captured.get()::join).hasCauseInstanceOf(EventPublisherException.class);
+        assertThat(sendCalled.get()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Should throw synchronously when callback registration fails, after Phase A persisted")
+    void shouldThrowSynchronouslyWhenRegistrationFails() {
+        AtomicBoolean sendCalled = new AtomicBoolean(false);
+        InMemoryEventStore store = new InMemoryEventStore();
+        OutboxTransactionalEventPublisher publisher = publisher(store, sendCalled);
+        TestEvent event = TestEvent.create("register-failure");
+
+        transactionSupport.beginTransaction();
+        transactionSupport.failRegistration();
+
+        // The outbox contract fails fast so the business transaction can roll
+        // back the intent row Phase A already persisted.
+        assertThatThrownBy(() -> publisher.publish(event))
+                .isInstanceOf(EventPublisherException.class)
+                .hasRootCauseInstanceOf(IllegalStateException.class);
+
+        assertThat(sendCalled.get()).isFalse();
+        assertThat(store.findById(event.eventId()))
+                .as("Phase A persisted the intent before registration failed")
+                .isPresent();
     }
 
     @Test
@@ -90,23 +106,17 @@ class OutboxTransactionalEventPublisherTest {
         OutboxTransactionalEventPublisher publisher = publisher(store, sendCalled);
         TestEvent event = TestEvent.create("tx");
 
-        TransactionSynchronizationManager.setActualTransactionActive(true);
-        try {
-            CompletableFuture<SendResults> future = publisher.publish(event);
+        transactionSupport.beginTransaction();
+        CompletableFuture<SendResults> future = publisher.publish(event);
 
-            // Outbox phase A persists durable intent in TX (status depends on lifecycle policy; TestEvent is PERSISTED by default).
-            assertThat(sendCalled.get()).isFalse();
-            assertThat(store.findById(event.eventId())).isPresent();
+        // Outbox phase A persists durable intent in TX (status depends on lifecycle policy; TestEvent is PERSISTED by default).
+        assertThat(sendCalled.get()).isFalse();
+        assertThat(store.findById(event.eventId())).isPresent();
 
-            for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
-                sync.afterCommit();
-            }
-            future.join();
+        transactionSupport.fireAfterCommit();
+        future.join();
 
-            assertThat(sendCalled.get()).isTrue();
-        } finally {
-            TransactionSynchronizationManager.setActualTransactionActive(false);
-        }
+        assertThat(sendCalled.get()).isTrue();
     }
 
     @Test
@@ -117,20 +127,14 @@ class OutboxTransactionalEventPublisherTest {
         OutboxTransactionalEventPublisher publisher = publisher(store, sendCalled);
         TestEvent event = TestEvent.create("rollback");
 
-        TransactionSynchronizationManager.setActualTransactionActive(true);
-        try {
-            CompletableFuture<SendResults> future = publisher.publish(event);
+        transactionSupport.beginTransaction();
+        CompletableFuture<SendResults> future = publisher.publish(event);
 
-            for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
-                sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
-            }
+        transactionSupport.fireAfterCompletion(TransactionSupport.CompletionStatus.ROLLED_BACK);
 
-            assertThat(sendCalled.get()).isFalse();
-            assertThat(future.isCompletedExceptionally()).isTrue();
-            assertThatThrownBy(future::join).hasCauseInstanceOf(EventPublisherException.class);
-        } finally {
-            TransactionSynchronizationManager.setActualTransactionActive(false);
-        }
+        assertThat(sendCalled.get()).isFalse();
+        assertThat(future.isCompletedExceptionally()).isTrue();
+        assertThatThrownBy(future::join).hasCauseInstanceOf(EventPublisherException.class);
     }
 
     @Test
@@ -145,30 +149,24 @@ class OutboxTransactionalEventPublisherTest {
         });
         TestEvent event = TestEvent.create("custom-executor");
 
-        TransactionSynchronizationManager.setActualTransactionActive(true);
-        try {
-            CompletableFuture<SendResults> future = publisher.publish(event);
+        transactionSupport.beginTransaction();
+        CompletableFuture<SendResults> future = publisher.publish(event);
 
-            for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
-                sync.afterCommit();
-            }
-            future.join();
+        transactionSupport.fireAfterCommit();
+        future.join();
 
-            assertThat(executorUsed)
-                    .as("After-commit dispatch must use the caller-supplied executor")
-                    .isTrue();
-            assertThat(sendCalled).isTrue();
-        } finally {
-            TransactionSynchronizationManager.setActualTransactionActive(false);
-        }
+        assertThat(executorUsed)
+                .as("After-commit dispatch must use the caller-supplied executor")
+                .isTrue();
+        assertThat(sendCalled).isTrue();
     }
 
-    private static OutboxTransactionalEventPublisher publisher(InMemoryEventStore store, AtomicBoolean sendCalled) {
-        return publisher(store, sendCalled, DbExecutors.executor("test-outbox-publisher"));
+    private OutboxTransactionalEventPublisher publisher(InMemoryEventStore store, AtomicBoolean sendCalled) {
+        return publisher(store, sendCalled, DIRECT_EXECUTOR);
     }
 
-    private static OutboxTransactionalEventPublisher publisher(InMemoryEventStore store, AtomicBoolean sendCalled,
-                                                               Executor deferredExecutor) {
+    private OutboxTransactionalEventPublisher publisher(InMemoryEventStore store, AtomicBoolean sendCalled,
+                                                        Executor deferredExecutor) {
         OutTransport transport = new OutTransport() {
             @Override
             public String name() {
@@ -185,6 +183,7 @@ class OutboxTransactionalEventPublisherTest {
         ChannelEventPublisher channelPublisher = new ChannelEventPublisher(List.of(channel));
         EventLifecyclePublisher lifecyclePublisher = new EventLifecyclePublisher(channelPublisher, store, "test-service");
         // Real wiring passes lifecyclePublisher as origin (dispatch chain already includes lifecycle).
-        return new OutboxTransactionalEventPublisher(lifecyclePublisher, lifecyclePublisher, deferredExecutor);
+        return new OutboxTransactionalEventPublisher(lifecyclePublisher, lifecyclePublisher,
+                deferredExecutor, transactionSupport);
     }
 }

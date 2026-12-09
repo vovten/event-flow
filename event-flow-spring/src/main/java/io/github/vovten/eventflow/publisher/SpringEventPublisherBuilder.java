@@ -247,11 +247,11 @@ public final class SpringEventPublisherBuilder extends EventPublisherBuilder<Spr
             if (outboxEnabled && lifecyclePublisher != null) {
                 log.debug("Applying outbox transactional decorator (persist in TX, dispatch after commit)");
                 result = new OutboxTransactionalEventPublisher(result, lifecyclePublisher,
-                        deferredExecutor("event-flow-outbox-publisher"));
+                        deferredExecutor("event-flow-outbox-publisher"), SpringTransactionSupport.INSTANCE);
             } else {
                 log.debug("Applying transactional decorator");
                 result = new TransactionalEventPublisher(result,
-                        deferredExecutor("event-flow-transactional-publisher"));
+                        deferredExecutor("event-flow-transactional-publisher"), SpringTransactionSupport.INSTANCE);
             }
         }
 
