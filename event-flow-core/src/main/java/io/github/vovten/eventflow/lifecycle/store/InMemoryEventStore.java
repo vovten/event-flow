@@ -14,7 +14,9 @@ import static java.util.stream.Collectors.toList;
  * In-memory implementation of {@link EventStore} backed by a {@link ConcurrentHashMap}.
  * <p>
  * Suitable for testing and single-JVM scenarios where persistence across restarts
- * is not required.
+ * is not required. Cursor pagination ({@link EventStore#findByStatusesAfterCursor})
+ * sorts the matching events on every call — acceptable at the scale this store
+ * targets; use the JDBC store for large datasets.
  *
  * @author Vladimir Aleshkov
  * @since 1.2.0
@@ -24,6 +26,18 @@ public class InMemoryEventStore implements EventStore {
     private static final Logger log = LoggerFactory.getLogger(InMemoryEventStore.class);
 
     private final Map<UUID, StoredEvent> store = new ConcurrentHashMap<>();
+
+    /**
+     * Keyset pagination order: {@code (updated_at, event_id)} with {@code event_id}
+     * compared as an unsigned 128-bit value. Databases compare UUID columns
+     * byte-wise ({@code BINARY(16)} written big-endian by StoredEventMapper, or
+     * native UUID), where the unsigned order differs from {@code UUID.compareTo}
+     * for UUIDs with the high bit set; a signed comparator would page tied
+     * timestamps differently than the JDBC stores.
+     */
+    private static final Comparator<StoredEvent> KEYSET_ORDER =
+            Comparator.comparing(StoredEvent::updatedAt)
+                    .thenComparing(StoredEvent::eventId, InMemoryEventStore::compareUuidUnsigned);
 
     @Override
     public String getType() {
@@ -134,6 +148,43 @@ public class InMemoryEventStore implements EventStore {
                 .filter(e -> e.updatedAt().isBefore(before))
                 .limit(batchSize)
                 .collect(toList());
+    }
+
+    @Override
+    public List<StoredEvent> findByStatusesAfterCursor(List<EventStatus> statuses, Instant before,
+                                                       Instant afterUpdated, UUID afterEventId,
+                                                       int batchSize) {
+        if (statuses.isEmpty() || batchSize <= 0) {
+            return List.of();
+        }
+        Set<EventStatus> statusSet = EnumSet.copyOf(statuses);
+        return store.values().stream()
+                .filter(e -> statusSet.contains(e.status()))
+                .filter(e -> e.updatedAt().isBefore(before))
+                .filter(e -> afterUpdated == null || afterEventId == null
+                        || e.updatedAt().isAfter(afterUpdated)
+                        || (e.updatedAt().equals(afterUpdated)
+                            && compareUuidUnsigned(e.eventId(), afterEventId) > 0))
+                .sorted(KEYSET_ORDER)
+                .limit(batchSize)
+                .collect(toList());
+    }
+
+    /**
+     * Compares two UUIDs as unsigned 128-bit values: most significant bits
+     * first, then least significant bits. Matches the byte-wise order
+     * databases use for UUID columns, unlike the signed {@code UUID.compareTo}.
+     *
+     * @param left  first UUID
+     * @param right second UUID
+     * @return negative, zero, or positive as {@code left} is unsigned-before,
+     *         equal to, or unsigned-after {@code right}
+     */
+    private static int compareUuidUnsigned(UUID left, UUID right) {
+        int byMostSigBits = Long.compareUnsigned(left.getMostSignificantBits(), right.getMostSignificantBits());
+        return byMostSigBits != 0
+                ? byMostSigBits
+                : Long.compareUnsigned(left.getLeastSignificantBits(), right.getLeastSignificantBits());
     }
 
     @Override

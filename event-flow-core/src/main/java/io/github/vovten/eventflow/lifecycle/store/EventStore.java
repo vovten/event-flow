@@ -151,6 +151,49 @@ public interface EventStore {
     List<StoredEvent> findByStatuses(List<EventStatus> statuses, Instant before, int batchSize);
 
     /**
+     * Finds the next page of events with the given statuses updated before
+     * {@code before}, ordered by {@code (updated_at, event_id)} ascending and
+     * strictly after the cursor {@code (afterUpdated, afterEventId)}.
+     * <p>
+     * Paginated scans such as {@code EventCleanupScheduler} must be able to
+     * continue past a page whose events are all skipped: without a cursor, a
+     * fully-skipped oldest page repeats on every query and starves the
+     * deletable events behind it (head-of-line blocking).
+     * <p>
+     * Pass {@code null} for both cursor components to fetch the first page.
+     * Every page — the first one included — is ordered by
+     * {@code (updated_at, event_id)} ascending, so events sharing the same
+     * {@code updated_at} are never deferred across a page boundary. The
+     * {@code event_id} tie-break must follow the database-native unsigned
+     * byte order of UUID columns; in-memory stores must match it.
+     * <p>
+     * The default implementation throws {@link UnsupportedOperationException};
+     * stores backing paginated scans must override it. {@code EventCleanupScheduler}
+     * detects that case and falls back to the non-paginated scan, so custom
+     * stores keep working with the pre-2.0.0 behavior (including head-of-line
+     * blocking on fully blocked batches).
+     *
+     * @param statuses     statuses to search for (must not be null or empty)
+     * @param before       return events updated before this time
+     * @param afterUpdated cursor: {@code updated_at} of the last event of the
+     *                     previous page, or {@code null} for the first page
+     * @param afterEventId cursor: {@code event_id} of the last event of the
+     *                     previous page, or {@code null} for the first page
+     * @param batchSize    maximum number of events to return
+     * @return matching events strictly after the cursor, at most
+     *         {@code batchSize} (never null)
+     * @throws UnsupportedOperationException if the store does not support
+     *         cursor pagination
+     * @since 2.0.0
+     */
+    default List<StoredEvent> findByStatusesAfterCursor(List<EventStatus> statuses, Instant before,
+                                                        Instant afterUpdated, UUID afterEventId,
+                                                        int batchSize) {
+        throw new UnsupportedOperationException(
+                "findByStatusesAfterCursor is not supported by " + getClass().getName());
+    }
+
+    /**
      * Finds events with given statuses, updated before {@code before}, that
      * belong to {@code service}, limited to {@code batchSize} results.
      * <p>

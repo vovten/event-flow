@@ -70,6 +70,7 @@ public class JdbcEventStore implements EventStore {
     private final String markForRetrySql;
     private final String selectManualRetryFlaggedSql;
     private final Map<Set<EventStatus>, String> selectByStatusesCache = new ConcurrentHashMap<>();
+    private final Map<Set<EventStatus>, String> selectByStatusesAfterCursorCache = new ConcurrentHashMap<>();
     private final Map<Set<EventStatus>, String> selectByStatusesAndServiceCache = new ConcurrentHashMap<>();
     private final Map<Set<EventStatus>, String> selectRetryableEventsCache = new ConcurrentHashMap<>();
     private final Map<Set<EventStatus>, String> deleteByStatusesCache = new ConcurrentHashMap<>();
@@ -553,6 +554,35 @@ public class JdbcEventStore implements EventStore {
     }
 
     @Override
+    public List<StoredEvent> findByStatusesAfterCursor(List<EventStatus> statuses, Instant before,
+                                                       Instant afterUpdated, UUID afterEventId,
+                                                       int batchSize) {
+        if (statuses.isEmpty() || batchSize <= 0) {
+            return List.of();
+        }
+        if (afterUpdated == null || afterEventId == null) {
+            // First page: the plain status query, already ordered by (updated_at, event_id).
+            return findByStatuses(statuses, before, batchSize);
+        }
+        String sql = selectByStatusesAfterCursorCache.computeIfAbsent(Set.copyOf(statuses), key ->
+                sqlDialect.selectByStatusesAfterCursorStatement(key.size()).formatted(tableName));
+        try (Connection conn = dataSource.getConnection();
+                PreparedStatement ps = conn.prepareStatement(sql)) {
+            int index = 1;
+            mapper.setStatusCodes(ps, statuses);
+            index += statuses.size();
+            mapper.setBeforeTimestamp(ps, index++, before);
+            mapper.setBeforeTimestamp(ps, index++, afterUpdated);
+            mapper.setBeforeTimestamp(ps, index++, afterUpdated);
+            mapper.setUuid(ps, index++, afterEventId);
+            ps.setInt(index, batchSize);
+            return mapResultList(ps);
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to find events by statuses after cursor: " + statuses, e);
+        }
+    }
+
+    @Override
     public List<StoredEvent> findByStatusesAndService(List<EventStatus> statuses, Instant before,
                                                        int batchSize, String service) {
         Objects.requireNonNull(service, "service must not be null");
@@ -634,7 +664,7 @@ public class JdbcEventStore implements EventStore {
     }
 
     @Override
-    public int deleteByIds(java.util.Collection<UUID> eventIds) {
+    public int deleteByIds(Collection<UUID> eventIds) {
         if (eventIds == null || eventIds.isEmpty()) {
             return 0;
         }

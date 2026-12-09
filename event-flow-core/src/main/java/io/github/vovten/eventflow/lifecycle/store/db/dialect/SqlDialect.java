@@ -317,11 +317,45 @@ public interface SqlDialect {
     /**
      * SELECT by multiple statuses with cutoff and limit.
      * The caller fills status placeholders before the cutoff and limit.
+     * <p>
+     * Results are ordered by {@code (updated_at, event_id)} ascending: the
+     * {@code event_id} tie-break makes the order deterministic when timestamps
+     * are equal and keeps the first page consistent with
+     * {@link #selectByStatusesAfterCursorStatement(int)}, so keyset pagination
+     * never skips or repeats events at page boundaries.
      *
      * @param statusCount number of status values for the IN clause
      * @return SELECT SQL with {@code ?} placeholders for statuses, cutoff, and limit
      */
     String selectByStatusesStatement(int statusCount);
+
+    /**
+     * SELECT by multiple statuses with cutoff, keyset cursor and limit.
+     * The caller fills status placeholders, the cutoff, the cursor
+     * ({@code updated_at}, then {@code event_id}) and the limit.
+     * <p>
+     * The result is ordered by {@code (updated_at, event_id)} ascending so a
+     * caller can page strictly past {@code (afterUpdated, afterEventId)}. The
+     * cursor comparison uses the database-native ordering of {@code event_id}
+     * (native UUID, {@code BINARY(16)} or {@code RAW(16)} depending on the
+     * dialect), which is consistent with the {@code ORDER BY} of the same
+     * statement.
+     *
+     * @param statusCount number of status values for the IN clause
+     * @return SELECT SQL with {@code ?} placeholders for statuses, cutoff,
+     *         cursor and limit
+     * @since 2.0.0
+     */
+    default String selectByStatusesAfterCursorStatement(int statusCount) {
+        String placeholders = statusCount <= 0 ? "" : "?" + ", ?".repeat(statusCount - 1);
+        return "SELECT event_id, event_type, service, payload, channels, process_id,"
+                + " status, retry_count, retry, created_at, updated_at, error_details"
+                + " FROM %s"
+                + " WHERE status IN (" + placeholders + ") AND updated_at < ?"
+                + " AND (updated_at > ? OR (updated_at = ? AND event_id > ?))"
+                + " ORDER BY updated_at ASC, event_id ASC"
+                + " " + limitClause();
+    }
 
     /**
      * SELECT by multiple statuses with a mandatory service filter, cutoff, and

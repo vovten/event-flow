@@ -131,6 +131,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A lifecycle-store update failure is logged without failing an otherwise successful publish future.
 - `ResolvedRetryPolicy` rejects a non-positive `initialDelay`, so a zero-delay policy fails fast at startup.
 - `KafkaOffsetCommitter` bounds every `commitSync` call by the configured commit timeout; a timed-out commit is retried on the next loop iteration.
+- `EventCleanupScheduler` paginates terminal-event deletion by the `(updated_at, event_id)` keyset cursor (`EventStore.findByStatusesAfterCursor`, DEF-31): fully blocked batches no longer starve the deletable events behind them (head-of-line blocking), tied `updated_at` values are tie-broken by `event_id` in the same unsigned byte order in `JdbcEventStore` and `InMemoryEventStore` (no skipped or duplicated events across pages; the signed `UUID.compareTo` divergence is gone), and a single cycle is bounded by a per-cycle scan limit. UUID tie-break order is verified on H2 (native UUID byte order); MySQL/MSSQL/Oracle rely on the big-endian `BINARY(16)`/`RAW(16)` encoding and PostgreSQL on native UUID byte order. Custom `EventStore` implementations that do not override `findByStatusesAfterCursor` fall back to the pre-2.0.0 non-paginated scan (with a warning log).
 
 ## [1.3.1] - 2026-10-19
 
