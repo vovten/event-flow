@@ -72,7 +72,7 @@ public final class Envelope<T> implements TraceableEvent {
         this.occurredAt = Objects.requireNonNull(occurredAt, "occurredAt must not be null");
         this.payload = requirePayload(payload);
         this.metadata = metadata != null ? Map.copyOf(metadata) : Map.of();
-        this.channels = resolveChannels(payload);
+        this.channels = EventMetadataResolver.resolveChannels(payload);
     }
 
     /**
@@ -102,7 +102,7 @@ public final class Envelope<T> implements TraceableEvent {
         this.occurredAt = Objects.requireNonNull(occurredAt, "occurredAt must not be null");
         this.payload = requirePayload(payload);
         this.metadata = metadata != null ? Map.copyOf(metadata) : Map.of();
-        this.channels = resolveChannels(payload, channels);
+        this.channels = EventMetadataResolver.resolveChannels(payload, channels);
     }
 
     /**
@@ -350,31 +350,5 @@ public final class Envelope<T> implements TraceableEvent {
             throw new IllegalArgumentException("payload must not be an Envelope");
         }
         return payload;
-    }
-
-    /**
-     * Resolves channels from the payload when no explicit channels were given,
-     * delegating to {@link EventMetadataResolver} (annotation → interface override → internal).
-     *
-     * @param payload the wrapped payload (must not be null)
-     * @param <T>     the payload type
-     * @return immutable, non-null list of channel classes
-     */
-    private static <T> List<Class<? extends EventChannel>> resolveChannels(T payload) {
-        return EventMetadataResolver.resolveChannels(payload);
-    }
-
-    /**
-     * Resolves channels, honouring explicit channels first, otherwise delegating
-     * to {@link EventMetadataResolver}: explicit → annotation → interface override → internal.
-     *
-     * @param payload  the wrapped payload (must not be null)
-     * @param explicit explicitly specified channels, may be null or empty
-     * @param <T>      the payload type
-     * @return immutable, non-null list of channel classes
-     */
-    private static <T> List<Class<? extends EventChannel>> resolveChannels(
-            T payload, List<Class<? extends EventChannel>> explicit) {
-        return EventMetadataResolver.resolveChannels(payload, explicit);
     }
 }
