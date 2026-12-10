@@ -4,6 +4,7 @@ import io.github.vovten.eventflow.autoconfig.EventFlowProperties;
 import io.github.vovten.eventflow.autoconfig.transport.OutTransportFactory;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.publisher.EventPublisher;
+import io.github.vovten.eventflow.publisher.OutboxMode;
 import io.github.vovten.eventflow.registry.EventHandlerRegistry;
 import io.github.vovten.eventflow.publisher.SpringEventPublisherBuilder;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
@@ -23,6 +24,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 
 import java.util.List;
 import java.util.Map;
@@ -128,9 +130,11 @@ public class PublisherConfiguration {
      * @param dbTaskExecutor      shared executor for blocking publisher database tasks
      * @param ackWriteBatcherProvider optional batcher for ack and publish-result writes
      * @return configured event publisher
-     * @throws IllegalStateException if lifecycle is enabled but service-name is not configured
+     * @throws IllegalStateException if lifecycle is enabled but service-name is not configured,
+     *         or {@code outbox-mode=polling} lacks its lifecycle/delivery-retry prerequisites
      */
     @Bean
+    @Primary
     @ConditionalOnMissingBean(name = "eventPublisher")
     @ConditionalOnProperty(prefix = "event-flow.publisher", name = "enabled", havingValue = "true")
     public EventPublisher eventPublisher(List<EventChannel> eventChannels,
@@ -159,11 +163,91 @@ public class PublisherConfiguration {
         }
         logInfo(eventChannels);
         EventFlowProperties.PublisherConfig publisherConfig = properties.getPublisher();
+        validateOutboxConfiguration(publisherConfig);
+        var retry = publisherConfig.getRetry();
 
-        // Use Spring-aware builder
+        SpringEventPublisherBuilder builder = basePublisherBuilder(eventChannels, publisherConfig,
+                eventStore, lifecycleRepository, lifecycleResolver, dbTaskExecutor,
+                ackWriteBatcherProvider.getIfAvailable());
+        if (publisherConfig.isTransactional()) {
+            builder.transactional();
+        }
+        builder.outboxEnabled(publisherConfig.isOutboxEnabled());
+        builder.outboxMode(publisherConfig.getOutboxMode());
+        EventPublisher publisher = builder.build();
+
+        log.info("Built EventPublisher with configuration: channels={}, retry={}, lifecycle={}, customDecorators={}",
+                eventChannels.size(),
+                retry.isEnabled() ? "enabled" : "disabled",
+                publisherConfig.getLifecycle().isEnabled() ? "enabled" : "disabled",
+                "0"
+        );
+        return publisher;
+    }
+
+    /**
+     * Creates the dispatch-capable publisher used by the retry schedulers in
+     * {@code outbox-mode=polling}.
+     * <p>
+     * The application-facing publisher in polling mode is
+     * {@link io.github.vovten.eventflow.publisher.PersistOnlyEventPublisher}: handing
+     * it to the schedulers would make them re-persist stored events instead of
+     * dispatching them. This bean builds the full dispatch chain (channels, retry,
+     * logging, lifecycle) without any transaction wrapper — schedulers run outside
+     * business transactions and must dispatch, not persist.
+     *
+     * @param eventChannels           configured channel beans
+     * @param eventStore              optional event store for lifecycle publishing
+     * @param lifecycleRepository     optional transactional lifecycle repository
+     * @param lifecycleResolver       optional custom lifecycle resolver
+     * @param dbTaskExecutor          shared executor for blocking publisher database tasks
+     * @param ackWriteBatcherProvider optional batcher for ack and publish-result writes
+     * @return the dispatch-capable publisher for relay re-publishing
+     */
+    @Bean
+    @ConditionalOnMissingBean(name = "dispatchEventPublisher")
+    @ConditionalOnProperty(prefix = "event-flow.publisher", name = "outbox-mode", havingValue = "polling")
+    public EventPublisher dispatchEventPublisher(List<EventChannel> eventChannels,
+                                                 @Autowired(required = false) EventStore eventStore,
+                                                 @Autowired(required = false) LifecycleRepository lifecycleRepository,
+                                                 @Autowired(required = false) LifecycleResolver lifecycleResolver,
+                                                 BlockingTaskExecutor dbTaskExecutor,
+                                                 ObjectProvider<AckWriteBatcher> ackWriteBatcherProvider) {
+        logInfo(eventChannels);
+        // No transactional/outbox decoration: schedulers run outside business
+        // transactions and need the plain dispatch chain.
+        return basePublisherBuilder(eventChannels, properties.getPublisher(),
+                eventStore, lifecycleRepository, lifecycleResolver, dbTaskExecutor,
+                ackWriteBatcherProvider.getIfAvailable()).build();
+    }
+
+    /**
+     * Assembles the publisher builder chain shared by the application-facing and the
+     * dispatch-capable publishers: channels, database executor, ack batcher, resolver,
+     * publish retry, logging and lifecycle-awareness. Transactional/outbox decoration
+     * is intentionally left to the caller — only the application-facing publisher may
+     * carry it; the dispatch chain must stay a plain dispatch chain.
+     *
+     * @param eventChannels       configured channels
+     * @param publisherConfig     publisher configuration
+     * @param eventStore          lifecycle store, or null when lifecycle is disabled
+     * @param lifecycleRepository transactional lifecycle repository, or null
+     * @param lifecycleResolver   custom lifecycle resolver, or null
+     * @param dbTaskExecutor      shared executor for blocking database tasks
+     * @param ackWriteBatcher     optional ack/publish-result batcher
+     * @return the configured builder, without transactional decoration
+     * @throws IllegalStateException if lifecycle is enabled but service-name is not configured
+     */
+    private SpringEventPublisherBuilder basePublisherBuilder(List<EventChannel> eventChannels,
+                                                             EventFlowProperties.PublisherConfig publisherConfig,
+                                                             EventStore eventStore,
+                                                             LifecycleRepository lifecycleRepository,
+                                                             LifecycleResolver lifecycleResolver,
+                                                             BlockingTaskExecutor dbTaskExecutor,
+                                                             AckWriteBatcher ackWriteBatcher) {
         SpringEventPublisherBuilder builder = SpringEventPublisherBuilder.create(eventChannels);
         builder.dbTaskExecutor(dbTaskExecutor);
-        builder.publishResultBatcher(ackWriteBatcherProvider.getIfAvailable());
+        builder.publishResultBatcher(ackWriteBatcher);
 
         // Apply a custom lifecycle resolver when the application declares one
         if (lifecycleResolver != null) {
@@ -178,18 +262,11 @@ public class PublisherConfiguration {
                     retry.getMultiplier(), retry.getJitter());
         }
 
-        // Apply transactional if enabled
-        if (publisherConfig.isTransactional()) {
-            builder.transactional();
-            builder.outboxEnabled(publisherConfig.isOutboxEnabled());
-        }
-
         // Apply logging if enabled
         var loggingConfig = publisherConfig.getLogging();
         if (loggingConfig.isEnabled()) {
             builder.loggable(loggingConfig.getMaxPayloadLength(),
-                    Set.copyOf(loggingConfig.getExcludedEvents()),
-                    loggingConfig.getLogLevels());
+                    Set.copyOf(loggingConfig.getExcludedEvents()), loggingConfig.getLogLevels());
         }
 
         // Apply lifecycle-aware publishing via the builder.
@@ -220,16 +297,58 @@ public class PublisherConfiguration {
             }
             builder.service(service);
         }
+        return builder;
+    }
 
-        EventPublisher publisher = builder.build();
-
-        log.info("Built EventPublisher with configuration: channels={}, retry={}, lifecycle={}, customDecorators={}",
-                eventChannels.size(),
-                retry.isEnabled() ? "enabled" : "disabled",
-                publisherConfig.getLifecycle().isEnabled() ? "enabled" : "disabled",
-                "0"
-        );
-        return publisher;
+    /**
+     * Validates the outbox configuration at startup.
+     * <p>
+     * {@code outbox-mode=polling} is an explicit choice that cannot function without
+     * its prerequisites: a missing lifecycle store or delivery retry would silently
+     * stop delivering events, so those combinations fail fast. Degraded immediate-mode
+     * configurations keep working (default configurations must not break startup) and
+     * are reported as warnings instead.
+     *
+     * @param publisherConfig publisher configuration to validate
+     * @throws IllegalStateException when polling mode lacks the lifecycle store or
+     *         the delivery-retry relay it depends on
+     */
+    private void validateOutboxConfiguration(EventFlowProperties.PublisherConfig publisherConfig) {
+        var lifecycleConfig = publisherConfig.getLifecycle();
+        var retryConfig = lifecycleConfig.getRetry();
+        if (publisherConfig.getOutboxMode() == OutboxMode.POLLING) {
+            if (!publisherConfig.isOutboxEnabled()) {
+                log.warn("event-flow.publisher.outbox-mode=polling is ignored: "
+                        + "event-flow.publisher.outbox-enabled=false disables outbox publishing");
+            } else {
+                if (!lifecycleConfig.isEnabled()) {
+                    throw new IllegalStateException(
+                            "event-flow.publisher.outbox-mode=polling requires "
+                                    + "event-flow.publisher.lifecycle.enabled=true: persist-only publishing "
+                                    + "writes the relay's rows through the lifecycle store");
+                }
+                if (!retryConfig.getDelivery().isEnabled()) {
+                    throw new IllegalStateException(
+                            "event-flow.publisher.outbox-mode=polling requires "
+                                    + "event-flow.publisher.lifecycle.retry.delivery.enabled=true: "
+                                    + "in polling mode the delivery retry scheduler is the only delivery path");
+                }
+            }
+        }
+        if (publisherConfig.isTransactional() && publisherConfig.isOutboxEnabled()
+                && !lifecycleConfig.isEnabled()) {
+            log.warn("event-flow.publisher.outbox-enabled=true has no effect: "
+                    + "event-flow.publisher.lifecycle.enabled=false — the publisher falls back to "
+                    + "plain transactional deferral without durable intent in the business transaction");
+        }
+        boolean outboxEffective = publisherConfig.isTransactional() && publisherConfig.isOutboxEnabled()
+                && lifecycleConfig.isEnabled();
+        if (outboxEffective && !retryConfig.getDelivery().isEnabled()
+                && !retryConfig.getProcessing().isEnabled()) {
+            log.warn("Crash-window insurance is off: neither delivery nor processing retry is enabled — "
+                    + "events persisted in the business transaction but not dispatched before a crash "
+                    + "will not be recovered");
+        }
     }
 
     private static void logInfo(List<EventChannel> eventChannels) {

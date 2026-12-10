@@ -10,6 +10,7 @@ import org.slf4j.LoggerFactory;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executor;
 
@@ -44,6 +45,8 @@ import java.util.concurrent.Executor;
  *   <li>{@link RetryEventPublisher} (if enabled)</li>
  *   <li>{@link LoggingEventPublisher} (if enabled)</li>
  *   <li>{@link TransactionalEventPublisher} (if enabled) — always outermost</li>
+ *   <li>{@link PersistOnlyEventPublisher} ({@link OutboxMode#POLLING}) — replaces the
+ *       transactional decorator: persists in the business transaction, the relay delivers</li>
  * </ol>
  * <p>
  * <b>Important: Transactional publishing limitations</b>
@@ -63,6 +66,7 @@ public final class SpringEventPublisherBuilder extends EventPublisherBuilder<Spr
 
     private boolean transactional = false;
     private boolean outboxEnabled = true;
+    private OutboxMode outboxMode = OutboxMode.IMMEDIATE;
     private boolean loggable = false;
     private int logMaxPayloadLength = 500;
     private Set<String> logExcludedEventTypes = Collections.emptySet();
@@ -146,6 +150,24 @@ public final class SpringEventPublisherBuilder extends EventPublisherBuilder<Spr
     }
 
     /**
+     * Sets the transactional outbox delivery strategy.
+     * <p>
+     * {@link OutboxMode#POLLING} wraps the lifecycle chain in
+     * {@link PersistOnlyEventPublisher}: publishing persists the intent inside
+     * the business transaction and the relay delivers committed rows — no
+     * transaction callback is used. Default is {@link OutboxMode#IMMEDIATE}
+     * (dispatch after commit).
+     *
+     * @param mode the outbox delivery strategy (must not be null)
+     * @return this builder
+     * @since 2.0.0
+     */
+    public SpringEventPublisherBuilder outboxMode(OutboxMode mode) {
+        this.outboxMode = Objects.requireNonNull(mode, "outboxMode must not be null");
+        return this;
+    }
+
+    /**
      * Sets the shared executor used for blocking publisher-side database work.
      * <p>
      * The executor is used both for lifecycle-store updates and for
@@ -222,9 +244,10 @@ public final class SpringEventPublisherBuilder extends EventPublisherBuilder<Spr
     @Override
     protected EventPublisher decorateBeforeLifecycle(EventPublisher publisher) {
         EventPublisher result = publisher;
-        // For transactional+lifecycle outbox, keep logging on the dispatch chain (after commit)
-        // but do NOT apply TransactionalEventPublisher here (outbox decorator will be outermost).
-        if (loggable && transactional && outboxEnabled && isLifecycleConfigured()) {
+        // For transactional+lifecycle outbox (both modes), keep logging on the dispatch
+        // chain so actual deliveries are logged; the persist-only POLLING chain routes
+        // its dispatches through the same place.
+        if (loggingOnDispatchChain()) {
             log.debug("Applying logging decorator before lifecycle for outbox dispatch chain (maxPayloadLength={}, excludedEvents={})",
                     logMaxPayloadLength, logExcludedEventTypes);
             result = new LoggingEventPublisher(result, logMaxPayloadLength, logExcludedEventTypes, logLevels);
@@ -236,13 +259,16 @@ public final class SpringEventPublisherBuilder extends EventPublisherBuilder<Spr
     protected EventPublisher decorate(EventPublisher publisher) {
         EventPublisher result = publisher;
 
-        if (loggable && !(transactional && outboxEnabled && isLifecycleConfigured())) {
+        if (loggable && !loggingOnDispatchChain()) {
             log.debug("Applying logging decorator with maxPayloadLength={}, excludedEvents={}",
                     logMaxPayloadLength, logExcludedEventTypes);
             result = new LoggingEventPublisher(result, logMaxPayloadLength, logExcludedEventTypes, logLevels);
         }
 
-        if (transactional) {
+        if (outboxMode == OutboxMode.POLLING && outboxEnabled && getLifecyclePublisher() != null) {
+            log.debug("Applying persist-only outbox decorator (the relay delivers committed rows)");
+            result = new PersistOnlyEventPublisher(getLifecyclePublisher());
+        } else if (transactional) {
             EventLifecyclePublisher lifecyclePublisher = getLifecyclePublisher();
             if (outboxEnabled && lifecyclePublisher != null) {
                 log.debug("Applying outbox transactional decorator (persist in TX, dispatch after commit)");
@@ -256,6 +282,21 @@ public final class SpringEventPublisherBuilder extends EventPublisherBuilder<Spr
         }
 
         return result;
+    }
+
+    /**
+     * Whether logging belongs on the dispatch chain (inside the lifecycle wrapper)
+     * instead of wrapping the application-facing publisher. Both outbox modes move
+     * delivery away from the {@code publish()} call site — IMMEDIATE to the
+     * after-commit callback, POLLING to the relay — so logging at the call site
+     * would report persists or scheduling as publications. The dispatch chain logs
+     * what actually reaches the transports.
+     *
+     * @return {@code true} when the logging decorator wraps the pre-lifecycle chain
+     */
+    private boolean loggingOnDispatchChain() {
+        return loggable && outboxEnabled && isLifecycleConfigured()
+                && (transactional || outboxMode == OutboxMode.POLLING);
     }
 
     private Executor deferredExecutor(String threadPrefix) {
@@ -272,9 +313,10 @@ public final class SpringEventPublisherBuilder extends EventPublisherBuilder<Spr
     @Override
     public EventPublisher buildAndLog() {
         EventPublisher publisher = build();
-        log.info("Built SpringEventPublisher with configuration: channels={}, transactional={}, loggable={}, retry={}",
+        log.info("Built SpringEventPublisher with configuration: channels={}, transactional={}, outboxMode={}, loggable={}, retry={}",
                 getChannelsSize(),
                 transactional,
+                outboxMode,
                 loggable,
                 getRetryConfig() != null ? "enabled" : "disabled"
         );
