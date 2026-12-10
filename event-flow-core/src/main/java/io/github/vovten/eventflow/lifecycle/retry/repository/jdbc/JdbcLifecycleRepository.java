@@ -354,16 +354,19 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
                         EventStatus.PUBLISHED, null))
                 .toList();
         int[] counts = eventStore.transitionStatusBatch(conn, transitions);
+        List<UUID> unknown = new ArrayList<>();
         int applied = 0;
         for (int i = 0; i < counts.length; i++) {
             if (counts[i] > 0) {
                 applied++;
             } else {
+                unknown.add(writes.get(i).eventId());
                 log.debug("Ignoring late publish success for event {}: "
                                 + "status is already newer or terminal",
                         writes.get(i).eventId());
             }
         }
+        logUnknownAcks(conn, unknown);
         return applied;
     }
 
@@ -378,6 +381,7 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
                 .toList();
         int[] counts = eventStore.transitionStatusBatch(conn, transitions);
         List<RetryKey> completed = new ArrayList<>(writes.size() * 2);
+        List<UUID> unknown = new ArrayList<>();
         int applied = 0;
         for (int i = 0; i < writes.size(); i++) {
             if (counts[i] > 0) {
@@ -385,10 +389,38 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
                 UUID eventId = writes.get(i).eventId();
                 completed.add(new RetryKey(eventId, RetryKind.DELIVERY));
                 completed.add(new RetryKey(eventId, RetryKind.PROCESSING));
+            } else {
+                unknown.add(writes.get(i).eventId());
             }
         }
         retryStore.completeBatch(conn, completed);
+        logUnknownAcks(conn, unknown);
         return applied;
+    }
+
+    /**
+     * Reports ack writes that could not be applied because the event does not
+     * exist at all, mirroring the log message of the non-batched ack paths.
+     * <p>
+     * A rejected transition alone is not enough to call the ack unknown: the
+     * event may simply be in a newer or terminal status. Only the absence of
+     * the row is reported, so the lookup is limited to the rejected ids and
+     * the happy path issues no extra query.
+     *
+     * @param conn        active transaction connection
+     * @param rejectedIds event ids whose transition matched no row
+     * @throws SQLException on JDBC error
+     */
+    private void logUnknownAcks(Connection conn, List<UUID> rejectedIds) throws SQLException {
+        if (rejectedIds.isEmpty()) {
+            return;
+        }
+        Set<UUID> known = eventStore.findServicesByIds(conn, rejectedIds).keySet();
+        for (UUID eventId : rejectedIds) {
+            if (!known.contains(eventId)) {
+                log.info("Ignoring ack for unknown event: {}", eventId);
+            }
+        }
     }
 
     private int applyAcceptedWrites(Connection conn, List<AcceptedWrite> writes,
@@ -413,6 +445,8 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
             if (counts[i] > 0 || currentServices.containsKey(eventId)) {
                 processed++;
                 completed.add(new RetryKey(eventId, RetryKind.DELIVERY));
+            } else {
+                log.info("Ignoring ack for unknown event: {}", eventId);
             }
         }
         retryStore.completeBatch(conn, completed);

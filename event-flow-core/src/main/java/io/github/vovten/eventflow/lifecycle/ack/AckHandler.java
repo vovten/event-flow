@@ -260,6 +260,7 @@ public final class AckHandler implements EventSubscriber {
         }
         int processingAttempt = processingAttempt(ack);
         if (!options.processingEnabled()) {
+            awaitPendingWrites(ack.originalEventId());
             boolean applied = lifecycleRepository.tryOnProcessingDisabled(
                     ack.originalEventId(), ack.errorType(), ack.error());
             if (!applied) {
@@ -279,6 +280,7 @@ public final class AckHandler implements EventSubscriber {
         boolean retryable = ack.retryable()
                 && processingAttempt <= options.maxProcessingRetries();
         Instant nextAttemptAt = retryable ? nextAttemptAt(ack) : Instant.now();
+        awaitPendingWrites(ack.originalEventId());
         boolean applied = lifecycleRepository.tryOnProcessingFailed(
                 ack.originalEventId(), serviceName, processingAttempt,
                 retryable, nextAttemptAt, ack.policyName(), ack.errorType(), ack.error());
@@ -294,6 +296,38 @@ public final class AckHandler implements EventSubscriber {
 
     private int processingAttempt(FailureAck ack) {
         return ack.retryKind() == RetryKind.DELIVERY ? 1 : ack.attempt();
+    }
+
+    /**
+     * Applies the batched writes already queued for the event before a
+     * synchronous {@code FAILED} transition.
+     * <p>
+     * A {@code FailureAck} is applied synchronously while publish results and
+     * consumer acknowledgments may still sit in the {@link AckWriteBatcher}
+     * queue. Their conditional updates accept {@code FAILED} as a source status
+     * (a delivery retry legitimately republishes a failed event), so a queued
+     * {@code PublishedWrite} flushed after the failure would silently move the
+     * event back to {@code PUBLISHED} — and a queued {@code AcceptedWrite}
+     * would then push it to {@code ACCEPTED}, hiding the failure entirely.
+     * Waiting for the barrier restores the intended order: queued writes are
+     * applied first, the failure last.
+     * <p>
+     * Only the failure path needs this: {@code HANDLED} and {@code DEAD} are
+     * not accepted as source statuses by any batched write, so a late flush
+     * cannot revert them.
+     * <p>
+     * The wait is best-effort and deliberately fails open: when the barrier
+     * cannot be reached (timeout, interruption or a call from the batcher
+     * worker thread) the {@code FAILED} transition still proceeds, so a write
+     * that is flushed late may still revert it. Blocking the ack path
+     * indefinitely is worse than tolerating this narrow residual race.
+     *
+     * @param eventId the event about to be marked {@code FAILED}
+     */
+    private void awaitPendingWrites(UUID eventId) {
+        if (batcher != null) {
+            batcher.drain(eventId);
+        }
     }
 
     private Instant nextAttemptAt(FailureAck ack) {

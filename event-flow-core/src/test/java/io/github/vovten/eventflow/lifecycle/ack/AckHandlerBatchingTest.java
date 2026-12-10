@@ -140,6 +140,27 @@ class AckHandlerBatchingTest {
         }
     }
 
+    @Test
+    @DisplayName("Should apply queued publish and acceptance writes before a synchronous failure")
+    void shouldDrainQueuedWritesBeforeFailure() {
+        UUID eventId = saveEvent();
+        LifecycleRepository repository = new InMemoryLifecycleRepository(eventStore, retryStore);
+        try (AckWriteBatcher batcher = new AckWriteBatcher(repository,
+                new AckDbBatchingOptions(100, Duration.ofMillis(30_000), 100, 1))) {
+            AckHandler handler = new AckHandler(repository, retryStore, SERVICE, options(), batcher);
+
+            // A queued publish result accepts FAILED as a source status, so a
+            // late flush would move the event back to PUBLISHED and the queued
+            // acceptance would then finish on ACCEPTED.
+            batcher.submit(new PublishedWrite(eventId, "test.TestEvent", 1));
+            handler.onEvent(acceptedAck(eventId, SERVICE));
+            handler.onEvent(failureAck(eventId, SERVICE, true));
+
+            assertThat(status(eventId)).isEqualTo(EventStatus.FAILED);
+        }
+        assertThat(status(eventId)).isEqualTo(EventStatus.FAILED);
+    }
+
     private AckWriteBatcher batcher(LifecycleRepository repository) {
         return new AckWriteBatcher(repository,
                 new AckDbBatchingOptions(100, Duration.ofMillis(10), 100, 1));
@@ -169,5 +190,11 @@ class AckHandlerBatchingTest {
     private static AcceptedAck acceptedAck(UUID eventId, String service) {
         return new AcceptedAck(UUID.randomUUID(), eventId, "test.TestEvent", service,
                 1, 0L, List.of(), Instant.now());
+    }
+
+    private static FailureAck failureAck(UUID eventId, String service, boolean retryable) {
+        return new FailureAck(UUID.randomUUID(), eventId, "test.TestEvent", service,
+                "boom", List.of(), null, Instant.now(), RetryKind.PROCESSING, 1,
+                retryable, List.of("listener"), IllegalStateException.class.getName(), 0L, null);
     }
 }

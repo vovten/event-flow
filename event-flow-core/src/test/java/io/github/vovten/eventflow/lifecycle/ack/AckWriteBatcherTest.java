@@ -207,6 +207,131 @@ class AckWriteBatcherTest {
         verify(repository).applyAckBatch(anyList());
     }
 
+    @Test
+    @DisplayName("Should apply queued writes for an event before the barrier completes")
+    void shouldApplyQueuedWritesBeforeBarrier() {
+        when(repository.applyAckBatch(anyList()))
+                .thenAnswer(invocation -> ((List<?>) invocation.getArgument(0)).size());
+        AckWriteBatcher batcher = new AckWriteBatcher(repository,
+                new AckDbBatchingOptions(100, Duration.ofSeconds(30), 100, 1));
+
+        UUID eventId = UUID.randomUUID();
+        try {
+            batcher.submit(new PublishedWrite(eventId, "test.TestEvent", 1));
+            batcher.submit(accepted(eventId, null));
+
+            assertThat(batcher.drain(eventId)).isTrue();
+
+            verify(repository).applyAckBatch(argThat(batch -> batch.size() == 2));
+            assertThat(batcher.appliedAcks()).isEqualTo(2);
+        } finally {
+            batcher.close();
+        }
+    }
+
+    @Test
+    @DisplayName("Should not wait for writes of another shard")
+    void shouldNotWaitForOtherShards() throws InterruptedException {
+        CountDownLatch otherShardBlocked = new CountDownLatch(1);
+        CountDownLatch releaseOtherShard = new CountDownLatch(1);
+        UUID blockedEvent = UUID.randomUUID();
+        when(repository.applyAckBatch(anyList())).thenAnswer(invocation -> {
+            List<?> batch = invocation.getArgument(0);
+            if (blockedEvent.equals(((AckWrite) batch.get(0)).eventId())) {
+                otherShardBlocked.countDown();
+                releaseOtherShard.await(5, TimeUnit.SECONDS);
+            }
+            return batch.size();
+        });
+        AckWriteBatcher batcher = new AckWriteBatcher(repository,
+                new AckDbBatchingOptions(1, Duration.ofMillis(1), 100, 2));
+
+        UUID drainedEvent = findEventOnOtherShard(blockedEvent);
+        try {
+            batcher.submit(handled(blockedEvent));
+            assertThat(otherShardBlocked.await(2, TimeUnit.SECONDS)).isTrue();
+
+            batcher.submit(handled(drainedEvent));
+            assertThat(batcher.drain(drainedEvent)).isTrue();
+        } finally {
+            releaseOtherShard.countDown();
+            batcher.close();
+        }
+    }
+
+    @Test
+    @DisplayName("Should fail open when the barrier times out")
+    void shouldFailOpenOnBarrierTimeout() throws InterruptedException {
+        CountDownLatch batchStarted = new CountDownLatch(1);
+        CountDownLatch releaseBatch = new CountDownLatch(1);
+        when(repository.applyAckBatch(anyList())).thenAnswer(invocation -> {
+            batchStarted.countDown();
+            releaseBatch.await(10, TimeUnit.SECONDS);
+            return 1;
+        });
+        AckWriteBatcher batcher = new AckWriteBatcher(repository,
+                new AckDbBatchingOptions(1, Duration.ofMillis(1), 100, 1));
+
+        try {
+            batcher.submit(handled(UUID.randomUUID()));
+            assertThat(batchStarted.await(2, TimeUnit.SECONDS)).isTrue();
+
+            assertThat(batcher.drain(UUID.randomUUID())).isFalse();
+        } finally {
+            releaseBatch.countDown();
+            batcher.close();
+        }
+    }
+
+    @Test
+    @DisplayName("Should complete a pending barrier on close")
+    void shouldCompletePendingBarrierOnClose() throws InterruptedException {
+        CountDownLatch batchStarted = new CountDownLatch(1);
+        CountDownLatch releaseBatch = new CountDownLatch(1);
+        when(repository.applyAckBatch(anyList())).thenAnswer(invocation -> {
+            batchStarted.countDown();
+            releaseBatch.await(10, TimeUnit.SECONDS);
+            return 1;
+        });
+        AckWriteBatcher batcher = new AckWriteBatcher(repository,
+                new AckDbBatchingOptions(1, Duration.ofMillis(1), 100, 1));
+
+        UUID eventId = UUID.randomUUID();
+        batcher.submit(handled(eventId));
+        assertThat(batchStarted.await(2, TimeUnit.SECONDS)).isTrue();
+
+        AtomicBoolean drainResult = new AtomicBoolean();
+        Thread drainer = Thread.ofVirtual().start(() -> drainResult.set(batcher.drain(eventId)));
+        Thread.sleep(100);
+        releaseBatch.countDown();
+
+        drainer.join(TimeUnit.SECONDS.toMillis(5));
+        batcher.close();
+
+        assertThat(drainResult).isTrue();
+    }
+
+    @Test
+    @DisplayName("Should be a no-op after close")
+    void shouldNotQueueBarrierAfterClose() {
+        AckWriteBatcher batcher = new AckWriteBatcher(repository,
+                new AckDbBatchingOptions(100, Duration.ofMillis(10), 100, 1));
+        batcher.close();
+
+        assertThat(batcher.drain(UUID.randomUUID())).isTrue();
+    }
+
+    private static UUID findEventOnOtherShard(UUID first) {
+        int shard = Math.floorMod(first.hashCode(), 2);
+        for (int i = 0; i < 1_000; i++) {
+            UUID candidate = UUID.randomUUID();
+            if (Math.floorMod(candidate.hashCode(), 2) != shard) {
+                return candidate;
+            }
+        }
+        throw new IllegalStateException("Unable to find an event id on another shard");
+    }
+
     private static HandledWrite handled(UUID eventId) {
         return new HandledWrite(eventId, "test.TestEvent", 1, RetryKind.PROCESSING);
     }
