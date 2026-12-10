@@ -1,12 +1,10 @@
 package io.github.vovten.eventflow.publisher;
 
 import io.github.vovten.eventflow.event.Event;
+import io.github.vovten.eventflow.publisher.transaction.TransactionSupport;
 import io.github.vovten.eventflow.transport.SendResults;
-import io.github.vovten.eventflow.util.DbExecutors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -21,13 +19,17 @@ import java.util.concurrent.Executor;
  * after commit, a crash between commit and deferred execution can still lose the event.
  * <p>
  * For lifecycle-aware publishing with durable intent in the business transaction and after-commit dispatch,
- * use {@link OutboxTransactionalEventPublisher} (wired automatically by Spring builder/config in outbox mode).
+ * use {@link OutboxTransactionalEventPublisher}.
+ * <p>
+ * Transaction observation is delegated to the {@link TransactionSupport} SPI: Spring wiring passes
+ * {@code SpringTransactionSupport}; other stacks provide an adapter for their transaction model, or
+ * {@link TransactionSupport#none()} to publish immediately without transaction awareness.
  * <p>
  * <b>How it works:</b>
  * <ol>
- *   <li>Checks if Spring transaction is active via {@code TransactionSynchronizationManager}</li>
- *   <li>If active and synchronization is available, registers
- *       {@code TransactionSynchronization} to publish after commit; if the
+ *   <li>Checks if a transaction is active via {@link TransactionSupport#isTransactionActive()}</li>
+ *   <li>If active and synchronization is available, registers a
+ *       {@link TransactionSupport.TransactionCallback} to publish after commit; if the
  *       transaction cannot be observed (no synchronization), returns a failed
  *       future instead of publishing too early</li>
  *   <li>After commit, the publication runs on a separate thread so that a JDBC
@@ -69,10 +71,11 @@ import java.util.concurrent.Executor;
  *     }
  * });
  * }</pre>
+ *
  * @author Vladimir Aleshkov
  * @since 1.0.0
  * @see ChannelEventPublisher
- * @see TransactionSynchronizationManager
+ * @see TransactionSupport
  */
 public class TransactionalEventPublisher implements EventPublisher {
 
@@ -81,9 +84,9 @@ public class TransactionalEventPublisher implements EventPublisher {
     /**
      * Executor for work that must run outside the committing thread.
      * <p>
-     * Spring keeps transaction resources bound to the committing thread until
-     * {@code afterCompletion}. Publishing on that thread would make a JDBC
-     * event-store write reuse the already-completed transaction connection,
+     * The transaction framework keeps transaction resources bound to the committing
+     * thread until {@code afterCompletion}. Publishing on that thread would make a
+     * JDBC event-store write reuse the already-completed transaction connection,
      * so the saved row would not be visible to a consumer that acknowledges the
      * event immediately. A separate thread has no transaction context and
      * therefore uses an independent, auto-committed connection.
@@ -92,34 +95,32 @@ public class TransactionalEventPublisher implements EventPublisher {
 
     private final EventPublisher origin;
 
-    /**
-     * Create transactional decorator.
-     *
-     * @param origin the delegate publisher to wrap
-     */
-    public TransactionalEventPublisher(EventPublisher origin) {
-        this(origin, DbExecutors.executor("event-flow-transactional-publisher"));
-    }
+    private final TransactionSupport transactionSupport;
 
     /**
-     * Create transactional decorator with a caller-supplied deferred executor.
+     * Creates the transactional decorator.
      * <p>
-     * The executor runs publication after the transaction commits. Spring
-     * wiring passes the shared publisher database executor so the limit is
-     * configured by {@code event-flow.publisher.db-executor.parallelism}.
+     * Since 2.0.0 a {@link TransactionSupport} is required: the publisher no longer
+     * talks to a concrete transaction framework. There is deliberately no overload
+     * defaulting to {@link TransactionSupport#none()} — it would silently turn the
+     * decorator into a pass-through publisher that never defers.
      *
-     * @param origin           the delegate publisher to wrap
-     * @param deferredExecutor executor for after-commit publication (must not be null)
+     * @param origin             the delegate publisher to wrap
+     * @param deferredExecutor   executor for after-commit publication (must not be null)
+     * @param transactionSupport transaction observer and callback registrar (must not be null)
      * @since 2.0.0
      */
-    public TransactionalEventPublisher(EventPublisher origin, Executor deferredExecutor) {
-        this.origin = origin;
+    public TransactionalEventPublisher(EventPublisher origin,
+                                       Executor deferredExecutor,
+                                       TransactionSupport transactionSupport) {
+        this.origin = Objects.requireNonNull(origin, "origin must not be null");
         this.deferredExecutor = Objects.requireNonNull(deferredExecutor, "deferredExecutor must not be null");
+        this.transactionSupport = Objects.requireNonNull(transactionSupport, "transactionSupport must not be null");
     }
 
     @Override
     public CompletableFuture<SendResults> publish(Event event) {
-        if (isTransactionActive()) {
+        if (transactionSupport.isTransactionActive()) {
             return publishAfterCommit(event);
         }
         return publishImmediately(event);
@@ -140,7 +141,7 @@ public class TransactionalEventPublisher implements EventPublisher {
      *         cannot be observed
      */
     private CompletableFuture<SendResults> publishAfterCommit(Event event) {
-        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+        if (!transactionSupport.isSynchronizationAvailable()) {
             String message = "Transaction is active but synchronization is not available; "
                     + "cannot defer event publication until commit";
             log.error("{} for event {}", message, event.type().getSimpleName());
@@ -148,8 +149,9 @@ public class TransactionalEventPublisher implements EventPublisher {
         }
         CompletableFuture<SendResults> resultFuture = new CompletableFuture<>();
         try {
-            registerTransactionSynchronization(resultFuture,
-                    () -> publishDeferred(resultFuture, event));
+            transactionSupport.register(
+                    new DeferredPublicationCallback(resultFuture,
+                            () -> publishDeferred(resultFuture, event), deferredExecutor));
         } catch (RuntimeException e) {
             return CompletableFuture.failedFuture(new EventPublisherException(
                     "Failed to register transaction synchronization for event publication", e));
@@ -187,46 +189,22 @@ public class TransactionalEventPublisher implements EventPublisher {
     }
 
     /**
-     * Check if Spring transaction is active.
-     *
-     * @return true if transaction is active
-     */
-    private boolean isTransactionActive() {
-        return TransactionSynchronizationManager.isActualTransactionActive();
-    }
-
-    /**
-     * Register synchronization to publish event after transaction commit.
-     * <p>
-     * The returned future completes with the publish result after a successful
-     * commit and completes exceptionally when the transaction rolls back, so
-     * callers never block on a future that can never complete.
-     *
-     * @param resultFuture  the future to complete with the outcome
-     * @param publishAction the action to execute after commit
-     */
-    private void registerTransactionSynchronization(CompletableFuture<SendResults> resultFuture,
-                                                    Runnable publishAction) {
-        TransactionSynchronizationManager.registerSynchronization(
-                new DeferredPublicationSynchronization(resultFuture, publishAction, deferredExecutor));
-    }
-
-    /**
      * Completes the deferred publication future on transaction commit/rollback.
      * <p>
-     * Spring swallows exceptions thrown from {@code afterCommit} (it only logs
-     * them), so any synchronous publication failure must be translated into an
-     * exceptional completion; otherwise the caller would block forever.
+     * Transaction frameworks may swallow exceptions thrown from {@code afterCommit}
+     * (they only log them), so any synchronous publication failure must be
+     * translated into an exceptional completion; otherwise the caller would
+     * block forever.
      */
-    private static final class DeferredPublicationSynchronization implements TransactionSynchronization {
+    private static final class DeferredPublicationCallback implements TransactionSupport.TransactionCallback {
 
         private final CompletableFuture<SendResults> resultFuture;
         private final Runnable publishAction;
         private final Executor deferredExecutor;
 
-        private DeferredPublicationSynchronization(CompletableFuture<SendResults> resultFuture,
-                                                   Runnable publishAction,
-                                                   Executor deferredExecutor) {
+        private DeferredPublicationCallback(CompletableFuture<SendResults> resultFuture,
+                                            Runnable publishAction,
+                                            Executor deferredExecutor) {
             this.resultFuture = resultFuture;
             this.publishAction = publishAction;
             this.deferredExecutor = deferredExecutor;
@@ -246,8 +224,8 @@ public class TransactionalEventPublisher implements EventPublisher {
         }
 
         @Override
-        public void afterCompletion(int status) {
-            if (status != TransactionSynchronization.STATUS_COMMITTED) {
+        public void afterCompletion(TransactionSupport.CompletionStatus status) {
+            if (status != TransactionSupport.CompletionStatus.COMMITTED) {
                 resultFuture.completeExceptionally(new EventPublisherException(
                         "Transaction was not committed (status: " + status + "), event publication aborted"));
             }

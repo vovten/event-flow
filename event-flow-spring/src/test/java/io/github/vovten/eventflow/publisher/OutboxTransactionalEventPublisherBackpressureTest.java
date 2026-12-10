@@ -9,6 +9,7 @@ import io.github.vovten.eventflow.dispatcher.EventDispatcher;
 import io.github.vovten.eventflow.dispatcher.UnifiedEventDispatcher;
 import io.github.vovten.eventflow.registry.EventSubscriberRegistry;
 import io.github.vovten.eventflow.transport.SendResults;
+import io.github.vovten.eventflow.util.DbExecutors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -110,7 +111,8 @@ class OutboxTransactionalEventPublisherBackpressureTest {
         EventLifecyclePublisher lifecyclePublisher =
                 new EventLifecyclePublisher(dispatcherBackedPublisher, store, "test-service");
         OutboxTransactionalEventPublisher publisher =
-                new OutboxTransactionalEventPublisher(lifecyclePublisher, lifecyclePublisher);
+                new OutboxTransactionalEventPublisher(lifecyclePublisher, lifecyclePublisher,
+                        DbExecutors.executor("event-flow-outbox-publisher"), SpringTransactionSupport.INSTANCE);
 
         TransactionSynchronizationManager.setActualTransactionActive(true);
         try {

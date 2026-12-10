@@ -384,6 +384,15 @@ the event row in the same business transaction and defers dispatch to after-comm
 If the process crashes after commit but before dispatch, watchdog recovery schedules a delivery retry for stale `NEW` rows.
 Set `event-flow.publisher.outbox-enabled=false` to keep legacy transactional wrapping behavior.
 
+**Transaction-aware DataSource:** the outbox persist phase must run inside the business transaction, so the
+lifecycle store needs a `DataSource` bound to the current transaction. Spring wiring applies
+`TransactionAwareDataSourceProxy` automatically; non-Spring stacks must provide an equivalent.
+
+**Non-Spring usage:** both publishers live in `event-flow-core` (same package names) and observe transactions
+through the `TransactionSupport` SPI (`io.github.vovten.eventflow.publisher.transaction`). Implement the SPI for
+your transaction model (for JTA: `jakarta.transaction.TransactionSynchronizationRegistry`), or pass
+`TransactionSupport.none()` to publish immediately without transaction awareness.
+
 ### Retry Support
 
 Automatic retry with exponential backoff:
