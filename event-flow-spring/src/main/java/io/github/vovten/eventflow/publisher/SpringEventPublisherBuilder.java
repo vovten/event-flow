@@ -2,6 +2,7 @@ package io.github.vovten.eventflow.publisher;
 
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
+import io.github.vovten.eventflow.publisher.transaction.TransactionSupport;
 import io.github.vovten.eventflow.util.BlockingTaskExecutor;
 import io.github.vovten.eventflow.util.DbExecutors;
 import org.slf4j.Logger;
@@ -66,6 +67,15 @@ public final class SpringEventPublisherBuilder extends EventPublisherBuilder<Spr
 
     private boolean transactional = false;
     private boolean outboxEnabled = true;
+
+    /**
+     * Spring-side outbox mode. Deliberately shadows the core builder's
+     * same-named field: Spring decoration reads this field in
+     * {@link #decorate(EventPublisher)}, while the core field stays unset so
+     * {@code applyOutboxDecoration} never double-wraps a Spring-built chain.
+     * The core {@code transactional(TransactionSupport)} entry point is
+     * overridden below to throw, closing the only other path into core state.
+     */
     private OutboxMode outboxMode = OutboxMode.IMMEDIATE;
     private boolean loggable = false;
     private int logMaxPayloadLength = 500;
@@ -134,6 +144,25 @@ public final class SpringEventPublisherBuilder extends EventPublisherBuilder<Spr
     public SpringEventPublisherBuilder transactional() {
         this.transactional = true;
         return this;
+    }
+
+    /**
+     * Not supported on the Spring builder: transactional outbox decoration is
+     * configured declaratively through the {@code event-flow.publisher.*}
+     * properties and applied by {@link #decorate(EventPublisher)}. Calling the
+     * core API here would fill core builder state and wrap the chain a second
+     * time.
+     *
+     * @param transactionSupport the (ignored) transaction adapter
+     * @return never returns normally
+     * @throws UnsupportedOperationException always
+     */
+    @Override
+    public SpringEventPublisherBuilder transactional(TransactionSupport transactionSupport) {
+        throw new UnsupportedOperationException(
+                "transactional(TransactionSupport) is not supported on SpringEventPublisherBuilder: "
+                        + "configure transactional outbox via event-flow.publisher.* properties "
+                        + "(transactional, outbox-enabled, outbox-mode) instead");
     }
 
     /**

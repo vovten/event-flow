@@ -7,6 +7,7 @@ import io.github.vovten.eventflow.TestEvent;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.channel.InternalEventChannel;
 import io.github.vovten.eventflow.lifecycle.store.InMemoryEventStore;
+import io.github.vovten.eventflow.publisher.transaction.TransactionSupport;
 import io.github.vovten.eventflow.transport.OutTransport;
 import io.github.vovten.eventflow.transport.SendResult;
 import org.junit.jupiter.api.DisplayName;
@@ -17,6 +18,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Unit tests for {@link SpringEventPublisherBuilder} decorator placement.
@@ -68,5 +70,17 @@ class SpringEventPublisherBuilderTest {
         } finally {
             logger.detachAppender(appender);
         }
+    }
+
+    @Test
+    @DisplayName("Spring builder rejects the core transactional(TransactionSupport) API")
+    void springBuilderRejectsCoreTransactionalApi() {
+        SpringEventPublisherBuilder builder = SpringEventPublisherBuilder.create();
+
+        // The core API would fill core builder state and double-wrap the chain:
+        // the Spring override must fail fast instead.
+        assertThatThrownBy(() -> builder.transactional(TransactionSupport.none()))
+                .isInstanceOf(UnsupportedOperationException.class)
+                .hasMessageContaining("event-flow.publisher");
     }
 }

@@ -7,6 +7,7 @@ import io.github.vovten.eventflow.lifecycle.LifecycleResolver;
 import io.github.vovten.eventflow.lifecycle.ack.AckWriteBatcher;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
+import io.github.vovten.eventflow.publisher.transaction.TransactionSupport;
 import io.github.vovten.eventflow.util.DbExecutors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -78,6 +79,8 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
     private LifecycleResolver lifecycleResolver = LifecycleResolver.standard();
     private Executor storeUpdater;
     private AckWriteBatcher publishResultBatcher;
+    private TransactionSupport transactionSupport;
+    private OutboxMode outboxMode;
 
     protected EventPublisherBuilder() {
     }
@@ -219,6 +222,58 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
         this.persistentStore = eventStore;
         this.persistentRepository = lifecycleRepository;
         this.persistentOptions = options;
+        return (T) this;
+    }
+
+    /**
+     * Enables transactional outbox publishing with after-commit dispatch
+     * ({@link OutboxMode#IMMEDIATE}).
+     * <p>
+     * The intent is persisted inside the business transaction and dispatched
+     * through {@code TransactionSupport} callbacks after commit. Requires
+     * lifecycle-aware configuration via {@link #lifecycleAware(EventStore)};
+     * building without it fails fast. Calling this method implies
+     * {@link OutboxMode#IMMEDIATE} unless {@link #outboxMode(OutboxMode)} set
+     * another strategy explicitly.
+     * <p>
+     * <b>Note:</b> intended for core/non-Spring users and framework integrations.
+     * Spring applications configure the same machinery declaratively through
+     * {@code event-flow.publisher.transactional}, {@code outbox-enabled} and
+     * {@code outbox-mode} properties — mixing both APIs on one builder wraps the
+     * chain twice and is not supported.
+     *
+     * @param transactionSupport adapter observing the caller's transaction model
+     *                           (must not be null)
+     * @return this builder
+     * @since 2.0.0
+     */
+    @SuppressWarnings("unchecked")
+    public T transactional(TransactionSupport transactionSupport) {
+        this.transactionSupport = Objects.requireNonNull(transactionSupport, "transactionSupport must not be null");
+        return (T) this;
+    }
+
+    /**
+     * Selects the transactional outbox delivery strategy explicitly.
+     * <p>
+     * {@link OutboxMode#POLLING} needs no {@code TransactionSupport}: publishing
+     * persists the intent and the relay delivers committed rows.
+     * {@link OutboxMode#IMMEDIATE} requires {@link #transactional(TransactionSupport)}
+     * — building without it fails fast. Without any outbox call the builder keeps
+     * its plain behavior (persist-and-dispatch in one call, no transaction coupling).
+     * <p>
+     * With {@link OutboxMode#POLLING} delivery belongs to the relay: retry
+     * schedulers must be wired to a dispatch-capable publisher (the lifecycle
+     * chain) — never to the persist-only publisher this mode builds, whose
+     * re-publication would re-persist rows instead of delivering them.
+     *
+     * @param outboxMode the delivery strategy (must not be null)
+     * @return this builder
+     * @since 2.0.0
+     */
+    @SuppressWarnings("unchecked")
+    public T outboxMode(OutboxMode outboxMode) {
+        this.outboxMode = Objects.requireNonNull(outboxMode, "outboxMode must not be null");
         return (T) this;
     }
 
@@ -390,9 +445,51 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
             publisher = lifecycle;
         }
 
+        // Apply transactional outbox decoration after lifecycle wrapping and before
+        // subclass decorations: logging -> lifecycle -> outbox mode -> decorate().
+        publisher = applyOutboxDecoration(publisher);
+
         // Allow subclasses to add additional decorations (e.g., transactional, logging) — always outermost
         publisher = decorate(publisher);
         return publisher;
+    }
+
+    /**
+     * Wraps the built chain with the transactional outbox decorator when outbox
+     * publishing was requested via {@link #transactional(TransactionSupport)} or
+     * {@link #outboxMode(OutboxMode)}. Runs after lifecycle wrapping so both modes
+     * dispatch exclusively through the lifecycle phases; subclass decorations stay
+     * outermost. {@code transactional(support)} implies IMMEDIATE; an explicit
+     * {@link #outboxMode(OutboxMode)} always wins.
+     *
+     * @param publisher the chain built up to now (lifecycle-wrapped when configured)
+     * @return the decorated publisher
+     * @throws IllegalStateException when outbox is requested without lifecycle-aware
+     *         configuration, or IMMEDIATE mode lacks an explicit
+     *         {@code TransactionSupport}
+     */
+    private EventPublisher applyOutboxDecoration(EventPublisher publisher) {
+        if (transactionSupport == null && outboxMode == null) {
+            return publisher;
+        }
+        if (persistentStore == null) {
+            throw new IllegalStateException(
+                    "Transactional outbox requires lifecycle-aware publishing: "
+                            + "configure a store via lifecycleAware(...) before enabling outbox modes");
+        }
+        OutboxMode mode = outboxMode != null ? outboxMode : OutboxMode.IMMEDIATE;
+        if (mode == OutboxMode.IMMEDIATE) {
+            if (transactionSupport == null) {
+                throw new IllegalStateException(
+                        "OutboxMode.IMMEDIATE requires an explicit TransactionSupport: "
+                                + "call transactional(support) or use OutboxMode.POLLING, which needs no adapter");
+            }
+            log.debug("Applying IMMEDIATE outbox decorator (persist in TX, dispatch after commit)");
+            return new OutboxTransactionalEventPublisher(publisher, lifecyclePublisher,
+                    DbExecutors.executor("event-flow-outbox-publisher"), transactionSupport);
+        }
+        log.debug("Applying POLLING outbox decorator (the relay delivers committed rows)");
+        return new PersistOnlyEventPublisher(lifecyclePublisher);
     }
 
     /**
