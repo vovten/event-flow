@@ -77,7 +77,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
     private final LifecycleResolver lifecycleResolver;
     private final LifecycleRepository lifecycleRepository;
     private final EventLifecyclePublisherOptions options;
-    private final Executor storeUpdater;
+    private final StoreUpdateExecutor storeUpdateExecutor;
     private final AckWriteBatcher publishResultBatcher;
     private final PublishFailureReporter reporter;
     private final EventPreparer preparer;
@@ -316,7 +316,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
         }
         this.lifecycleRepository = lifecycleRepository;
         this.options = options;
-        this.storeUpdater = Objects.requireNonNull(storeUpdater, "storeUpdater must not be null");
+        this.storeUpdateExecutor = new StoreUpdateExecutor(storeUpdater);
         this.publishResultBatcher = publishResultBatcher;
         this.reporter = new PublishFailureReporter(service,
                 publishFailureListener != null ? publishFailureListener : PublishFailureListener.none());
@@ -407,46 +407,24 @@ public final class EventLifecyclePublisher implements EventPublisher {
             case PLAIN -> origin.publish(event);
             case PERSISTED -> {
                 PublishAttempt attempt = PublishAttempt.from(event);
-                yield origin.publish(event)
-                        .whenCompleteAsync((result, error) -> {
-                            PublishOutcome outcome = PublishOutcome.classify(result, error);
-                            runStoreUpdate(attempt.identity().eventId(),
-                                    () -> statusWriter.completePersistedRetry(attempt.identity().eventId()));
-                            reporter.report(EventLifecycle.PERSISTED, attempt, outcome);
-                        }, storeUpdater);
+                UUID eventId = attempt.identity().eventId();
+                yield storeUpdateExecutor.after(origin.publish(event), (result, error) -> {
+                    PublishOutcome outcome = PublishOutcome.classify(result, error);
+                    storeUpdateExecutor.guarded(eventId, () -> statusWriter.completePersistedRetry(eventId));
+                    reporter.report(EventLifecycle.PERSISTED, attempt, outcome);
+                });
             }
             case MANAGED -> {
                 PublishAttempt attempt = PublishAttempt.from(event);
-                yield origin.publish(event)
-                        .whenCompleteAsync((result, error) -> {
+                UUID eventId = attempt.identity().eventId();
+                yield storeUpdateExecutor.after(origin.publish(event), (result, error) ->
+                        storeUpdateExecutor.guarded(eventId, () -> {
                             PublishOutcome outcome = PublishOutcome.classify(result, error);
-                            runStoreUpdate(attempt.identity().eventId(), () -> {
-                                reporter.report(EventLifecycle.MANAGED, attempt, outcome);
-                                recorder.record(attempt, outcome);
-                            });
-                        }, storeUpdater);
+                            reporter.report(EventLifecycle.MANAGED, attempt, outcome);
+                            recorder.record(attempt, outcome);
+                        }));
             }
         };
-    }
-
-    /**
-     * Runs a lifecycle-store update without letting its failure escape the
-     * asynchronous completion stage.
-     * <p>
-     * The returned publish future describes transport delivery. A store failure
-     * is logged but must not turn a successful delivery into an exceptional
-     * future; the durable retry machinery or the watchdog handles the lifecycle
-     * side later.
-     *
-     * @param eventId the event identifier used in the diagnostic
-     * @param update  the store update action
-     */
-    private static void runStoreUpdate(UUID eventId, Runnable update) {
-        try {
-            update.run();
-        } catch (RuntimeException e) {
-            log.error("Failed to update lifecycle store for event {}", eventId, e);
-        }
     }
 
     /**
