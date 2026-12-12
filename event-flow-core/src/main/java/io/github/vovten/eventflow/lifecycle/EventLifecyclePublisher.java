@@ -6,7 +6,6 @@ import io.github.vovten.eventflow.lifecycle.ack.PublishedWrite;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
-import io.github.vovten.eventflow.event.TraceableEvent;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryReason;
 import io.github.vovten.eventflow.lifecycle.store.EventStatus;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
@@ -17,8 +16,6 @@ import io.github.vovten.eventflow.publisher.PublishFailureListener;
 import io.github.vovten.eventflow.retry.RetryMetadata;
 import io.github.vovten.eventflow.transport.SendResults;
 import io.github.vovten.eventflow.util.DbExecutors;
-import io.github.vovten.eventflow.util.EventUtils;
-import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -80,8 +77,6 @@ public final class EventLifecyclePublisher implements EventPublisher {
 
     private static final Logger log = LoggerFactory.getLogger(EventLifecyclePublisher.class);
 
-    private static final String PUBLISHER_SERVICE_KEY = "pubSrv";
-
     /**
      * Statuses from which a retry publish may reset the event to {@code NEW}.
      * Terminal statuses are intentionally excluded.
@@ -114,6 +109,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
     private final Executor storeUpdater;
     private final AckWriteBatcher publishResultBatcher;
     private final PublishFailureListener publishFailureListener;
+    private final EventPreparer preparer;
 
     /**
      * Creates a new EventLifecyclePublisher with the standard lifecycle resolver.
@@ -350,6 +346,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
         this.storeUpdater = Objects.requireNonNull(storeUpdater, "storeUpdater must not be null");
         this.publishResultBatcher = publishResultBatcher;
         this.publishFailureListener = publishFailureListener;
+        this.preparer = new EventPreparer(service);
     }
 
     /**
@@ -388,24 +385,28 @@ public final class EventLifecyclePublisher implements EventPublisher {
     public PersistDecision persistPhase(Event event) {
         Objects.requireNonNull(event, "event must not be null");
 
-        if (shouldSkipPersistence(event)) {
+        if (event instanceof LifecycleAckEvent) {
+            log.trace("Skipping persistence for lifecycle ack event: {}", event);
+            return new PersistDecision(event, DispatchKind.PLAIN);
+        }
+        EventLifecycle lifecycle = lifecycleResolver.resolve(event);
+        if (lifecycle == EventLifecycle.NONE) {
+            log.trace("Skipping persistence for NONE lifecycle event: {}", event);
             return new PersistDecision(event, DispatchKind.PLAIN);
         }
 
-        Event enriched = enrichWithService(ensureEnvelope(event));
-        UUID eventId = resolveEventId(enriched);
-        EventLifecycle lifecycle = lifecycleResolver.resolve(event);
-
+        PreparedEvent prepared = preparer.prepare(event);
         if (lifecycle == EventLifecycle.PERSISTED) {
-            persistNewOnly(eventId, enriched);
-            return new PersistDecision(enriched, DispatchKind.PERSISTED);
+            persistNewOnly(prepared);
+            return new PersistDecision(prepared.dispatchEvent(), DispatchKind.PERSISTED);
         }
 
-        if (!persistOrReset(eventId, enriched)) {
-            log.debug("Skipping publish: event {} is not eligible for retry", eventId);
-            return new PersistDecision(enriched, DispatchKind.NO_DISPATCH);
+        if (!persistOrReset(prepared)) {
+            log.debug("Skipping publish: event {} is not eligible for retry",
+                    prepared.identity().eventId());
+            return new PersistDecision(prepared.dispatchEvent(), DispatchKind.NO_DISPATCH);
         }
-        return new PersistDecision(enriched, DispatchKind.MANAGED);
+        return new PersistDecision(prepared.dispatchEvent(), DispatchKind.MANAGED);
     }
 
     /**
@@ -424,28 +425,27 @@ public final class EventLifecyclePublisher implements EventPublisher {
             case NO_DISPATCH -> CompletableFuture.completedFuture(SendResults.empty());
             case PLAIN -> origin.publish(event);
             case PERSISTED -> {
-                UUID eventId = resolveEventId(event);
-                String eventType = resolveEventType(event);
+                EventIdentity identity = EventIdentity.of(event);
                 int attempt = RetryMetadata.attempt(event);
                 boolean schedulerInitiated = RetryMetadata.hasContext(event);
                 yield origin.publish(event)
                         .whenCompleteAsync((result, error) -> {
-                            runStoreUpdate(eventId, () -> completePersistedRetry(eventId));
-                            firePublishFailure(EventLifecycle.PERSISTED, eventType, attempt,
+                            runStoreUpdate(identity.eventId(),
+                                    () -> completePersistedRetry(identity.eventId()));
+                            firePublishFailure(EventLifecycle.PERSISTED, identity.eventType(), attempt,
                                     schedulerInitiated, result, error);
                         }, storeUpdater);
             }
             case MANAGED -> {
-                UUID eventId = resolveEventId(event);
-                String eventType = resolveEventType(event);
+                EventIdentity identity = EventIdentity.of(event);
                 int attempt = RetryMetadata.attempt(event);
                 boolean schedulerInitiated = RetryMetadata.hasContext(event);
                 yield origin.publish(event)
                         .whenCompleteAsync((result, error) ->
-                                        runStoreUpdate(eventId, () ->
-                                                updatePublishResult(eventId, eventType, attempt,
-                                                        schedulerInitiated, result, error)),
-                                storeUpdater);
+                                        runStoreUpdate(identity.eventId(), () ->
+                                                updatePublishResult(identity.eventId(), identity.eventType(),
+                                                        attempt, schedulerInitiated, result, error)),
+                                    storeUpdater);
             }
         };
     }
@@ -470,47 +470,11 @@ public final class EventLifecyclePublisher implements EventPublisher {
         }
     }
 
-    private boolean shouldSkipPersistence(Event event) {
-        if (event instanceof LifecycleAckEvent) {
-            log.trace("Skipping persistence for lifecycle ack event: {}", event);
-            return true;
-        }
-        EventLifecycle lifecycle = lifecycleResolver.resolve(event);
-        if (lifecycle == EventLifecycle.NONE) {
-            log.trace("Skipping persistence for NONE lifecycle event: {}", event);
-            return true;
-        }
-        return false;
-    }
-
-    /**
-     * Wraps raw non-traceable events into an {@link Envelope} before persistence.
-     * <p>
-     * A raw event that is not {@link TraceableEvent} cannot receive a lifecycle ack
-     * from {@link EventLifecycleDispatcher}; it would stay {@link EventStatus#PUBLISHED}
-     * forever and be re-published by the retry scheduler in a storm. Wrapping gives
-     * the delivery an envelope identity, enriched payload metadata and documented
-     * wire format, matching the {@code prepare()}-path envelope flow.
-     * <p>
-     * Raw {@link TraceableEvent} instances and envelopes pass through unchanged:
-     * they already carry stable identifiers and consume/produce acks correctly
-     * (preserves the 1.3.x wire format for those events).
-     *
-     * @param event the event being published
-     * @return an envelope, or the original event if no wrapping is needed
-     */
-    private Event ensureEnvelope(Event event) {
-        if (event instanceof Envelope<?> || event instanceof TraceableEvent) {
-            return event;
-        }
-        log.debug("Wrapping non-traceable raw event for lifecycle tracking: {}", event.getClass().getName());
-        return Envelope.of(event);
-    }
-
-    private void persistNewOnly(UUID eventId, Event event) {
+    private void persistNewOnly(PreparedEvent prepared) {
+        UUID eventId = prepared.identity().eventId();
+        String eventType = prepared.identity().eventType();
         if (shouldUseInsertOrIgnore()) {
-            String eventType = resolveEventType(event);
-            if (eventStore.saveOrIgnore(newStoredEvent(eventId, event, EventStatus.UNDEFINED))) {
+            if (eventStore.saveOrIgnore(prepared.toStoredEvent(service, EventStatus.UNDEFINED))) {
                 log.debug("Saved new event with UNDEFINED status: {} ({})", eventId, eventType);
             } else {
                 log.trace("Event already persisted, skipping: {} ({})", eventId, eventType);
@@ -519,18 +483,18 @@ public final class EventLifecyclePublisher implements EventPublisher {
         }
         Optional<StoredEvent> existing = eventStore.findById(eventId);
         if (existing.isPresent()) {
-            log.trace("Event already persisted, skipping: {} ({})", eventId, resolveEventType(event));
+            log.trace("Event already persisted, skipping: {} ({})", eventId, eventType);
             return;
         }
-        String eventType = resolveEventType(event);
-        eventStore.save(newStoredEvent(eventId, event, EventStatus.UNDEFINED));
+        eventStore.save(prepared.toStoredEvent(service, EventStatus.UNDEFINED));
         log.debug("Saved new event with UNDEFINED status: {} ({})", eventId, eventType);
     }
 
-    private boolean persistOrReset(UUID eventId, Event event) {
-        String eventType = resolveEventType(event);
+    private boolean persistOrReset(PreparedEvent prepared) {
+        UUID eventId = prepared.identity().eventId();
+        String eventType = prepared.identity().eventType();
         if (shouldUseInsertOrIgnore()) {
-            if (eventStore.saveOrIgnore(newStoredEvent(eventId, event, EventStatus.NEW))) {
+            if (eventStore.saveOrIgnore(prepared.toStoredEvent(service, EventStatus.NEW))) {
                 log.debug("Saved new event to store: {} ({})", eventId, eventType);
                 return true;
             }
@@ -541,7 +505,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
         if (existing.isPresent()) {
             return resetExisting(eventId, existing.get(), eventType);
         }
-        eventStore.save(newStoredEvent(eventId, event, EventStatus.NEW));
+        eventStore.save(prepared.toStoredEvent(service, EventStatus.NEW));
         log.debug("Saved new event to store: {} ({})", eventId, eventType);
         return true;
     }
@@ -580,11 +544,6 @@ public final class EventLifecyclePublisher implements EventPublisher {
 
     private boolean shouldUseInsertOrIgnore() {
         return insertStrategy == InsertStrategy.AUTO && eventStore.supportsInsertOrIgnore();
-    }
-
-    private StoredEvent newStoredEvent(UUID eventId, Event event, EventStatus status) {
-        return StoredEvent.newEvent(eventId, resolveEventType(event), service,
-                EventUtils.toJson(event), resolveChannels(event), resolveProcessId(event), status);
     }
 
     private void updatePublishResult(UUID eventId, String eventType, int attempt,
@@ -754,48 +713,6 @@ public final class EventLifecyclePublisher implements EventPublisher {
             return PublishFailure.FailureReason.PARTIAL_FAILURE;
         }
         return null;
-    }
-
-    private Event enrichWithService(Event event) {
-        if (StringUtils.isEmpty(service) || !(event instanceof Envelope<?> env)) {
-            return event;
-        }
-        return env.withAdditionalMetadata(PUBLISHER_SERVICE_KEY, service);
-    }
-
-    /**
-     * Resolves the channels to persist as local routing metadata for retry.
-     * Only envelopes carry explicit channels, so plain events return null.
-     *
-     * @param event the event being persisted
-     * @return comma-separated channel class names, or null if not applicable
-     */
-    private String resolveChannels(Event event) {
-        if (event instanceof Envelope<?> envelope) {
-            return String.join(",", envelope.channels().stream().map(Class::getName).toList());
-        }
-        return null;
-    }
-
-    private UUID resolveEventId(Event event) {
-        if (event instanceof TraceableEvent traceable) {
-            return traceable.eventId();
-        }
-        return UUID.randomUUID();
-    }
-
-    private UUID resolveProcessId(Event event) {
-        if (event instanceof TraceableEvent traceable) {
-            return traceable.processId();
-        }
-        return null;
-    }
-
-    private String resolveEventType(Event event) {
-        if (event instanceof Envelope<?> envelope) {
-            return envelope.payload().getClass().getSimpleName();
-        }
-        return event.getClass().getSimpleName();
     }
 
     /**
