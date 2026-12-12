@@ -6,7 +6,6 @@ import io.github.vovten.eventflow.lifecycle.ack.PublishedWrite;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
-import io.github.vovten.eventflow.lifecycle.retry.store.RetryReason;
 import io.github.vovten.eventflow.lifecycle.store.EventStatus;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import io.github.vovten.eventflow.publisher.EventPublisher;
@@ -16,7 +15,6 @@ import io.github.vovten.eventflow.util.DbExecutors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
@@ -73,14 +71,6 @@ public final class EventLifecyclePublisher implements EventPublisher {
 
     private static final Logger log = LoggerFactory.getLogger(EventLifecyclePublisher.class);
 
-    /**
-     * Statuses from which the result of the current publish may update the
-     * event. A late publish result must not overwrite {@code ACCEPTED},
-     * {@code HANDLED} or {@code DEAD}.
-     */
-    private static final Set<EventStatus> PUBLISH_RESULT_SOURCES =
-            Set.of(EventStatus.NEW, EventStatus.FAILED);
-
     private final String service;
     private final EventPublisher origin;
     private final EventStore eventStore;
@@ -92,6 +82,8 @@ public final class EventLifecyclePublisher implements EventPublisher {
     private final PublishFailureReporter reporter;
     private final EventPreparer preparer;
     private final EventRegistrar registrar;
+    private final StatusWriter statusWriter;
+    private final PublishOutcomeRecorder recorder;
 
     /**
      * Creates a new EventLifecyclePublisher with the standard lifecycle resolver.
@@ -330,6 +322,12 @@ public final class EventLifecyclePublisher implements EventPublisher {
                 publishFailureListener != null ? publishFailureListener : PublishFailureListener.none());
         this.preparer = new EventPreparer(service);
         this.registrar = new EventRegistrar(eventStore, insertStrategy, service);
+        this.statusWriter = StatusWriter.create(eventStore, publishResultBatcher);
+        RetryRouting retryRouting = lifecycleRepository != null
+                ? new RetryRouting.Durable(lifecycleRepository, options)
+                : new RetryRouting.None();
+        this.recorder = new PublishOutcomeRecorder(
+                new DeliveryRetryCoordinator(retryRouting, this.statusWriter, service));
     }
 
     /**
@@ -413,7 +411,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
                         .whenCompleteAsync((result, error) -> {
                             PublishOutcome outcome = PublishOutcome.classify(result, error);
                             runStoreUpdate(attempt.identity().eventId(),
-                                    () -> completePersistedRetry(attempt.identity().eventId()));
+                                    () -> statusWriter.completePersistedRetry(attempt.identity().eventId()));
                             reporter.report(EventLifecycle.PERSISTED, attempt, outcome);
                         }, storeUpdater);
             }
@@ -424,7 +422,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
                             PublishOutcome outcome = PublishOutcome.classify(result, error);
                             runStoreUpdate(attempt.identity().eventId(), () -> {
                                 reporter.report(EventLifecycle.MANAGED, attempt, outcome);
-                                updatePublishResult(attempt, outcome);
+                                recorder.record(attempt, outcome);
                             });
                         }, storeUpdater);
             }
@@ -449,109 +447,6 @@ public final class EventLifecyclePublisher implements EventPublisher {
         } catch (RuntimeException e) {
             log.error("Failed to update lifecycle store for event {}", eventId, e);
         }
-    }
-
-    private void updatePublishResult(PublishAttempt attempt, PublishOutcome outcome) {
-        UUID eventId = attempt.identity().eventId();
-        switch (outcome) {
-            case PublishOutcome.Success success -> {
-                if (options != null && !options.requireAcceptedAck()) {
-                    acceptAfterPublish(eventId, attempt.attempt());
-                } else {
-                    markPublished(eventId, attempt.identity().eventType(), attempt.attempt());
-                }
-            }
-            case PublishOutcome.PartialFailure partial ->
-                    markPartiallyFailed(eventId, partial.details());
-            case PublishOutcome.AllFailure all ->
-                    updatePublishFailed(eventId, attempt.retryContextPresent(), null, all.summary());
-            case PublishOutcome.Exceptional exceptional ->
-                    updatePublishFailed(eventId, attempt.retryContextPresent(),
-                            exceptional.failure().type(), exceptional.failure().message());
-            case PublishOutcome.NullResult nullResult ->
-                    updatePublishFailed(eventId, attempt.retryContextPresent(), null, "null result");
-        }
-    }
-
-    /**
-     * Marks an event whose publish reached only some destinations as
-     * {@link EventStatus#FAILED} and abandons its delivery retry.
-     * <p>
-     * A retry would duplicate delivery to the destinations that already received
-     * the event, so it is never scheduled automatically. The failure details list
-     * the destinations that missed the event so that an operator can decide how
-     * to recover.
-     *
-     * @param eventId the event identifier
-     * @param details the partial-failure description carried by the {@link PublishOutcome}
-     */
-    private void markPartiallyFailed(UUID eventId, String details) {
-        if (lifecycleRepository != null) {
-            lifecycleRepository.onDeliveryAbandoned(eventId);
-        }
-        boolean applied = eventStore.transitionStatus(
-                eventId, PUBLISH_RESULT_SOURCES, EventStatus.FAILED, details);
-        if (applied) {
-            log.error("Event delivered partially: {} — {} (no automatic retry; "
-                    + "a manual retry may duplicate delivery)", eventId, details);
-        } else {
-            log.debug("Ignoring late partial publish result for event {}: "
-                    + "status is already newer or terminal", eventId);
-        }
-    }
-
-    private void markPublished(UUID eventId, String eventType, int attempt) {
-        if (publishResultBatcher != null) {
-            publishResultBatcher.submit(new PublishedWrite(eventId, eventType, attempt));
-            log.debug("Event {} publish result queued for batched persistence ({})",
-                    eventId, eventType);
-            return;
-        }
-        boolean applied = eventStore.transitionStatus(
-                eventId, PUBLISH_RESULT_SOURCES, EventStatus.PUBLISHED, null);
-        if (applied) {
-            log.debug("Event published successfully: {}", eventId);
-        } else {
-            log.debug("Ignoring late publish success for event {}: status is already newer or terminal", eventId);
-        }
-    }
-
-    private void acceptAfterPublish(UUID eventId, int attempt) {
-        if (lifecycleRepository != null) {
-            lifecycleRepository.onAccepted(eventId, attempt);
-            log.debug("Event {} treated as ACCEPTED after successful publish", eventId);
-            return;
-        }
-        boolean applied = eventStore.transitionStatus(
-                eventId, PUBLISH_RESULT_SOURCES, EventStatus.ACCEPTED, null);
-        if (applied) {
-            log.debug("Event published and accepted: {}", eventId);
-        } else {
-            log.debug("Ignoring late publish success for event {}: status is already newer or terminal", eventId);
-        }
-    }
-
-    private void updatePublishFailed(UUID eventId, boolean schedulerInitiated,
-                                     String errorType, String errorMessage) {
-        if (lifecycleRepository != null && !schedulerInitiated) {
-            Instant nextAttemptAt = Instant.now().plus(options.deliveryRetryDelay());
-            lifecycleRepository.onPublishFailed(eventId, service, RetryReason.PUBLISH_FAILED,
-                    nextAttemptAt, errorType, errorMessage);
-            log.warn("Event publication failed: {} — {} (delivery retry scheduled)",
-                    eventId, errorMessage);
-            return;
-        }
-        boolean applied = eventStore.transitionStatus(
-                eventId, PUBLISH_RESULT_SOURCES, EventStatus.FAILED, errorMessage);
-        if (applied) {
-            log.warn("Event publication failed: {} — {}", eventId, errorMessage);
-        } else {
-            log.debug("Ignoring late publish failure for event {}: status is already newer or terminal", eventId);
-        }
-    }
-
-    private void completePersistedRetry(UUID eventId) {
-        eventStore.updateStatus(eventId, EventStatus.UNDEFINED, null);
     }
 
     /**
