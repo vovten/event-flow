@@ -9,7 +9,6 @@ import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryReason;
 import io.github.vovten.eventflow.lifecycle.store.EventStatus;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
-import io.github.vovten.eventflow.lifecycle.store.StoredEvent;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.publisher.PublishFailure;
 import io.github.vovten.eventflow.publisher.PublishFailureListener;
@@ -78,20 +77,6 @@ public final class EventLifecyclePublisher implements EventPublisher {
     private static final Logger log = LoggerFactory.getLogger(EventLifecyclePublisher.class);
 
     /**
-     * Statuses from which a retry publish may reset the event to {@code NEW}.
-     * Terminal statuses are intentionally excluded.
-     */
-    private static final Set<EventStatus> RETRY_RESET_SOURCES =
-            Set.of(EventStatus.NEW, EventStatus.PUBLISHED, EventStatus.ACCEPTED, EventStatus.FAILED);
-
-    /**
-     * A manual retry is an explicit operator override and may resurrect any
-     * status, including {@code UNDEFINED}, {@code HANDLED} and {@code DEAD}.
-     */
-    private static final Set<EventStatus> MANUAL_RETRY_SOURCES =
-            Set.of(EventStatus.values());
-
-    /**
      * Statuses from which the result of the current publish may update the
      * event. A late publish result must not overwrite {@code ACCEPTED},
      * {@code HANDLED} or {@code DEAD}.
@@ -105,11 +90,11 @@ public final class EventLifecyclePublisher implements EventPublisher {
     private final LifecycleResolver lifecycleResolver;
     private final LifecycleRepository lifecycleRepository;
     private final EventLifecyclePublisherOptions options;
-    private final InsertStrategy insertStrategy;
     private final Executor storeUpdater;
     private final AckWriteBatcher publishResultBatcher;
     private final PublishFailureListener publishFailureListener;
     private final EventPreparer preparer;
+    private final EventRegistrar registrar;
 
     /**
      * Creates a new EventLifecyclePublisher with the standard lifecycle resolver.
@@ -342,11 +327,11 @@ public final class EventLifecyclePublisher implements EventPublisher {
         }
         this.lifecycleRepository = lifecycleRepository;
         this.options = options;
-        this.insertStrategy = Objects.requireNonNull(insertStrategy, "insertStrategy must not be null");
         this.storeUpdater = Objects.requireNonNull(storeUpdater, "storeUpdater must not be null");
         this.publishResultBatcher = publishResultBatcher;
         this.publishFailureListener = publishFailureListener;
         this.preparer = new EventPreparer(service);
+        this.registrar = new EventRegistrar(eventStore, insertStrategy, service);
     }
 
     /**
@@ -397,11 +382,11 @@ public final class EventLifecyclePublisher implements EventPublisher {
 
         PreparedEvent prepared = preparer.prepare(event);
         if (lifecycle == EventLifecycle.PERSISTED) {
-            persistNewOnly(prepared);
+            registrar.persistNewOnly(prepared);
             return new PersistDecision(prepared.dispatchEvent(), DispatchKind.PERSISTED);
         }
 
-        if (!persistOrReset(prepared)) {
+        if (registrar.persistOrReset(prepared) == RegistrationOutcome.NOT_ELIGIBLE) {
             log.debug("Skipping publish: event {} is not eligible for retry",
                     prepared.identity().eventId());
             return new PersistDecision(prepared.dispatchEvent(), DispatchKind.NO_DISPATCH);
@@ -468,82 +453,6 @@ public final class EventLifecyclePublisher implements EventPublisher {
         } catch (RuntimeException e) {
             log.error("Failed to update lifecycle store for event {}", eventId, e);
         }
-    }
-
-    private void persistNewOnly(PreparedEvent prepared) {
-        UUID eventId = prepared.identity().eventId();
-        String eventType = prepared.identity().eventType();
-        if (shouldUseInsertOrIgnore()) {
-            if (eventStore.saveOrIgnore(prepared.toStoredEvent(service, EventStatus.UNDEFINED))) {
-                log.debug("Saved new event with UNDEFINED status: {} ({})", eventId, eventType);
-            } else {
-                log.trace("Event already persisted, skipping: {} ({})", eventId, eventType);
-            }
-            return;
-        }
-        Optional<StoredEvent> existing = eventStore.findById(eventId);
-        if (existing.isPresent()) {
-            log.trace("Event already persisted, skipping: {} ({})", eventId, eventType);
-            return;
-        }
-        eventStore.save(prepared.toStoredEvent(service, EventStatus.UNDEFINED));
-        log.debug("Saved new event with UNDEFINED status: {} ({})", eventId, eventType);
-    }
-
-    private boolean persistOrReset(PreparedEvent prepared) {
-        UUID eventId = prepared.identity().eventId();
-        String eventType = prepared.identity().eventType();
-        if (shouldUseInsertOrIgnore()) {
-            if (eventStore.saveOrIgnore(prepared.toStoredEvent(service, EventStatus.NEW))) {
-                log.debug("Saved new event to store: {} ({})", eventId, eventType);
-                return true;
-            }
-            log.trace("Existing event detected via insert-or-ignore: {} ({})", eventId, eventType);
-            return resetExisting(eventId, eventType);
-        }
-        Optional<StoredEvent> existing = eventStore.findById(eventId);
-        if (existing.isPresent()) {
-            return resetExisting(eventId, existing.get(), eventType);
-        }
-        eventStore.save(prepared.toStoredEvent(service, EventStatus.NEW));
-        log.debug("Saved new event to store: {} ({})", eventId, eventType);
-        return true;
-    }
-
-    /**
-     * Applies the existing-row policy after an insert-or-ignore conflict.
-     * <p>
-     * The conflicting row must still be present; if it disappeared in the
-     * meantime (for example, a concurrent cleanup), the reset is rejected so the
-     * caller does not dispatch an event that has no durable row.
-     *
-     * @param eventId   event identifier
-     * @param eventType event type for diagnostics
-     * @return {@code true} if the existing row was reset to {@code NEW}
-     */
-    private boolean resetExisting(UUID eventId, String eventType) {
-        Optional<StoredEvent> existing = eventStore.findById(eventId);
-        if (existing.isEmpty()) {
-            log.warn("Insert-or-ignore reported a conflict but event {} is no longer present", eventId);
-            return false;
-        }
-        return resetExisting(eventId, existing.get(), eventType);
-    }
-
-    private boolean resetExisting(UUID eventId, StoredEvent existing, String eventType) {
-        Set<EventStatus> allowedSources = existing.retry()
-                ? MANUAL_RETRY_SOURCES
-                : RETRY_RESET_SOURCES;
-        boolean reset = eventStore.transitionStatus(
-                eventId, allowedSources, EventStatus.NEW, null);
-        if (!reset) {
-            log.debug("Cannot reset event for retry: {} ({})", eventId, eventType);
-        }
-        return reset;
-    }
-
-    private boolean shouldUseInsertOrIgnore() {
-        return insertStrategy == InsertStrategy.AUTO && eventStore.supportsInsertOrIgnore();
     }
 
     private void updatePublishResult(UUID eventId, String eventType, int attempt,
