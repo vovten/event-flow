@@ -31,4 +31,15 @@ public interface PublishFailureListener {
      * @param failure the failure details (never null)
      */
     void onPublishFailure(PublishFailure failure);
+
+    /**
+     * Returns a no-op listener, used as a Null Object where a listener is
+     * optional so that collaborators never branch on {@code null}.
+     *
+     * @return a listener that ignores every failure
+     */
+    static PublishFailureListener none() {
+        return failure -> {
+        };
+    }
 }

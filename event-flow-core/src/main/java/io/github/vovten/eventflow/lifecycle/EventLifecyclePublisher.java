@@ -10,9 +10,7 @@ import io.github.vovten.eventflow.lifecycle.retry.store.RetryReason;
 import io.github.vovten.eventflow.lifecycle.store.EventStatus;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import io.github.vovten.eventflow.publisher.EventPublisher;
-import io.github.vovten.eventflow.publisher.PublishFailure;
 import io.github.vovten.eventflow.publisher.PublishFailureListener;
-import io.github.vovten.eventflow.retry.RetryMetadata;
 import io.github.vovten.eventflow.transport.SendResults;
 import io.github.vovten.eventflow.util.DbExecutors;
 import org.slf4j.Logger;
@@ -22,7 +20,6 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
-import java.util.stream.Collectors;
 
 /**
  * A decorator for {@link EventPublisher} that persists events to an {@link EventStore}
@@ -92,7 +89,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
     private final EventLifecyclePublisherOptions options;
     private final Executor storeUpdater;
     private final AckWriteBatcher publishResultBatcher;
-    private final PublishFailureListener publishFailureListener;
+    private final PublishFailureReporter reporter;
     private final EventPreparer preparer;
     private final EventRegistrar registrar;
 
@@ -329,7 +326,8 @@ public final class EventLifecyclePublisher implements EventPublisher {
         this.options = options;
         this.storeUpdater = Objects.requireNonNull(storeUpdater, "storeUpdater must not be null");
         this.publishResultBatcher = publishResultBatcher;
-        this.publishFailureListener = publishFailureListener;
+        this.reporter = new PublishFailureReporter(service,
+                publishFailureListener != null ? publishFailureListener : PublishFailureListener.none());
         this.preparer = new EventPreparer(service);
         this.registrar = new EventRegistrar(eventStore, insertStrategy, service);
     }
@@ -410,27 +408,25 @@ public final class EventLifecyclePublisher implements EventPublisher {
             case NO_DISPATCH -> CompletableFuture.completedFuture(SendResults.empty());
             case PLAIN -> origin.publish(event);
             case PERSISTED -> {
-                EventIdentity identity = EventIdentity.of(event);
-                int attempt = RetryMetadata.attempt(event);
-                boolean schedulerInitiated = RetryMetadata.hasContext(event);
+                PublishAttempt attempt = PublishAttempt.from(event);
                 yield origin.publish(event)
                         .whenCompleteAsync((result, error) -> {
-                            runStoreUpdate(identity.eventId(),
-                                    () -> completePersistedRetry(identity.eventId()));
-                            firePublishFailure(EventLifecycle.PERSISTED, identity.eventType(), attempt,
-                                    schedulerInitiated, result, error);
+                            PublishOutcome outcome = PublishOutcome.classify(result, error);
+                            runStoreUpdate(attempt.identity().eventId(),
+                                    () -> completePersistedRetry(attempt.identity().eventId()));
+                            reporter.report(EventLifecycle.PERSISTED, attempt, outcome);
                         }, storeUpdater);
             }
             case MANAGED -> {
-                EventIdentity identity = EventIdentity.of(event);
-                int attempt = RetryMetadata.attempt(event);
-                boolean schedulerInitiated = RetryMetadata.hasContext(event);
+                PublishAttempt attempt = PublishAttempt.from(event);
                 yield origin.publish(event)
-                        .whenCompleteAsync((result, error) ->
-                                        runStoreUpdate(identity.eventId(), () ->
-                                                updatePublishResult(identity.eventId(), identity.eventType(),
-                                                        attempt, schedulerInitiated, result, error)),
-                                    storeUpdater);
+                        .whenCompleteAsync((result, error) -> {
+                            PublishOutcome outcome = PublishOutcome.classify(result, error);
+                            runStoreUpdate(attempt.identity().eventId(), () -> {
+                                reporter.report(EventLifecycle.MANAGED, attempt, outcome);
+                                updatePublishResult(attempt, outcome);
+                            });
+                        }, storeUpdater);
             }
         };
     }
@@ -455,28 +451,25 @@ public final class EventLifecyclePublisher implements EventPublisher {
         }
     }
 
-    private void updatePublishResult(UUID eventId, String eventType, int attempt,
-                                     boolean schedulerInitiated,
-                                     SendResults result, Throwable error) {
-        firePublishFailure(EventLifecycle.MANAGED, eventType, attempt, schedulerInitiated, result, error);
-        if (error != null) {
-            updatePublishFailed(eventId, schedulerInitiated,
-                    error.getClass().getName(), error.getMessage());
-            return;
-        }
-        if (result == null || result.isAllFailure()) {
-            updatePublishFailed(eventId, schedulerInitiated, null,
-                    result != null ? result.getSummary() : "null result");
-            return;
-        }
-        if (result.isPartialSuccess()) {
-            markPartiallyFailed(eventId, result);
-            return;
-        }
-        if (options != null && !options.requireAcceptedAck()) {
-            acceptAfterPublish(eventId, attempt);
-        } else {
-            markPublished(eventId, eventType, attempt);
+    private void updatePublishResult(PublishAttempt attempt, PublishOutcome outcome) {
+        UUID eventId = attempt.identity().eventId();
+        switch (outcome) {
+            case PublishOutcome.Success success -> {
+                if (options != null && !options.requireAcceptedAck()) {
+                    acceptAfterPublish(eventId, attempt.attempt());
+                } else {
+                    markPublished(eventId, attempt.identity().eventType(), attempt.attempt());
+                }
+            }
+            case PublishOutcome.PartialFailure partial ->
+                    markPartiallyFailed(eventId, partial.details());
+            case PublishOutcome.AllFailure all ->
+                    updatePublishFailed(eventId, attempt.retryContextPresent(), null, all.summary());
+            case PublishOutcome.Exceptional exceptional ->
+                    updatePublishFailed(eventId, attempt.retryContextPresent(),
+                            exceptional.failure().type(), exceptional.failure().message());
+            case PublishOutcome.NullResult nullResult ->
+                    updatePublishFailed(eventId, attempt.retryContextPresent(), null, "null result");
         }
     }
 
@@ -490,10 +483,9 @@ public final class EventLifecyclePublisher implements EventPublisher {
      * to recover.
      *
      * @param eventId the event identifier
-     * @param result  the partial publish result
+     * @param details the partial-failure description carried by the {@link PublishOutcome}
      */
-    private void markPartiallyFailed(UUID eventId, SendResults result) {
-        String details = describePartialFailure(result);
+    private void markPartiallyFailed(UUID eventId, String details) {
         if (lifecycleRepository != null) {
             lifecycleRepository.onDeliveryAbandoned(eventId);
         }
@@ -506,14 +498,6 @@ public final class EventLifecyclePublisher implements EventPublisher {
             log.debug("Ignoring late partial publish result for event {}: "
                     + "status is already newer or terminal", eventId);
         }
-    }
-
-    private static String describePartialFailure(SendResults result) {
-        String failed = result.getFailures().stream()
-                .map(failure -> failure.destination() + ": " + failure.errorDetails())
-                .collect(Collectors.joining("; "));
-        return String.format("partial delivery: %d/%d succeeded; failed: %s",
-                result.getSuccessfulCount(), result.getTotalCount(), failed);
     }
 
     private void markPublished(UUID eventId, String eventType, int attempt) {
@@ -568,60 +552,6 @@ public final class EventLifecyclePublisher implements EventPublisher {
 
     private void completePersistedRetry(UUID eventId) {
         eventStore.updateStatus(eventId, EventStatus.UNDEFINED, null);
-    }
-
-    /**
-     * Reports a failed publish attempt to the listener, if any. Called exactly once
-     * per attempt: MANAGED dispatches funnel through {@code updatePublishResult},
-     * PERSISTED dispatches through their completion callback. A throwing listener
-     * is logged and swallowed — observability must never break the lifecycle flow.
-     *
-     * @param lifecycle          the lifecycle being dispatched
-     * @param eventType          the resolved event type name
-     * @param attempt            the retry attempt number (0 without retry context)
-     * @param schedulerInitiated whether a retry scheduler triggered the attempt
-     * @param result             the dispatch result, or null
-     * @param error              the dispatch error, or null
-     */
-    private void firePublishFailure(EventLifecycle lifecycle, String eventType, int attempt,
-                                    boolean schedulerInitiated, SendResults result, Throwable error) {
-        if (publishFailureListener == null) {
-            return;
-        }
-        PublishFailure.FailureReason reason = classifyFailure(result, error);
-        if (reason == null) {
-            return;
-        }
-        try {
-            publishFailureListener.onPublishFailure(new PublishFailure(lifecycle, reason, service,
-                    eventType, attempt, schedulerInitiated,
-                    error != null ? error.getClass().getName() : null));
-        } catch (RuntimeException e) {
-            log.warn("PublishFailureListener failed for event type {}", eventType, e);
-        }
-    }
-
-    /**
-     * Classifies a dispatch outcome into a failure reason.
-     *
-     * @param result the dispatch result, or null
-     * @param error  the dispatch error, or null
-     * @return the failure reason, or {@code null} when the attempt succeeded
-     */
-    private static PublishFailure.FailureReason classifyFailure(SendResults result, Throwable error) {
-        if (error != null) {
-            return PublishFailure.FailureReason.EXCEPTION;
-        }
-        if (result == null) {
-            return PublishFailure.FailureReason.NULL_RESULT;
-        }
-        if (result.isAllFailure()) {
-            return PublishFailure.FailureReason.ALL_FAILURE;
-        }
-        if (result.isPartialSuccess()) {
-            return PublishFailure.FailureReason.PARTIAL_FAILURE;
-        }
-        return null;
     }
 
     /**
