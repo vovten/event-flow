@@ -22,6 +22,7 @@ import io.github.vovten.eventflow.lifecycle.retry.repository.memory.InMemoryLife
 import io.github.vovten.eventflow.lifecycle.retry.store.jdbc.JdbcEventRetryStore;
 import io.github.vovten.eventflow.lifecycle.retry.repository.jdbc.JdbcLifecycleRepository;
 import io.github.vovten.eventflow.publisher.EventPublisher;
+import io.github.vovten.eventflow.publisher.PersistOnlyEventPublisher;
 import io.github.vovten.eventflow.lifecycle.EventCleanupScheduler;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import io.github.vovten.eventflow.lifecycle.store.InMemoryEventStore;
@@ -30,6 +31,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -232,9 +234,11 @@ public class LifecycleConfiguration {
     /**
      * Creates the delivery retry scheduler.
      *
-     * @param support         shared scheduler support
-     * @param eventStore      the event store holding payloads
-     * @param publisherProvider the publisher used for re-publishing
+     * @param support                   shared scheduler support
+     * @param eventStore                the event store holding payloads
+     * @param dispatchPublisherProvider the dispatch-capable publisher (polling outbox mode)
+     * @param publisherProvider         the application publisher used for re-publishing
+     *                                  when no dispatch-capable bean exists
      * @return the delivery retry scheduler
      */
     @Bean(initMethod = "start", destroyMethod = "close")
@@ -244,6 +248,7 @@ public class LifecycleConfiguration {
     public DeliveryRetryScheduler deliveryRetryScheduler(
             RetrySchedulerSupport support,
             EventStore eventStore,
+            @Qualifier("dispatchEventPublisher") ObjectProvider<EventPublisher> dispatchPublisherProvider,
             ObjectProvider<EventPublisher> publisherProvider) {
         EventFlowProperties.PublisherRetryConfig retry =
                 properties.getPublisher().getLifecycle().getRetry();
@@ -254,7 +259,8 @@ public class LifecycleConfiguration {
                 retry.getInterval(), retry.getAckTimeout(), delivery.getRetryDelay(),
                 delivery.getMultiplier(), delivery.getJitter(), delivery.getMaxRetryDelay(),
                 delivery.getMaxRetries(), retry.getBatchSize(), retry.getPayloadRetryThreshold());
-        return new DeliveryRetryScheduler(support, eventStore, requirePublisher(publisherProvider),
+        return new DeliveryRetryScheduler(support, eventStore,
+                requirePublisher(dispatchPublisherProvider, publisherProvider),
                 new DeliveryRetryOptions(requireService(), retry.getInterval(),
                         retry.getAckTimeout(), delivery.getRetryDelay(),
                         delivery.getMultiplier(), delivery.getJitter(),
@@ -268,9 +274,11 @@ public class LifecycleConfiguration {
      * The publisher executes the retry decision carried by {@code FailureAck};
      * it does not read the dispatcher policy.
      *
-     * @param support           shared scheduler support
-     * @param eventStore        the event store holding payloads
-     * @param publisherProvider the publisher used for re-publishing
+     * @param support                   shared scheduler support
+     * @param eventStore                the event store holding payloads
+     * @param dispatchPublisherProvider the dispatch-capable publisher (polling outbox mode)
+     * @param publisherProvider         the application publisher used for re-publishing
+     *                                  when no dispatch-capable bean exists
      * @return the processing retry scheduler
      */
     @Bean(initMethod = "start", destroyMethod = "close")
@@ -280,6 +288,7 @@ public class LifecycleConfiguration {
     public ProcessingRetryScheduler processingRetryScheduler(
             RetrySchedulerSupport support,
             EventStore eventStore,
+            @Qualifier("dispatchEventPublisher") ObjectProvider<EventPublisher> dispatchPublisherProvider,
             ObjectProvider<EventPublisher> publisherProvider) {
         EventFlowProperties.PublisherRetryConfig retry =
                 properties.getPublisher().getLifecycle().getRetry();
@@ -290,7 +299,8 @@ public class LifecycleConfiguration {
                 retry.getInterval(), retry.getAckTimeout(), processing.getDefaultDelay(),
                 processing.getMultiplier(), processing.getJitter(), processing.getMaxDelay(),
                 processing.getMaxAttempts(), retry.getBatchSize(), retry.getPayloadRetryThreshold());
-        return new ProcessingRetryScheduler(support, eventStore, requirePublisher(publisherProvider),
+        return new ProcessingRetryScheduler(support, eventStore,
+                requirePublisher(dispatchPublisherProvider, publisherProvider),
                 new ProcessingRetryOptions(requireService(), retry.getInterval(),
                         retry.getAckTimeout(), processing.getDefaultDelay(),
                         processing.getMultiplier(), processing.getJitter(),
@@ -526,8 +536,33 @@ public class LifecycleConfiguration {
         return service;
     }
 
-    private EventPublisher requirePublisher(ObjectProvider<EventPublisher> publisherProvider) {
-        EventPublisher publisher = publisherProvider.getIfAvailable();
+    /**
+     * Resolves the publisher used by retry schedulers to re-publish stored events.
+     * <p>
+     * Polling outbox mode exposes two publisher beans: the application-facing
+     * persist-only chain (must never re-publish — it would re-persist stored
+     * events instead of dispatching them) and the dispatch-capable chain. Prefer
+     * the named dispatch bean; fall back to the single publisher bean of
+     * immediate mode.
+     *
+     * @param dispatchPublisherProvider qualified provider of the dispatch-capable publisher
+     * @param publisherProvider         provider of application publisher beans
+     * @return the publisher used for re-publishing
+     * @throws IllegalStateException when no publisher bean can be resolved, or the
+     *         resolvable one is the persist-only application publisher
+     */
+    private EventPublisher requirePublisher(ObjectProvider<EventPublisher> dispatchPublisherProvider,
+                                            ObjectProvider<EventPublisher> publisherProvider) {
+        EventPublisher publisher = dispatchPublisherProvider.getIfAvailable();
+        if (publisher == null) {
+            publisher = publisherProvider.getIfUnique();
+        }
+        if (publisher instanceof PersistOnlyEventPublisher) {
+            throw new IllegalStateException(
+                    "Durable retry cannot re-publish through the persist-only application publisher: "
+                            + "ensure event-flow.publisher.outbox-mode=polling is set as an environment "
+                            + "property so the dispatchEventPublisher bean is created");
+        }
         if (publisher == null) {
             throw new IllegalStateException(
                     "Durable retry requires an EventPublisher bean; enable event-flow.publisher");

@@ -90,6 +90,7 @@ See [`event-flow.yml`](src/main/resources/event-flow.yml) for all available opti
 | `event-flow.publisher.transactional` | `true` | Defer publishing until after transaction commit |
 | `event-flow.publisher.channel-validation` | `warn` | Startup validation that every channel declared by known event types has a configured channel bean: `off` / `warn` / `fail` |
 | `event-flow.publisher.outbox-enabled` | `true` | For `transactional + lifecycle`: persist lifecycle intent in business TX, dispatch after commit (outbox mode) |
+| `event-flow.publisher.outbox-mode` | `immediate` | Outbox delivery strategy: `immediate` (dispatch after commit via transaction callback) or `polling` (persist in business TX only; the relay delivers committed rows — no transaction adapter needed). `polling` requires `lifecycle.enabled` + `retry.delivery.enabled` (fail-fast), ignores `transactional`, and completes publish futures at persist time — before commit |
 | `event-flow.publisher.db-executor.parallelism` | `32` | Max concurrent blocking publisher DB tasks (lifecycle store updates + after-commit transactional/outbox dispatch). Keep close to the JDBC pool size; read once at startup |
 | `event-flow.publisher.retry.enabled` | `false` | Enable retry on publish failure |
 | `event-flow.publisher.retry.max-attempts` | `3` | Maximum retry attempts |

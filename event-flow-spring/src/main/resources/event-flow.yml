@@ -40,6 +40,14 @@ event-flow:
     # When false: legacy behavior (transactional deferral wraps the whole publish chain, including persistence).
     outbox-enabled: true
 
+    # Transactional outbox delivery strategy (applied when outbox-enabled + lifecycle):
+    # immediate (default) — dispatch after commit via a transaction callback (low latency);
+    # polling — persist in the business transaction only; the relay (watchdog + delivery
+    # retry) delivers committed rows, so no transaction adapter is required (higher latency).
+    # polling requires lifecycle.enabled and lifecycle.retry.delivery.enabled (fail-fast),
+    # ignores the transactional flag, and makes publish futures complete at persist time.
+    outbox-mode: immediate
+
     # Startup validation of declared event channels against configured channels.
     # @Event-annotated types are read reflectively without instantiation; Event
     # implementors are checked only when they are concrete classes with a public

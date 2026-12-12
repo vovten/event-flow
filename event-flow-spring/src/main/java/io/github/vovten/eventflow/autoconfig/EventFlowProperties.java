@@ -1,5 +1,6 @@
 package io.github.vovten.eventflow.autoconfig;
 
+import io.github.vovten.eventflow.publisher.OutboxMode;
 import io.github.vovten.eventflow.transport.incoming.KafkaInTransport;
 import io.github.vovten.eventflow.transport.incoming.kafka.KafkaOffsetCommitter;
 import io.github.vovten.eventflow.util.BlockingTaskExecutor;
@@ -186,6 +187,25 @@ public class EventFlowProperties {
         private boolean outboxEnabled = true;
 
         /**
+         * Transactional outbox delivery strategy ({@code event-flow.publisher.outbox-mode}).
+         * <p>
+         * {@code immediate} (default) persists the intent inside the business
+         * transaction and dispatches after commit through a transaction callback;
+         * the relay only covers the crash window. {@code polling} persists inside
+         * the business transaction and never dispatches on publish — the relay
+         * (watchdog + delivery retry scheduler) delivers committed rows, so no
+         * transaction adapter is required, at the cost of delivery latency.
+         * <p>
+         * {@code polling} requires {@code lifecycle.enabled=true} and
+         * {@code lifecycle.retry.delivery.enabled=true} (startup fails fast
+         * otherwise) and ignores the {@code transactional} flag: persist-only
+         * publishing never registers transaction callbacks. Publish futures in
+         * polling mode complete with the fact of persistence — before commit
+         * and before delivery.
+         */
+        private OutboxMode outboxMode = OutboxMode.IMMEDIATE;
+
+        /**
          * Startup validation of declared event channels against configured channels.
          * <p>
          * When enabled, every event type known to the {@code EventHandlerRegistry}
@@ -231,6 +251,14 @@ public class EventFlowProperties {
 
         public void setOutboxEnabled(boolean outboxEnabled) {
             this.outboxEnabled = outboxEnabled;
+        }
+
+        public OutboxMode getOutboxMode() {
+            return outboxMode;
+        }
+
+        public void setOutboxMode(OutboxMode outboxMode) {
+            this.outboxMode = outboxMode;
         }
 
         public ChannelValidation getChannelValidation() {
