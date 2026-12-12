@@ -8,6 +8,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.test.context.support.TestPropertySourceUtils;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 
 /**
  * Unit tests for {@link EventFlowDisabledAutoConfiguration}.
@@ -59,7 +60,7 @@ class EventFlowDisabledAutoConfigurationTest {
                 new EventFlowDisabledAutoConfiguration.EventFlowDisabledLogger();
 
         // when & then - should not throw
-        org.junit.jupiter.api.Assertions.assertDoesNotThrow(() ->
+        assertDoesNotThrow(() ->
                 logger.onApplicationEvent(null)
         );
     }

@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -117,6 +118,37 @@ class EventPublisherBuilderOutboxTest {
                 .build();
 
         assertThat(publisher).isInstanceOf(PersistOnlyEventPublisher.class);
+    }
+
+    @Test
+    @DisplayName("outboxDeferredExecutor bounds the IMMEDIATE after-commit dispatch")
+    void customDeferredExecutorUsedForImmediateDispatch() {
+        AtomicBoolean executorUsed = new AtomicBoolean(false);
+        Executor deferredExecutor = task -> {
+            executorUsed.set(true);
+            task.run();
+        };
+        FakeTransactionSupport support = new FakeTransactionSupport();
+        support.beginTransaction();
+        EventPublisher publisher = EventPublisherBuilder.create(channel())
+                .lifecycleAware(store)
+                .transactional(support)
+                .outboxDeferredExecutor(deferredExecutor)
+                .build();
+
+        CompletableFuture<SendResults> future = publisher.publish(new ManagedAnnotatedEvent());
+
+        assertThat(sendCalled)
+                .as("MANAGED dispatch must wait for the commit")
+                .isFalse();
+
+        support.fireAfterCommit();
+        future.join();
+
+        assertThat(executorUsed)
+                .as("After-commit dispatch must use the caller-supplied executor")
+                .isTrue();
+        assertThat(sendCalled).isTrue();
     }
 
     @Test
