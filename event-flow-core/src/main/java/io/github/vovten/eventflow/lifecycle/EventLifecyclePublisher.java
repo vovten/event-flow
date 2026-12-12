@@ -15,7 +15,8 @@ import io.github.vovten.eventflow.util.DbExecutors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.*;
+import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 
@@ -71,14 +72,9 @@ public final class EventLifecyclePublisher implements EventPublisher {
 
     private static final Logger log = LoggerFactory.getLogger(EventLifecyclePublisher.class);
 
-    private final String service;
     private final EventPublisher origin;
-    private final EventStore eventStore;
     private final LifecycleResolver lifecycleResolver;
-    private final LifecycleRepository lifecycleRepository;
-    private final EventLifecyclePublisherOptions options;
     private final StoreUpdateExecutor storeUpdateExecutor;
-    private final AckWriteBatcher publishResultBatcher;
     private final PublishFailureReporter reporter;
     private final EventPreparer preparer;
     private final EventRegistrar registrar;
@@ -276,58 +272,66 @@ public final class EventLifecyclePublisher implements EventPublisher {
     }
 
     /**
-     * Creates a new EventLifecyclePublisher with a publish-failure listener.
+     * Creates a publisher from an immutable configuration object.
      * <p>
-     * The listener receives exactly one notification per failed publish attempt
-     * (PERSISTED and MANAGED, including partial and retry publications);
-     * {@code null} keeps the no-op behavior. See ADR-0005: the PERSISTED
-     * lifecycle tracks no status after dispatch, so its failures surface here.
+     * This is the preferred constructor: it replaces the telescoping overloads and
+     * owns every invariant in one place — {@link EventLifecyclePublisherConfig}
+     * validates the repository/options pair and the non-blank service name before
+     * this constructor body runs.
+     *
+     * @param config the validated configuration (must not be null)
+     * @since 2.0.0
+     */
+    public EventLifecyclePublisher(EventLifecyclePublisherConfig config) {
+        Objects.requireNonNull(config, "config must not be null");
+        this.origin = config.origin();
+        this.lifecycleResolver = config.lifecycleResolver();
+        this.storeUpdateExecutor = new StoreUpdateExecutor(config.storeUpdater());
+        this.reporter = new PublishFailureReporter(config.service(), config.effectiveListener());
+        this.preparer = new EventPreparer(config.service());
+        this.registrar = new EventRegistrar(config.eventStore(), config.insertStrategy(), config.service());
+        this.statusWriter = StatusWriter.create(config.eventStore(), config.publishResultBatcher());
+        this.recorder = new PublishOutcomeRecorder(
+                new DeliveryRetryCoordinator(config.retryRouting(), this.statusWriter, config.service()));
+    }
+
+    /**
+     * Legacy bridge for the deprecated overloads: folds the positional arguments
+     * into a {@link EventLifecyclePublisherConfig} so that every invariant is
+     * validated by exactly one type.
      *
      * @param origin                 the underlying publisher to delegate to
      * @param eventStore             the event store for persistence
-     * @param service                the service name for ack filtering, or null/empty to disable
-     * @param lifecycleResolver      the lifecycle resolver strategy (must not be null)
-     * @param lifecycleRepository    transactional lifecycle facade, or null to disable durable retry routing
-     * @param options                publisher retry options, or null to disable durable retry routing
+     * @param service                the service name for ack filtering
+     * @param lifecycleResolver      the lifecycle resolver strategy
+     * @param lifecycleRepository    transactional lifecycle facade, or null
+     * @param options                publisher retry options, or null
      * @param insertStrategy         strategy used for the fresh-insert path
-     * @param storeUpdater           executor for blocking lifecycle-store updates (must not be null)
+     * @param storeUpdater           executor for blocking lifecycle-store updates
      * @param publishResultBatcher   optional batcher for publish-result status updates
      * @param publishFailureListener optional publish-failure listener, or null for no-op
      * @since 2.0.0
      */
     public EventLifecyclePublisher(EventPublisher origin, EventStore eventStore, String service,
-                                   LifecycleResolver lifecycleResolver,
-                                   LifecycleRepository lifecycleRepository,
-                                   EventLifecyclePublisherOptions options,
-                                   InsertStrategy insertStrategy,
-                                   Executor storeUpdater,
-                                   AckWriteBatcher publishResultBatcher,
-                                   PublishFailureListener publishFailureListener) {
-        this.service = service;
-        this.origin = Objects.requireNonNull(origin, "origin must not be null");
-        this.eventStore = Objects.requireNonNull(eventStore, "eventStore must not be null");
-        this.lifecycleResolver = Objects.requireNonNull(lifecycleResolver, "lifecycleResolver must not be null");
-        if ((lifecycleRepository == null) != (options == null)) {
-            throw new IllegalArgumentException(
-                    "lifecycleRepository and options must be either both set or both null");
-        }
-        if (lifecycleRepository != null && (service == null || service.isBlank())) {
-            throw new IllegalArgumentException("service must not be blank when retry routing is enabled");
-        }
-        this.lifecycleRepository = lifecycleRepository;
-        this.options = options;
-        this.storeUpdateExecutor = new StoreUpdateExecutor(storeUpdater);
-        this.publishResultBatcher = publishResultBatcher;
-        this.reporter = new PublishFailureReporter(service,
-                publishFailureListener != null ? publishFailureListener : PublishFailureListener.none());
-        this.preparer = new EventPreparer(service);
-        this.registrar = new EventRegistrar(eventStore, insertStrategy, service);
-        this.statusWriter = StatusWriter.create(eventStore, publishResultBatcher);
-        RetryRouting retryRouting = lifecycleRepository != null
-                ? new RetryRouting.Durable(lifecycleRepository, options)
-                : new RetryRouting.None();
-        this.recorder = new PublishOutcomeRecorder(
-                new DeliveryRetryCoordinator(retryRouting, this.statusWriter, service));
+                                    LifecycleResolver lifecycleResolver,
+                                    LifecycleRepository lifecycleRepository,
+                                    EventLifecyclePublisherOptions options,
+                                    InsertStrategy insertStrategy,
+                                    Executor storeUpdater,
+                                    AckWriteBatcher publishResultBatcher,
+                                    PublishFailureListener publishFailureListener) {
+        this(EventLifecyclePublisherConfig.builder()
+                .origin(origin)
+                .eventStore(eventStore)
+                .service(service)
+                .lifecycleResolver(lifecycleResolver)
+                .lifecycleRepository(lifecycleRepository)
+                .options(options)
+                .insertStrategy(insertStrategy)
+                .storeUpdater(storeUpdater)
+                .publishResultBatcher(publishResultBatcher)
+                .publishFailureListener(publishFailureListener)
+                .build());
     }
 
     /**

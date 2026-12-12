@@ -14,7 +14,7 @@ import io.github.vovten.eventflow.retry.RetryMetadata;
  * definitely launched it. The mapping is preserved for 1:1 behaviour.
  *
  * @param identity             resolved event identity
- * @param attempt              retry attempt number ({@code 0} without retry context)
+ * @param attempt              retry attempt number (defaults to {@code 1} without retry context)
  * @param retryContextPresent  whether the event carries a retry context
  * @author Vladimir Aleshkov
  * @since 2.0.0

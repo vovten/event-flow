@@ -35,7 +35,7 @@ class PublishOutcomeRecorderTest {
     @Test
     @DisplayName("PartialFailure delegates its details to onPartial")
     void partialDelegates() {
-        recorder.record(attempt, new PublishOutcome.PartialFailure("1/2 failed", 1, 2));
+        recorder.record(attempt, new PublishOutcome.PartialFailure("1/2 failed"));
         verify(coordinator).onPartial(attempt, "1/2 failed");
         verifyNoMoreInteractions(coordinator);
     }

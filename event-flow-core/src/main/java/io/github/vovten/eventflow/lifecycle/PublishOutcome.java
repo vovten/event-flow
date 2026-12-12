@@ -37,8 +37,7 @@ sealed interface PublishOutcome {
             return new AllFailure(result.getSummary());
         }
         if (result.isPartialSuccess()) {
-            return new PartialFailure(describePartialFailure(result),
-                    (int) result.getSuccessfulCount(), result.getTotalCount());
+            return new PartialFailure(describePartialFailure(result));
         }
         return new Success();
     }
@@ -61,12 +60,9 @@ sealed interface PublishOutcome {
      * Only some destinations received the event; the missed ones are described
      * by {@code details} and are not retried automatically.
      *
-     * @param details      human-readable description of the failed destinations
-     * @param successCount number of destinations that succeeded
-     * @param totalCount   total number of destinations
+     * @param details human-readable description of the failed destinations
      */
-    record PartialFailure(String details, int successCount, int totalCount)
-            implements PublishOutcome {
+    record PartialFailure(String details) implements PublishOutcome {
     }
 
     /**
