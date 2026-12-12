@@ -166,6 +166,26 @@ public final class SpringEventPublisherBuilder extends EventPublisherBuilder<Spr
     }
 
     /**
+     * Not supported on the Spring builder: the after-commit dispatch executor
+     * comes from {@link #dbTaskExecutor(BlockingTaskExecutor)} — the single
+     * control for all publisher database tasks. The core field would stay
+     * unread: Spring decoration resolves the dispatch executor in
+     * {@link #decorate(EventPublisher)}, so setting it here would silently
+     * do nothing.
+     *
+     * @param outboxDeferredExecutor the (ignored) dispatch executor
+     * @return never returns normally
+     * @throws UnsupportedOperationException always
+     */
+    @Override
+    public SpringEventPublisherBuilder outboxDeferredExecutor(Executor outboxDeferredExecutor) {
+        throw new UnsupportedOperationException(
+                "outboxDeferredExecutor is not supported on SpringEventPublisherBuilder: "
+                        + "use dbTaskExecutor(BlockingTaskExecutor) instead — it bounds "
+                        + "lifecycle-store updates and after-commit dispatch together");
+    }
+
+    /**
      * Enables or disables outbox mode when both transactional and lifecycle-aware publishing are enabled.
      * <p>
      * Default is {@code true}.

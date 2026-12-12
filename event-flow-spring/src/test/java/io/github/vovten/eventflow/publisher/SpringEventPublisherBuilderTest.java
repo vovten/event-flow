@@ -88,6 +88,18 @@ class SpringEventPublisherBuilderTest {
     }
 
     @Test
+    @DisplayName("Spring builder rejects the core outboxDeferredExecutor API")
+    void springBuilderRejectsCoreOutboxDeferredExecutorApi() {
+        SpringEventPublisherBuilder builder = SpringEventPublisherBuilder.create();
+
+        // The core field would stay unread by Spring decoration: fail fast
+        // instead of silently ignoring the executor.
+        assertThatThrownBy(() -> builder.outboxDeferredExecutor(task -> { }))
+                .isInstanceOf(UnsupportedOperationException.class)
+                .hasMessageContaining("dbTaskExecutor");
+    }
+
+    @Test
     @DisplayName("Wires the publish-failure listener into the lifecycle chain")
     void wiresPublishFailureListenerIntoLifecycleChain() {
         AtomicBoolean sent = new AtomicBoolean(false);
