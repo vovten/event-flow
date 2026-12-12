@@ -14,6 +14,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.stereotype.Component;
 import org.springframework.test.context.TestPropertySource;
 
+import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -108,7 +109,7 @@ class SerializerConfigurationTest {
     void shouldCreateChannelsWithCustomSerializer() {
         // given - custom serializer is registered via constructor
         // when - event channels are created with custom serialization format
-        var channels = context.getBean("eventChannels", java.util.List.class);
+        var channels = context.getBean("eventChannels", List.class);
 
         // then - channels should be created successfully with custom serializer
         assertThat(channels).isNotNull();

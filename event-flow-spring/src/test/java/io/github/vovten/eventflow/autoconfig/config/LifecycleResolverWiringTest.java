@@ -25,6 +25,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -121,7 +122,7 @@ class LifecycleResolverWiringTest {
 
             // Lifecycle acks are published in batches on a separate worker;
             // wait for the asynchronous flush before asserting.
-            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(2);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
             while (ackPublishes.get() == 0 && System.nanoTime() < deadline) {
                 Thread.sleep(10);
             }

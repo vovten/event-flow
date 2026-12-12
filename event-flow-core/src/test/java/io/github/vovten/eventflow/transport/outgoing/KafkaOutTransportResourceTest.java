@@ -4,6 +4,7 @@ import io.github.vovten.eventflow.test.TestEvent;
 import io.github.vovten.eventflow.transport.SendResult;
 import org.apache.kafka.clients.producer.Callback;
 import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.RecordMetadata;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -108,8 +109,8 @@ class KafkaOutTransportResourceTest {
         return transport;
     }
 
-    private org.apache.kafka.clients.producer.RecordMetadata mockMetadata() {
-        var metadata = mock(org.apache.kafka.clients.producer.RecordMetadata.class);
+    private RecordMetadata mockMetadata() {
+        var metadata = mock(RecordMetadata.class);
         when(metadata.hasOffset()).thenReturn(true);
         when(metadata.offset()).thenReturn(0L);
         when(metadata.partition()).thenReturn(0);

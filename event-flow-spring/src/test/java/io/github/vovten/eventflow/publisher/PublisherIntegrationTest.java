@@ -16,6 +16,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -279,7 +280,7 @@ class PublisherIntegrationTest {
         Thread testThread = new Thread(() -> {
             try {
                 publisher.publish(event).get(2, TimeUnit.SECONDS);
-            } catch (InterruptedException | java.util.concurrent.ExecutionException | TimeoutException e) {
+            } catch (InterruptedException | ExecutionException | TimeoutException e) {
                 // Expected - get times out because of deadlock
             }
         });

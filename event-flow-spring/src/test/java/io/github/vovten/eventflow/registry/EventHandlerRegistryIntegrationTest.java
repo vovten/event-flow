@@ -14,6 +14,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -66,7 +67,7 @@ class EventHandlerRegistryIntegrationTest {
         annotationRegistry.register(annotationHandler);
 
         CompositeEventHandlerRegistry compositeRegistry = new CompositeEventHandlerRegistry(
-                new java.util.ArrayList<>(List.of(interfaceRegistry, annotationRegistry)));
+                new ArrayList<>(List.of(interfaceRegistry, annotationRegistry)));
 
         TestEvent event = new TestEvent("Composite subscriber test");
         var handlers = compositeRegistry.getHandlers(event);
