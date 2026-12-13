@@ -203,6 +203,8 @@ event-flow:
       # Cleanup configuration for lifecycle event tracking
       # Removes old terminal events (HANDLED, UNDEFINED) to prevent unbounded growth
       # FAILED events are never cleaned up automatically — preserved for manual inspection
+      # DEAD events are removed too, but only when durable retry is configured,
+      # and with a separate, longer retention (dead-letter-max-age).
       cleanup:
         # Enable or disable automatic cleanup of old terminal events
         enabled: false
@@ -210,6 +212,9 @@ event-flow:
         interval: 60m
         # Events older than this duration are eligible for deletion
         max-age: 7d
+        # Retention for DEAD events. Must be greater than max-age.
+        # Only used when durable retry is configured (otherwise no DEAD rows exist).
+        dead-letter-max-age: 30d
         # Maximum number of events to delete in a single batch
         batch-size: 1000
         # Pause between consecutive delete batches to spread database load
@@ -319,7 +324,7 @@ event-flow:
         # event. A new group has no committed offsets and starts from the
         # auto.offset.reset policy (earliest), so changing the id can re-deliver
         # records.
-        consumerGroup: event-flow-group
+        consumer-group: event-flow-group
         # Upper bound for a single offset commit via commitSync (incoming Kafka
         # only, default 5s). A timed-out commit is not lost: the frontier is kept
         # and retried on a later cycle, but the records may be re-delivered after

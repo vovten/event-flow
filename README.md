@@ -1026,7 +1026,7 @@ least 40 minutes even at the minimum jitter.
 
 ### Cleanup
 
-`EventCleanupScheduler` periodically deletes old terminal events (`HANDLED` and `UNDEFINED`) from the `EventStore` to prevent unbounded growth. Deletion is performed in configurable batches with pauses between batches to reduce database load.
+`EventCleanupScheduler` periodically deletes old terminal events from the `EventStore` to prevent unbounded growth. Deletion is performed in configurable batches with pauses between batches to reduce database load.
 
 ```yaml
 event-flow:
@@ -1036,17 +1036,33 @@ event-flow:
         enabled: true
         max-age: 7d               # HANDLED / UNDEFINED retention
         dead-letter-max-age: 30d  # DEAD retention (kept longer for triage)
-        batch-size: 500           # Rows per DELETE
+        batch-size: 1000          # Rows per DELETE (default)
         interval: 60m             # How often the scheduler runs
         pause-between-batches: 100ms  # Throttle between batches
 ```
 
+**What is deleted:**
+
+| Status | Cleaned up | Retention |
+|--------|-----------|-----------|
+| `HANDLED` | yes | `max-age` |
+| `UNDEFINED` (incl. `PERSISTED` events) | yes | `max-age` |
+| `DEAD` | yes, **only when durable retry is configured** | `dead-letter-max-age` |
+| `NEW` / `PUBLISHED` / `ACCEPTED` | no — in flight | — |
+| `FAILED` | no — preserved for manual inspection | — |
+
+The `DEAD` sweep runs only when the lifecycle retry store is present. Without
+durable retry (`retry.delivery` / `retry.processing` both disabled, or an
+in-memory store with no dead-letter handling) dead letters are not created in
+the first place, so the scheduler deletes only `HANDLED` / `UNDEFINED`.
+
 **Safety:**
-- Only terminal statuses (`HANDLED`, `UNDEFINED`, `DEAD`) are cleaned up — `FAILED` events are preserved for manual inspection
-- An event is never deleted while a `PENDING` or `IN_PROGRESS` retry row exists for it
-- `DEAD` events use a separate, longer retention and their retry rows are deleted with the event
-- A single cycle deletes at most 100 000 events; leftover events are picked up by the next cycle
-- A random jitter (up to `interval`) is added to the first run to avoid thundering herd when multiple instances start
+- An event is never deleted while a `PENDING` or `IN_PROGRESS` retry row exists for it; the corresponding retry row is removed together with a deleted `DEAD` event
+- A single cycle deletes at most 100 000 events and scans at most 1 000 000 candidates; leftover events are picked up by the next cycle
+- The scan uses keyset pagination over `(updated_at, event_id)`, so a batch consisting entirely of events blocked by an active retry row does not end the cycle (no head-of-line blocking). Custom `EventStore` implementations that do not override `findByStatusesAfterCursor` fall back to the legacy non-paginated scan
+- `dead-letter-max-age` must be greater than `max-age` (validated at startup)
+- A `pause-between-batches` greater than or equal to `interval` logs a warning (the cycle can never keep up)
+- A random jitter (up to `interval`) is added to the first run to avoid a thundering herd when multiple instances start
 
 ### Storage
 
@@ -1365,6 +1381,66 @@ For detailed configuration examples, see:
 - **[Event Flow Core](event-flow-core/README.md)** — LocalQueue, Kafka, custom transports, serialization
 - **[Event Flow Spring](event-flow-spring/README.md)** — YAML auto-configuration, transactional publishing, retry support, lifecycle tracking
 
+### Publisher Channels and Transports
+
+A publisher needs at least one channel. A channel is a named set of outgoing
+transports; the channel name a listener publishes to comes from the event type
+(`@Event(channels = ...)`, `Event.channels()` or `prepare().channel(...)`).
+
+```yaml
+event-flow:
+  publisher:
+    channels:
+      - name: internal            # channel name
+        transports:
+          - name: local-queue     # transport type
+            capacity: 1000
+      - name: external
+        transports:
+          - name: kafka
+            topics: orders        # required for kafka
+            servers: kafka:9092
+            key: process-id       # none (default) | process-id | event-type | metadata:<n> | bean:<n>
+```
+
+| Property | Default | Description |
+|----------|---------|-------------|
+| `event-flow.publisher.channels[].name` | `internal` | Channel name referenced by event types |
+| `event-flow.publisher.channels[].transports[].name` | `local-queue` | Transport type (`local-queue`, `kafka`, or a custom factory name) |
+| `event-flow.publisher.channels[].transports[].capacity` | `1000` | Queue capacity of an outgoing transport |
+| `event-flow.publisher.channels[].transports[].serialization` | `json` | Serializer name (`json`, `avro`, or a registered custom serializer) |
+| `event-flow.publisher.channels[].transports[].topics` | — | **Required for `kafka`** — target topic |
+| `event-flow.publisher.channels[].transports[].servers` | — | **Required for `kafka`** — bootstrap servers |
+| `event-flow.publisher.channels[].transports[].key` | `none` | Kafka record key strategy; see [event-flow-spring/README.md](event-flow-spring/README.md#kafka-partition-keys) |
+
+The `topics`, `servers`, `consumer-group`, `commit-timeout` and
+`max-*-records-per-partition` properties are shared with the dispatcher
+`transports[]`; the `max-in-flight` / `max-buffered` caps apply to incoming
+Kafka transports only.
+
+### Publisher Core Properties
+
+| Property | Default | Description |
+|----------|---------|-------------|
+| `event-flow.enabled` | `false` | Master switch for all auto-configuration |
+| `event-flow.publisher.enabled` | `false` | Enable the publisher |
+| `event-flow.publisher.transactional` | `true` | Defer publishing until after the surrounding transaction commits |
+| `event-flow.publisher.outbox-enabled` | `true` | With `transactional` + lifecycle: persist lifecycle intent inside the business transaction and dispatch after commit |
+| `event-flow.publisher.outbox-mode` | `immediate` | `immediate` dispatches after commit via a transaction callback; `polling` persists only and lets the relay deliver committed rows |
+| `event-flow.publisher.channel-validation` | `warn` | Startup check that every channel declared by an event type has a configured channel: `off` / `warn` / `fail` |
+| `event-flow.publisher.retry.enabled` | `false` | Retry a failed publish (in-memory, short-lived) |
+| `event-flow.publisher.retry.max-attempts` | `3` | Maximum publish attempts |
+| `event-flow.publisher.retry.initial-delay` | `100ms` | Initial retry delay |
+| `event-flow.publisher.retry.multiplier` | `2.0` | Exponential backoff multiplier |
+| `event-flow.publisher.retry.jitter` | `0.15` | Jitter fraction in `[0, 1]` applied to the retry delay |
+| `event-flow.publisher.logging.enabled` | `false` | Structured JSON logging of published events |
+| `event-flow.publisher.logging.max-payload-length` | `500` | Payload truncation length in characters |
+| `event-flow.publisher.logging.excluded-events` | `AcceptedAck`, `NoHandlerAck`, `SuccessAck`, `FailureAck` | Event simple names excluded from structured logs |
+| `event-flow.publisher.logging.log-levels` | `{}` | Per-event minimum log level used as a suppression threshold |
+
+`event-flow.dispatcher.logging.*` accepts the same four keys for dispatched
+events. See [Structured Logging](#-structured-logging).
+
 ### Publisher Database Executor
 
 Blocking publisher-side database work — lifecycle-store updates and after-commit
@@ -1384,6 +1460,7 @@ connection limit. The value is read once at startup; it is not hot-reloaded.
 | `event-flow.publisher.lifecycle.store.type` | `db` | Store type: `db`, `in-memory`, or custom |
 | `event-flow.publisher.lifecycle.store.table-name` | `event_store` | Custom table name (for `db` type) |
 | `event-flow.publisher.lifecycle.store.auto-init-schema` | `false` | Auto-create table on startup (enable for development; manage DDL via Flyway in production) |
+| `event-flow.publisher.lifecycle.store.insert-strategy` | `auto` | `auto` uses an atomic insert-or-ignore when the dialect supports it (PostgreSQL, H2 `MODE=PostgreSQL`); `select-first` forces the legacy find-then-insert path |
 | `event-flow.publisher.lifecycle.ack-db-batching.enabled` | `true` | Coalesce `SuccessAck`/`AcceptedAck` transitions and the post-publish `UPDATE PUBLISHED` into one transaction and JDBC batch. Only active for JDBC stores whose dialect reports reliable batch update counts (PostgreSQL/H2/SQL Server; MySQL stays per-item) |
 | `event-flow.publisher.lifecycle.ack-db-batching.max-batch-size` | `100` | Maximum lifecycle writes per JDBC batch |
 | `event-flow.publisher.lifecycle.ack-db-batching.flush-interval` | `10ms` | Maximum delay before a partially filled batch is flushed |
@@ -1393,6 +1470,8 @@ connection limit. The value is read once at startup; it is not hot-reloaded.
 | `event-flow.publisher.lifecycle.retry.ack-timeout` | `5m` | Wait time for `AcceptedAck` / final ack |
 | `event-flow.publisher.lifecycle.retry.batch-size` | `100` | Retry rows per delivery/processing cycle |
 | `event-flow.publisher.lifecycle.retry.table-name` | `event_retry` | Shared durable retry table |
+| `event-flow.publisher.lifecycle.retry.new-event-timeout` | `60s` | Watchdog timeout for stale `NEW` events (crash window after commit, before the event is published) |
+| `event-flow.publisher.lifecycle.retry.payload-retry-threshold` | `3` | Maximum attempts at re-reading an event whose payload deserialization fails transiently before the event is dead-lettered |
 | `event-flow.publisher.lifecycle.retry.manual-flag.enabled` | `true` | Bridge the legacy `event_store.retry` flag into durable retry rows |
 | `event-flow.publisher.lifecycle.retry.manual-flag.interval` | `retry.interval` | Bridge cycle interval (fallback to the shared setting) |
 | `event-flow.publisher.lifecycle.retry.manual-flag.batch-size` | `retry.batch-size` | Flagged events per bridge cycle (fallback to the shared setting) |
@@ -1409,6 +1488,12 @@ connection limit. The value is read once at startup; it is not hot-reloaded.
 | `event-flow.publisher.lifecycle.retry.processing.multiplier` | `2.0` | Exponential backoff multiplier for durable processing retries |
 | `event-flow.publisher.lifecycle.retry.processing.jitter` | `0.5` | Symmetric jitter fraction in `[0, 1]` applied to processing backoff |
 | `event-flow.publisher.lifecycle.retry.processing.max-delay` | `10m` | Upper clamp for `retryAfterMs` |
+| `event-flow.publisher.lifecycle.cleanup.enabled` | `false` | Enable periodic deletion of old terminal events |
+| `event-flow.publisher.lifecycle.cleanup.interval` | `60m` | How often the cleanup cycle runs |
+| `event-flow.publisher.lifecycle.cleanup.max-age` | `7d` | Retention for `HANDLED` / `UNDEFINED` events |
+| `event-flow.publisher.lifecycle.cleanup.dead-letter-max-age` | `30d` | Retention for `DEAD` events; must be greater than `max-age` |
+| `event-flow.publisher.lifecycle.cleanup.batch-size` | `1000` | Rows per `DELETE` batch |
+| `event-flow.publisher.lifecycle.cleanup.pause-between-batches` | `100ms` | Throttle between delete batches |
 | `event-flow.dispatcher.lifecycle.enabled` | `false` | Enable ack-based lifecycle tracking on dispatcher |
 | `event-flow.dispatcher.processing-retry.enabled` | `false` | Enable processing retries |
 | `event-flow.dispatcher.processing-retry.local-retry-cap` | `10` | Absolute local retry cap |
@@ -1416,6 +1501,9 @@ connection limit. The value is read once at startup; it is not hot-reloaded.
 | `event-flow.dispatcher.processing-retry.local-max-retries` | `3` | Local retries before durable hand-off |
 | `event-flow.dispatcher.processing-retry.initial-delay` | `3s` | Delay before the first retry |
 | `event-flow.dispatcher.processing-retry.multiplier` | `2.0` | Exponential backoff multiplier |
+| `event-flow.dispatcher.processing-retry.retry-on` | `[]` | Exception types (fully-qualified or simple names) that make a failure retryable; empty means "all exceptions are retryable" |
+| `event-flow.dispatcher.processing-retry.no-retry-on` | `[]` | Exception types that are never retried; wins over `retry-on` |
+| `event-flow.dispatcher.processing-retry.policies` | `{}` | Named per-listener policies (`<name>.total-retries`, `.local-max-retries`, `.initial-delay`, `.multiplier`, `.max-delay`, `.jitter`, `.retry-on`, `.no-retry-on`) referenced from `@RetryPolicy("<name>")` |
 | `event-flow.dispatcher.processing-retry.max-delay` | `10m` | Backoff upper bound |
 | `event-flow.dispatcher.processing-retry.jitter` | `0.5` | Jitter fraction |
 

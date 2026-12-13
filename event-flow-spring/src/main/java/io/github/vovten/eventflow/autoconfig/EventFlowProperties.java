@@ -72,16 +72,16 @@ import java.util.Map;
  *   dispatcher:
  *     enabled: true
  *     lifecycle:
- *       enabled: false
- *       retry:
- *         enabled: true
- *         local-retry-cap: 10
- *         total-retries: 15
- *         local-max-retries: 3
- *         initial-delay: 3s
- *         multiplier: 2.0
- *         max-delay: 10m
- *         jitter: 0.5
+ *       enabled: true
+ *     processing-retry:
+ *       enabled: true
+ *       local-retry-cap: 10
+ *       total-retries: 15
+ *       local-max-retries: 3
+ *       initial-delay: 3s
+ *       multiplier: 2.0
+ *       max-delay: 10m
+ *       jitter: 0.5
  *     idempotent:
  *       enabled: true
  *       ttl: 10m
@@ -94,9 +94,9 @@ import java.util.Map;
  *       - name: local-queue
  *         capacity: 1000
  *       - name: kafka
- *         topic: events-topic
+ *         topics: events-topic
  *         servers: localhost:9092
- *         consumerGroup: event-flow-group
+ *         consumer-group: event-flow-group
  * }</pre>
  *
  * @author Vladimir Aleshkov
