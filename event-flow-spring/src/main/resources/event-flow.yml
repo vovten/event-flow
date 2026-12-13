@@ -258,6 +258,16 @@ event-flow:
             # Kafka record key strategy (partition routing).
             # Values: none (default), process-id, event-type, metadata:<name>, bean:<beanName>
             # key: process-id
+            # Arbitrary Kafka producer properties, passed through verbatim.
+            # Keys are native Kafka dotted names. Use this for anything without a
+            # dedicated setting above (TLS, SASL, size limits, timeouts):
+            # properties:
+            #   security.protocol: SASL_SSL
+            #   sasl.mechanism: SCRAM-SHA-512
+            #   sasl.jaas.config: org.apache.kafka.common.security.scram.ScramLoginModule required username="app" password="secret";
+            #   ssl.truststore.location: /etc/kafka/client.truststore.jks
+            #   ssl.truststore.password: changeit
+            #   max.request.size: 2097152
       - name: broadcast
         transports:
           - name: broadcast-kafka
@@ -317,6 +327,21 @@ event-flow:
       - name: kafka
         servers: localhost:9092
         topics: events
+        # Arbitrary Kafka consumer properties, passed through verbatim.
+        # 
+        # Defaults are at-least-once (enable.auto.commit=false, auto.offset.reset=earliest).
+        # Important: isolation.level defaults to read_uncommitted in Kafka. For a
+        # transactional producer set it explicitly, otherwise the consumer sees
+        # records that were later aborted:
+        # properties:
+        #   isolation.level: read_committed
+        #   security.protocol: SASL_SSL
+        #   sasl.mechanism: SCRAM-SHA-512
+        #   sasl.jaas.config: org.apache.kafka.common.security.scram.ScramLoginModule required username="app" password="secret";
+        #   ssl.truststore.location: /etc/kafka/client.truststore.jks
+        #   ssl.truststore.password: changeit
+        # bootstrap.servers and group.id are NOT taken from here: use the
+        # dedicated 'servers' and 'consumer-group' settings.
         # Kafka consumer group id (incoming Kafka only).
         # Consumers that share a group split the topic partitions between them
         # (competing consumers): every record is processed by exactly one member.

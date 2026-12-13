@@ -2,6 +2,7 @@ package io.github.vovten.eventflow.autoconfig.transport.incoming;
 
 import io.github.vovten.eventflow.autoconfig.EventFlowProperties;
 import io.github.vovten.eventflow.autoconfig.transport.InTransportFactory;
+import io.github.vovten.eventflow.autoconfig.transport.KafkaClientProperties;
 import io.github.vovten.eventflow.serialization.EventSerializerFactory;
 import io.github.vovten.eventflow.transport.InTransport;
 import io.github.vovten.eventflow.transport.incoming.KafkaInTransport;
@@ -31,7 +32,7 @@ public class KafkaInTransportFactory implements InTransportFactory {
     public InTransport createDispatcher(EventFlowProperties.TransportConfig config) {
         validate(config);
         return new KafkaInTransport(
-            config.getServers(),
+            KafkaClientProperties.forConsumer(config),
             config.getTopics(),
             config.getConsumerGroup(),
             serializerFactory,
@@ -52,7 +53,7 @@ public class KafkaInTransportFactory implements InTransportFactory {
                                         EventSerializerFactory serializerFactory) {
         validate(config);
         return new KafkaInTransport(
-            config.getServers(),
+            KafkaClientProperties.forConsumer(config),
             config.getTopics(),
             config.getConsumerGroup(),
             serializerFactory,
@@ -91,5 +92,7 @@ public class KafkaInTransportFactory implements InTransportFactory {
                     "'max-buffered-records-per-partition' must be >= 'max-in-flight-records-per-partition'"
             );
         }
+        KafkaClientProperties.warnIfPlaintextToRemoteBroker(config, "Kafka consumer");
+        KafkaClientProperties.warnIfTlsWithoutTruststore(config, "Kafka consumer");
     }
 }
