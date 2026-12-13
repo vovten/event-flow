@@ -405,7 +405,11 @@ public final class AckHandler implements EventSubscriber {
             return false;
         }
         if (!serviceName.equals(ackService)) {
-            log.trace("Skipping ack for foreign service (local: {})", serviceName);
+            // WARN, not TRACE: an ack addressed to another service is normal in a
+            // shared topic, but the event then stays in its current status forever.
+            // Silence here is what turns a misrouted ack into "event stuck in U/N"
+            // with no trace in the log.
+            log.warn("Skipping ack for foreign service (local: {}, ack: {})", serviceName, ackService);
             return true;
         }
         return false;

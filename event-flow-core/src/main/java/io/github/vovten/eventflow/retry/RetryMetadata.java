@@ -3,6 +3,8 @@ package io.github.vovten.eventflow.retry;
 import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.event.TraceableEvent;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
 import java.util.Map;
@@ -17,6 +19,26 @@ import java.util.UUID;
  * @since 1.4.0
  */
 public final class RetryMetadata {
+
+    private static final Logger log = LoggerFactory.getLogger(RetryMetadata.class);
+
+    /**
+     * Upper bound for an accepted attempt number.
+     * <p>
+     * The attempt number is ordinary envelope metadata: it arrives from the
+     * broker and nothing in the wire format proves it was set by this library.
+     * A value above this bound is not a legitimate retry (no configured policy
+     * reaches it) but it does poison the dispatch — a large attempt exhausts the
+     * local retry budget, so a forged value silently disables handler retries.
+     * <p>
+     * Clamping bounds the damage and makes the anomaly visible in the log. It is
+     * <em>not</em> a trust boundary: a forged value below the bound is still
+     * accepted, so closing this properly requires a signed or store-derived
+     * retry context.
+     *
+     * @since 1.5.0
+     */
+    public static final int MAX_ATTEMPT = 1_000;
 
     /**
      * Retry context of the dispatch: {@link RetryKind#DELIVERY} or
@@ -34,10 +56,11 @@ public final class RetryMetadata {
 
     /**
      * Reads the current attempt number from the event's Envelope metadata.
-     * Absent or invalid values default to {@code 1}.
+     * Absent or invalid values default to {@code 1}. Values above
+     * {@link #MAX_ATTEMPT} are clamped to it with a warning.
      *
      * @param event the event to inspect
-     * @return the 1-based attempt number
+     * @return the 1-based attempt number, never above {@link #MAX_ATTEMPT}
      */
     public static int attempt(Event event) {
         if (event instanceof Envelope<?> envelope) {
@@ -45,6 +68,13 @@ public final class RetryMetadata {
             if (value != null && !value.isBlank()) {
                 try {
                     int attempt = Integer.parseInt(value);
+                    if (attempt > MAX_ATTEMPT) {
+                        log.warn("Event carries an out-of-range '{}' value ({}), clamping to {}. "
+                                        + "The value can only come from forged or corrupted metadata; "
+                                        + "local retries for this dispatch are effectively exhausted.",
+                                ATTEMPT, attempt, MAX_ATTEMPT);
+                        return MAX_ATTEMPT;
+                    }
                     return attempt >= 1 ? attempt : 1;
                 } catch (NumberFormatException ignored) {
                     return 1;
