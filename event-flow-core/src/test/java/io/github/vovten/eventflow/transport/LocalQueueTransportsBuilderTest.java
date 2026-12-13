@@ -8,8 +8,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.BlockingDeque;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingDeque;
@@ -130,7 +132,7 @@ class LocalQueueTransportsBuilderTest {
         LocalQueueTransportsBuilder.LocalQueueTransports transports = new LocalQueueTransportsBuilder()
                 .queueSize(10)
                 .build();
-        java.util.List<Integer> deliveredValues = new java.util.concurrent.CopyOnWriteArrayList<>();
+        List<Integer> deliveredValues = new CopyOnWriteArrayList<>();
 
         // Act
         transports.dispatcher().start(e -> {

@@ -21,15 +21,22 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -64,7 +71,7 @@ class KafkaInTransportTest {
 
     /** Records every commitSync batch so tests can assert committed offsets. */
     private final List<Map<TopicPartition, OffsetAndMetadata>> committedBatches =
-            new java.util.concurrent.CopyOnWriteArrayList<>();
+            new CopyOnWriteArrayList<>();
 
     @Test
     @DisplayName("Should treat a null processing future as a contract violation and block the partition")
@@ -187,12 +194,12 @@ class KafkaInTransportTest {
                 .thenReturn(ConsumerRecords.empty());
 
         // The first commit fails transiently; the same frontier must be retried.
-        java.util.concurrent.atomic.AtomicInteger attempts = new java.util.concurrent.atomic.AtomicInteger();
+        AtomicInteger attempts = new AtomicInteger();
         lenient().doAnswer(invocation -> {
             if (attempts.incrementAndGet() == 1) {
                 throw new IllegalStateException("transient commit failure");
             }
-            committedBatches.add(new java.util.HashMap<>(invocation.getArgument(0)));
+            committedBatches.add(new HashMap<>(invocation.getArgument(0)));
             return null;
         }).when(mockConsumer).commitSync(anyMap(), any(Duration.class));
 
@@ -270,7 +277,7 @@ class KafkaInTransportTest {
         when(mockConsumer.assignment()).thenReturn(Set.of(partition));
 
         CompletableFuture<Object> failing = new CompletableFuture<>();
-        java.util.concurrent.atomic.AtomicInteger delivered = new java.util.concurrent.atomic.AtomicInteger();
+        AtomicInteger delivered = new AtomicInteger();
         AsyncEventConsumer consumer = event -> {
             delivered.incrementAndGet();
             return failing;
@@ -279,7 +286,7 @@ class KafkaInTransportTest {
         recordCommits();
         // The first seek fails, the second succeeds. Stub before the loop starts
         // to avoid concurrent Mockito stubbing while the transport is running.
-        java.util.concurrent.atomic.AtomicInteger seekAttempts = new java.util.concurrent.atomic.AtomicInteger();
+        AtomicInteger seekAttempts = new AtomicInteger();
         lenient().doAnswer(invocation -> {
             if (seekAttempts.incrementAndGet() == 1) {
                 throw new IllegalStateException("seek failed");
@@ -347,7 +354,7 @@ class KafkaInTransportTest {
 
         transport.start(consumer);
 
-        await().atMost(java.time.Duration.ofSeconds(5)).until(() -> !consumer.getEvents().isEmpty());
+        await().atMost(Duration.ofSeconds(5)).until(() -> !consumer.getEvents().isEmpty());
 
         transport.stop();
         executorService.shutdownNow();
@@ -385,7 +392,7 @@ class KafkaInTransportTest {
 
         transport.start(consumer);
 
-        await().atMost(java.time.Duration.ofSeconds(5)).until(() -> !consumer.getEvents().isEmpty());
+        await().atMost(Duration.ofSeconds(5)).until(() -> !consumer.getEvents().isEmpty());
 
         transport.stop();
         executorService.shutdownNow();
@@ -427,7 +434,7 @@ class KafkaInTransportTest {
 
         transport.start(consumer);
 
-        await().atMost(java.time.Duration.ofSeconds(5))
+        await().atMost(Duration.ofSeconds(5))
                 .until(() -> consumer.getEvents().size() >= 2);
 
         transport.stop();
@@ -443,7 +450,7 @@ class KafkaInTransportTest {
 
         // Old format: JSON string as bytes without magic byte
         String oldJson = "{\"@class\":\"io.github.vovten.eventflow.transport.incoming.KafkaInTransportTest$TestEvent\",\"id\":\"test-id\",\"message\":\"test-message\"}";
-        byte[] oldFormatData = oldJson.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] oldFormatData = oldJson.getBytes(StandardCharsets.UTF_8);
 
         ConsumerRecord<String, byte[]> record = new ConsumerRecord<>(
                 "test-topic", 0, 0, TestEvent.class.getName(), oldFormatData
@@ -465,7 +472,7 @@ class KafkaInTransportTest {
 
         transport.start(consumer);
 
-        await().atMost(java.time.Duration.ofSeconds(5))
+        await().atMost(Duration.ofSeconds(5))
                 .until(() -> !consumer.getEvents().isEmpty());
 
         transport.stop();
@@ -500,7 +507,7 @@ class KafkaInTransportTest {
         transport.start(consumer);
 
         // Should not throw exception, just log error
-        await().atMost(java.time.Duration.ofSeconds(2))
+        await().atMost(Duration.ofSeconds(2))
                 .until(() -> true);
 
         transport.stop();
@@ -600,7 +607,7 @@ class KafkaInTransportTest {
                 .thenReturn(records)
                 .thenReturn(ConsumerRecords.empty());
 
-        Map<String, CompletableFuture<Object>> futures = new java.util.concurrent.ConcurrentHashMap<>();
+        Map<String, CompletableFuture<Object>> futures = new ConcurrentHashMap<>();
         AsyncEventConsumer consumer = e -> futures.computeIfAbsent(((TestEvent) e).id, k -> new CompletableFuture<>());
 
         recordCommits();
@@ -644,7 +651,7 @@ class KafkaInTransportTest {
                 .thenReturn(records)
                 .thenReturn(ConsumerRecords.empty());
 
-        Map<String, CompletableFuture<Object>> futures = new java.util.concurrent.ConcurrentHashMap<>();
+        Map<String, CompletableFuture<Object>> futures = new ConcurrentHashMap<>();
         AsyncEventConsumer consumer = e -> futures.computeIfAbsent(((TestEvent) e).id, k -> new CompletableFuture<>());
 
         recordCommits();
@@ -759,7 +766,7 @@ class KafkaInTransportTest {
                 .thenReturn(ConsumerRecords.empty());
         when(mockConsumer.assignment()).thenReturn(Set.of(partition));
 
-        Map<String, CompletableFuture<Object>> futures = new java.util.concurrent.ConcurrentHashMap<>();
+        Map<String, CompletableFuture<Object>> futures = new ConcurrentHashMap<>();
         AsyncEventConsumer consumer = e -> futures.computeIfAbsent(((TestEvent) e).id, k -> new CompletableFuture<>());
 
         recordCommits();
@@ -830,8 +837,8 @@ class KafkaInTransportTest {
         when(mockConsumer.assignment()).thenReturn(Set.of(partition));
 
         CompletableFuture<Object> failedProcessing = new CompletableFuture<>();
-        java.util.concurrent.atomic.AtomicInteger delivered =
-                new java.util.concurrent.atomic.AtomicInteger();
+        AtomicInteger delivered =
+                new AtomicInteger();
         AsyncEventConsumer consumer = e -> {
             delivered.incrementAndGet();
             return failedProcessing;
@@ -881,7 +888,7 @@ class KafkaInTransportTest {
                 .thenReturn(ConsumerRecords.empty());
         when(mockConsumer.assignment()).thenReturn(Set.of(partition));
 
-        List<CompletableFuture<Object>> inFlight = new java.util.concurrent.CopyOnWriteArrayList<>();
+        List<CompletableFuture<Object>> inFlight = new CopyOnWriteArrayList<>();
         AsyncEventConsumer consumer = e -> {
             CompletableFuture<Object> future = new CompletableFuture<>();
             inFlight.add(future);
@@ -911,7 +918,7 @@ class KafkaInTransportTest {
     private void recordCommits() {
         // Lenient: several tests legitimately expect zero commits.
         lenient().doAnswer(invocation -> {
-            committedBatches.add(new java.util.HashMap<>(invocation.getArgument(0)));
+            committedBatches.add(new HashMap<>(invocation.getArgument(0)));
             return null;
         }).when(mockConsumer).commitSync(anyMap(), any(Duration.class));
     }
@@ -919,7 +926,7 @@ class KafkaInTransportTest {
     private long committedOffset(TopicPartition partition) {
         return committedBatches.stream()
                 .map(batch -> batch.get(partition))
-                .filter(java.util.Objects::nonNull)
+                .filter(Objects::nonNull)
                 .mapToLong(OffsetAndMetadata::offset)
                 .max()
                 .orElse(-1L);
@@ -954,7 +961,7 @@ class KafkaInTransportTest {
      * immediately, mimicking a fast synchronous handler.
      */
     static class TestEventConsumer implements AsyncEventConsumer {
-        private final java.util.List<Event> events = new java.util.ArrayList<>();
+        private final List<Event> events = new ArrayList<>();
 
         @Override
         public CompletableFuture<?> accept(Event event) {

@@ -8,8 +8,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.BlockingDeque;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingDeque;
@@ -129,7 +131,7 @@ class LocalQueueInTransportTest {
     void shouldDeliverMultipleEventsInOrder() {
         BlockingDeque<Event> queue = new LinkedBlockingDeque<>(10);
         LocalQueueInTransport transport = new LocalQueueInTransport(queue, testExecutor);
-        java.util.List<Integer> deliveredValues = new java.util.concurrent.CopyOnWriteArrayList<>();
+        List<Integer> deliveredValues = new CopyOnWriteArrayList<>();
 
         transport.start(e -> {
             deliveredValues.add(((TestEvent) e).getValue());

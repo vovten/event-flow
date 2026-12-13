@@ -6,6 +6,7 @@ import io.github.vovten.eventflow.serialization.EventSerializationException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 
@@ -49,7 +50,7 @@ class JsonEventSerializerTest {
     void shouldDeserializeOldJsonFormatWithoutMagicByte() {
         // Old format: JSON string as bytes without magic byte (starts with '{')
         String oldJson = "{\"@class\":\"io.github.vovten.eventflow.serialization.json.JsonEventSerializerTest$SimpleEvent\",\"id\":\"test-id\",\"value\":42}";
-        byte[] oldFormatData = oldJson.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] oldFormatData = oldJson.getBytes(StandardCharsets.UTF_8);
 
         SimpleEvent event = serializer.deserialize(oldFormatData, SimpleEvent.class);
 

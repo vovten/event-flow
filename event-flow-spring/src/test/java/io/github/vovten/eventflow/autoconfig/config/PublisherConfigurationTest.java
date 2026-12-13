@@ -12,14 +12,17 @@ import io.github.vovten.eventflow.lifecycle.store.EventStatus;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import io.github.vovten.eventflow.lifecycle.store.StoredEvent;
 import io.github.vovten.eventflow.publisher.EventPublisher;
+import io.github.vovten.eventflow.publisher.MicrometerPublishFailureListener;
 import io.github.vovten.eventflow.publisher.OutboxMode;
 import io.github.vovten.eventflow.publisher.PersistOnlyEventPublisher;
 import io.github.vovten.eventflow.publisher.LoggingEventPublisher;
 import io.github.vovten.eventflow.publisher.OutboxTransactionalEventPublisher;
+import io.github.vovten.eventflow.publisher.PublishFailureListener;
 import io.github.vovten.eventflow.publisher.TransactionalEventPublisher;
 import io.github.vovten.eventflow.transport.OutTransport;
 import io.github.vovten.eventflow.transport.SendResult;
 import io.github.vovten.eventflow.util.BlockingTaskExecutor;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.h2.jdbcx.JdbcDataSource;
 import javax.sql.DataSource;
 import java.time.Duration;
@@ -537,6 +540,38 @@ class PublisherConfigurationTest {
                     .rootCause()
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("persist-only");
+        }
+    }
+
+    @Test
+    @DisplayName("Should register the Micrometer publish-failure listener when Micrometer is on the classpath")
+    void shouldRegisterPublishFailureListenerWhenMicrometerPresent() {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            addInlinedPropertiesToEnvironment(context, "event-flow.enabled=true");
+            addInlinedPropertiesToEnvironment(context, "event-flow.publisher.enabled=true");
+            EventFlowProperties properties = new EventFlowProperties();
+
+            EventFlowProperties.ChannelConfig channelConfig = new EventFlowProperties.ChannelConfig();
+            channelConfig.setName("internal");
+            EventFlowProperties.TransportConfig transportConfig = new EventFlowProperties.TransportConfig();
+            transportConfig.setName("local-queue");
+            channelConfig.getTransports().add(transportConfig);
+            properties.getPublisher().getChannels().add(channelConfig);
+
+            context.registerBean(EventFlowProperties.class, () -> properties);
+            context.registerBean(SimpleMeterRegistry.class, SimpleMeterRegistry::new);
+            context.registerBean(DefaultLocalQueueProvider.class, () -> new DefaultLocalQueueProvider(1000));
+            context.registerBean("testOutgoingTransportFactory", LocalQueueOutTransportFactory.class,
+                    () -> new LocalQueueOutTransportFactory(context.getBean(DefaultLocalQueueProvider.class)));
+            context.registerBean(SerializerConfiguration.class, () -> new SerializerConfiguration(Map.of(), properties));
+            context.register(ChannelConfiguration.class);
+            context.register(PublisherConfiguration.class);
+            context.refresh();
+
+            // The registry bean is optional: without one the listener stays in no-op
+            // mode; the bean itself is registered whenever Micrometer is present.
+            assertThat(context.getBean(PublishFailureListener.class))
+                    .isInstanceOf(MicrometerPublishFailureListener.class);
         }
     }
 

@@ -1,5 +1,6 @@
 package io.github.vovten.eventflow.dispatcher;
 
+import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.channel.InternalEventChannel;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.event.TraceableEvent;
@@ -132,7 +133,7 @@ class HandlerResultTest {
         }
 
         @Override
-        public List<Class<? extends io.github.vovten.eventflow.channel.EventChannel>> channels() {
+        public List<Class<? extends EventChannel>> channels() {
             return List.of(InternalEventChannel.class);
         }
 

@@ -22,6 +22,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -167,7 +168,7 @@ class UnifiedEventDispatcherOverloadPolicyTest {
         };
         // A bounded executor with a saturated queue rejects the submission.
         ThreadPoolExecutor bounded = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
-                new java.util.concurrent.LinkedBlockingQueue<>(1),
+                new LinkedBlockingQueue<>(1),
                 r -> {
                     throw new RejectedExecutionException("executor saturated");
                 });

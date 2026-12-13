@@ -4,7 +4,9 @@ import io.github.vovten.eventflow.autoconfig.EventFlowProperties;
 import io.github.vovten.eventflow.autoconfig.transport.OutTransportFactory;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.publisher.EventPublisher;
+import io.github.vovten.eventflow.publisher.MicrometerPublishFailureListener;
 import io.github.vovten.eventflow.publisher.OutboxMode;
+import io.github.vovten.eventflow.publisher.PublishFailureListener;
 import io.github.vovten.eventflow.registry.EventHandlerRegistry;
 import io.github.vovten.eventflow.publisher.SpringEventPublisherBuilder;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
@@ -14,11 +16,13 @@ import io.github.vovten.eventflow.lifecycle.ack.AckWriteBatcher;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import io.github.vovten.eventflow.util.BlockingTaskExecutor;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.ApplicationContext;
@@ -129,6 +133,7 @@ public class PublisherConfiguration {
      *                            resolver is used when absent
      * @param dbTaskExecutor      shared executor for blocking publisher database tasks
      * @param ackWriteBatcherProvider optional batcher for ack and publish-result writes
+     * @param publishFailureListenerProvider optional publish-failure listener provider
      * @return configured event publisher
      * @throws IllegalStateException if lifecycle is enabled but service-name is not configured,
      *         or {@code outbox-mode=polling} lacks its lifecycle/delivery-retry prerequisites
@@ -142,7 +147,8 @@ public class PublisherConfiguration {
                                          @Autowired(required = false) LifecycleRepository lifecycleRepository,
                                          @Autowired(required = false) LifecycleResolver lifecycleResolver,
                                          BlockingTaskExecutor dbTaskExecutor,
-                                         ObjectProvider<AckWriteBatcher> ackWriteBatcherProvider) {
+                                         ObjectProvider<AckWriteBatcher> ackWriteBatcherProvider,
+                                         ObjectProvider<PublishFailureListener> publishFailureListenerProvider) {
         if (eventChannels.isEmpty()) {
             log.warn("""
 
@@ -169,6 +175,7 @@ public class PublisherConfiguration {
         SpringEventPublisherBuilder builder = basePublisherBuilder(eventChannels, publisherConfig,
                 eventStore, lifecycleRepository, lifecycleResolver, dbTaskExecutor,
                 ackWriteBatcherProvider.getIfAvailable());
+        builder.publishFailureListener(publishFailureListenerProvider.getIfAvailable());
         if (publisherConfig.isTransactional()) {
             builder.transactional();
         }
@@ -202,6 +209,7 @@ public class PublisherConfiguration {
      * @param lifecycleResolver       optional custom lifecycle resolver
      * @param dbTaskExecutor          shared executor for blocking publisher database tasks
      * @param ackWriteBatcherProvider optional batcher for ack and publish-result writes
+     * @param publishFailureListenerProvider optional publish-failure listener provider
      * @return the dispatch-capable publisher for relay re-publishing
      */
     @Bean
@@ -212,13 +220,16 @@ public class PublisherConfiguration {
                                                  @Autowired(required = false) LifecycleRepository lifecycleRepository,
                                                  @Autowired(required = false) LifecycleResolver lifecycleResolver,
                                                  BlockingTaskExecutor dbTaskExecutor,
-                                                 ObjectProvider<AckWriteBatcher> ackWriteBatcherProvider) {
+                                                 ObjectProvider<AckWriteBatcher> ackWriteBatcherProvider,
+                                                 ObjectProvider<PublishFailureListener> publishFailureListenerProvider) {
         logInfo(eventChannels);
         // No transactional/outbox decoration: schedulers run outside business
         // transactions and need the plain dispatch chain.
-        return basePublisherBuilder(eventChannels, properties.getPublisher(),
+        SpringEventPublisherBuilder builder = basePublisherBuilder(eventChannels, properties.getPublisher(),
                 eventStore, lifecycleRepository, lifecycleResolver, dbTaskExecutor,
-                ackWriteBatcherProvider.getIfAvailable()).build();
+                ackWriteBatcherProvider.getIfAvailable());
+        builder.publishFailureListener(publishFailureListenerProvider.getIfAvailable());
+        return builder.build();
     }
 
     /**
@@ -357,4 +368,29 @@ public class PublisherConfiguration {
         log.info(msg, eventChannels.size(), channelNames);
     }
 
+    /**
+     * Publish-failure metrics wiring: registers the Micrometer-backed
+     * {@link PublishFailureListener} when Micrometer is on the classpath.
+     * Without Micrometer the whole configuration is skipped (publishers keep the
+     * no-op behavior); without a {@code MeterRegistry} bean the listener is
+     * created in no-op mode. Applications may replace the listener with their own
+     * {@link PublishFailureListener} bean.
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(MeterRegistry.class)
+    static class PublishMetricsConfiguration {
+
+        /**
+         * Creates the Micrometer publish-failure listener.
+         *
+         * @param meterRegistryProvider meter registry provider, empty when the
+         *                              application defines no registry
+         * @return the listener, no-op without a registry
+         */
+        @Bean
+        @ConditionalOnMissingBean(PublishFailureListener.class)
+        PublishFailureListener publishFailureListener(ObjectProvider<MeterRegistry> meterRegistryProvider) {
+            return new MicrometerPublishFailureListener(meterRegistryProvider.getIfAvailable());
+        }
+    }
 }

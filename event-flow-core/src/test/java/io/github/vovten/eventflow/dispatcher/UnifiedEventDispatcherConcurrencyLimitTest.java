@@ -19,6 +19,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -68,7 +69,7 @@ class UnifiedEventDispatcherConcurrencyLimitTest {
         SlowHandler handler = new SlowHandler(handlerSleepMs, currentConcurrent, maxConcurrent, allHandlersStarted);
         handlerRegistry.register(handler);
 
-        List<Event> events = java.util.stream.IntStream.range(0, numEvents)
+        List<Event> events = IntStream.range(0, numEvents)
                 .mapToObj(ConcurrencyTestEvent::new)
                 .map(e -> (Event) e)
                 .toList();
@@ -105,7 +106,7 @@ class UnifiedEventDispatcherConcurrencyLimitTest {
         SlowHandler handler = new SlowHandler(handlerSleepMs, currentConcurrent, maxConcurrent, allHandlersStarted);
         handlerRegistry.register(handler);
 
-        List<Event> events = java.util.stream.IntStream.range(0, numEvents)
+        List<Event> events = IntStream.range(0, numEvents)
                 .mapToObj(ConcurrencyTestEvent::new)
                 .map(e -> (Event) e)
                 .toList();

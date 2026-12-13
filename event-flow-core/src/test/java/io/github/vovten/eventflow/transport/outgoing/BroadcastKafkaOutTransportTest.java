@@ -9,6 +9,7 @@ import io.github.vovten.eventflow.transport.TransportException;
 import org.apache.kafka.clients.producer.Callback;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.errors.NetworkException;
 import org.junit.jupiter.api.DisplayName;
@@ -320,8 +321,8 @@ class BroadcastKafkaOutTransportTest {
         return partitions;
     }
 
-    private org.apache.kafka.clients.producer.RecordMetadata mockMetadata() {
-        var metadata = mock(org.apache.kafka.clients.producer.RecordMetadata.class);
+    private RecordMetadata mockMetadata() {
+        var metadata = mock(RecordMetadata.class);
         lenient().when(metadata.hasOffset()).thenReturn(true);
         lenient().when(metadata.partition()).thenReturn(0);
         lenient().when(metadata.offset()).thenReturn(100L);

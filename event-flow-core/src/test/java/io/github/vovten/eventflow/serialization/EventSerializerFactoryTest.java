@@ -8,6 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -64,7 +65,7 @@ class EventSerializerFactoryTest {
     void shouldGetJsonSerializerForOldFormatData() {
         // Old JSON format: starts with '{' (0x7B)
         String oldJson = "{\"@class\":\"test.Event\",\"id\":\"test\"}";
-        byte[] data = oldJson.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] data = oldJson.getBytes(StandardCharsets.UTF_8);
 
         EventSerializer serializer = factory.getByData(data);
 

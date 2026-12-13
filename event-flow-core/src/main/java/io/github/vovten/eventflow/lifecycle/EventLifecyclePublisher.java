@@ -12,6 +12,8 @@ import io.github.vovten.eventflow.lifecycle.store.EventStatus;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import io.github.vovten.eventflow.lifecycle.store.StoredEvent;
 import io.github.vovten.eventflow.publisher.EventPublisher;
+import io.github.vovten.eventflow.publisher.PublishFailure;
+import io.github.vovten.eventflow.publisher.PublishFailureListener;
 import io.github.vovten.eventflow.retry.RetryMetadata;
 import io.github.vovten.eventflow.transport.SendResults;
 import io.github.vovten.eventflow.util.DbExecutors;
@@ -111,6 +113,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
     private final InsertStrategy insertStrategy;
     private final Executor storeUpdater;
     private final AckWriteBatcher publishResultBatcher;
+    private final PublishFailureListener publishFailureListener;
 
     /**
      * Creates a new EventLifecyclePublisher with the standard lifecycle resolver.
@@ -298,6 +301,38 @@ public final class EventLifecyclePublisher implements EventPublisher {
                                    InsertStrategy insertStrategy,
                                    Executor storeUpdater,
                                    AckWriteBatcher publishResultBatcher) {
+        this(origin, eventStore, service, lifecycleResolver, lifecycleRepository, options,
+                insertStrategy, storeUpdater, publishResultBatcher, null);
+    }
+
+    /**
+     * Creates a new EventLifecyclePublisher with a publish-failure listener.
+     * <p>
+     * The listener receives exactly one notification per failed publish attempt
+     * (PERSISTED and MANAGED, including partial and retry publications);
+     * {@code null} keeps the no-op behavior. See ADR-0005: the PERSISTED
+     * lifecycle tracks no status after dispatch, so its failures surface here.
+     *
+     * @param origin                 the underlying publisher to delegate to
+     * @param eventStore             the event store for persistence
+     * @param service                the service name for ack filtering, or null/empty to disable
+     * @param lifecycleResolver      the lifecycle resolver strategy (must not be null)
+     * @param lifecycleRepository    transactional lifecycle facade, or null to disable durable retry routing
+     * @param options                publisher retry options, or null to disable durable retry routing
+     * @param insertStrategy         strategy used for the fresh-insert path
+     * @param storeUpdater           executor for blocking lifecycle-store updates (must not be null)
+     * @param publishResultBatcher   optional batcher for publish-result status updates
+     * @param publishFailureListener optional publish-failure listener, or null for no-op
+     * @since 2.0.0
+     */
+    public EventLifecyclePublisher(EventPublisher origin, EventStore eventStore, String service,
+                                   LifecycleResolver lifecycleResolver,
+                                   LifecycleRepository lifecycleRepository,
+                                   EventLifecyclePublisherOptions options,
+                                   InsertStrategy insertStrategy,
+                                   Executor storeUpdater,
+                                   AckWriteBatcher publishResultBatcher,
+                                   PublishFailureListener publishFailureListener) {
         this.service = service;
         this.origin = Objects.requireNonNull(origin, "origin must not be null");
         this.eventStore = Objects.requireNonNull(eventStore, "eventStore must not be null");
@@ -314,6 +349,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
         this.insertStrategy = Objects.requireNonNull(insertStrategy, "insertStrategy must not be null");
         this.storeUpdater = Objects.requireNonNull(storeUpdater, "storeUpdater must not be null");
         this.publishResultBatcher = publishResultBatcher;
+        this.publishFailureListener = publishFailureListener;
     }
 
     /**
@@ -389,9 +425,15 @@ public final class EventLifecyclePublisher implements EventPublisher {
             case PLAIN -> origin.publish(event);
             case PERSISTED -> {
                 UUID eventId = resolveEventId(event);
+                String eventType = resolveEventType(event);
+                int attempt = RetryMetadata.attempt(event);
+                boolean schedulerInitiated = RetryMetadata.hasContext(event);
                 yield origin.publish(event)
-                        .whenCompleteAsync((result, error) ->
-                                runStoreUpdate(eventId, () -> completePersistedRetry(eventId)), storeUpdater);
+                        .whenCompleteAsync((result, error) -> {
+                            runStoreUpdate(eventId, () -> completePersistedRetry(eventId));
+                            firePublishFailure(EventLifecycle.PERSISTED, eventType, attempt,
+                                    schedulerInitiated, result, error);
+                        }, storeUpdater);
             }
             case MANAGED -> {
                 UUID eventId = resolveEventId(event);
@@ -548,6 +590,7 @@ public final class EventLifecyclePublisher implements EventPublisher {
     private void updatePublishResult(UUID eventId, String eventType, int attempt,
                                      boolean schedulerInitiated,
                                      SendResults result, Throwable error) {
+        firePublishFailure(EventLifecycle.MANAGED, eventType, attempt, schedulerInitiated, result, error);
         if (error != null) {
             updatePublishFailed(eventId, schedulerInitiated,
                     error.getClass().getName(), error.getMessage());
@@ -657,6 +700,60 @@ public final class EventLifecyclePublisher implements EventPublisher {
 
     private void completePersistedRetry(UUID eventId) {
         eventStore.updateStatus(eventId, EventStatus.UNDEFINED, null);
+    }
+
+    /**
+     * Reports a failed publish attempt to the listener, if any. Called exactly once
+     * per attempt: MANAGED dispatches funnel through {@code updatePublishResult},
+     * PERSISTED dispatches through their completion callback. A throwing listener
+     * is logged and swallowed — observability must never break the lifecycle flow.
+     *
+     * @param lifecycle          the lifecycle being dispatched
+     * @param eventType          the resolved event type name
+     * @param attempt            the retry attempt number (0 without retry context)
+     * @param schedulerInitiated whether a retry scheduler triggered the attempt
+     * @param result             the dispatch result, or null
+     * @param error              the dispatch error, or null
+     */
+    private void firePublishFailure(EventLifecycle lifecycle, String eventType, int attempt,
+                                    boolean schedulerInitiated, SendResults result, Throwable error) {
+        if (publishFailureListener == null) {
+            return;
+        }
+        PublishFailure.FailureReason reason = classifyFailure(result, error);
+        if (reason == null) {
+            return;
+        }
+        try {
+            publishFailureListener.onPublishFailure(new PublishFailure(lifecycle, reason, service,
+                    eventType, attempt, schedulerInitiated,
+                    error != null ? error.getClass().getName() : null));
+        } catch (RuntimeException e) {
+            log.warn("PublishFailureListener failed for event type {}", eventType, e);
+        }
+    }
+
+    /**
+     * Classifies a dispatch outcome into a failure reason.
+     *
+     * @param result the dispatch result, or null
+     * @param error  the dispatch error, or null
+     * @return the failure reason, or {@code null} when the attempt succeeded
+     */
+    private static PublishFailure.FailureReason classifyFailure(SendResults result, Throwable error) {
+        if (error != null) {
+            return PublishFailure.FailureReason.EXCEPTION;
+        }
+        if (result == null) {
+            return PublishFailure.FailureReason.NULL_RESULT;
+        }
+        if (result.isAllFailure()) {
+            return PublishFailure.FailureReason.ALL_FAILURE;
+        }
+        if (result.isPartialSuccess()) {
+            return PublishFailure.FailureReason.PARTIAL_FAILURE;
+        }
+        return null;
     }
 
     private Event enrichWithService(Event event) {

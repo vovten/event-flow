@@ -81,6 +81,8 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
     private AckWriteBatcher publishResultBatcher;
     private TransactionSupport transactionSupport;
     private OutboxMode outboxMode;
+    private Executor outboxDeferredExecutor;
+    private PublishFailureListener publishFailureListener;
 
     protected EventPublisherBuilder() {
     }
@@ -278,6 +280,43 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
     }
 
     /**
+     * Sets the executor used for after-commit dispatch in
+     * {@link OutboxMode#IMMEDIATE} outbox mode.
+     * <p>
+     * After-commit dispatch performs blocking publisher-side database work
+     * (lifecycle-store updates): bound this executor near the JDBC pool size
+     * to avoid exhausting connections under load. When not set (or {@code null}),
+     * a default {@link DbExecutors} executor is used.
+     *
+     * @param outboxDeferredExecutor executor for after-commit dispatch, or null for the default
+     * @return this builder
+     * @since 2.0.0
+     */
+    @SuppressWarnings("unchecked")
+    public T outboxDeferredExecutor(Executor outboxDeferredExecutor) {
+        this.outboxDeferredExecutor = outboxDeferredExecutor;
+        return (T) this;
+    }
+
+    /**
+     * Sets the publish-failure listener for lifecycle-aware publishing.
+     * <p>
+     * The listener receives exactly one notification per failed publish attempt
+     * (PERSISTED and MANAGED, including partial and retry publications); when not
+     * set, failures are not reported. Intended for observability wiring — for
+     * example, a Micrometer counter in Spring applications.
+     *
+     * @param publishFailureListener the listener, or null for no-op
+     * @return this builder
+     * @since 2.0.0
+     */
+    @SuppressWarnings("unchecked")
+    public T publishFailureListener(PublishFailureListener publishFailureListener) {
+        this.publishFailureListener = publishFailureListener;
+        return (T) this;
+    }
+
+    /**
      * Sets the service name for ack filtering.
      * <p>
      * When set, events published through the persistent publisher will be stamped
@@ -432,12 +471,13 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
             if (persistentRepository != null && persistentOptions != null) {
                 lifecycle = new EventLifecyclePublisher(publisher, persistentStore,
                         persistentService, lifecycleResolver, persistentRepository, persistentOptions,
-                        insertStrategy, updater, publishResultBatcher);
+                        insertStrategy, updater, publishResultBatcher, publishFailureListener);
                 log.debug("Applied retry-aware EventLifecyclePublisher decorator (insertStrategy={}, resolver={})",
                         insertStrategy, lifecycleResolver.getClass().getSimpleName());
             } else {
                 lifecycle = new EventLifecyclePublisher(publisher, persistentStore, persistentService,
-                        lifecycleResolver, null, null, insertStrategy, updater, publishResultBatcher);
+                        lifecycleResolver, null, null, insertStrategy, updater, publishResultBatcher,
+                        publishFailureListener);
                 log.debug("Applied EventLifecyclePublisher decorator (insertStrategy={}, resolver={})",
                         insertStrategy, lifecycleResolver.getClass().getSimpleName());
             }
@@ -485,8 +525,11 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
                                 + "call transactional(support) or use OutboxMode.POLLING, which needs no adapter");
             }
             log.debug("Applying IMMEDIATE outbox decorator (persist in TX, dispatch after commit)");
+            Executor outboxExecutor = outboxDeferredExecutor != null
+                    ? outboxDeferredExecutor
+                    : DbExecutors.executor("event-flow-outbox-publisher");
             return new OutboxTransactionalEventPublisher(publisher, lifecyclePublisher,
-                    DbExecutors.executor("event-flow-outbox-publisher"), transactionSupport);
+                    outboxExecutor, transactionSupport);
         }
         log.debug("Applying POLLING outbox decorator (the relay delivers committed rows)");
         return new PersistOnlyEventPublisher(lifecyclePublisher);

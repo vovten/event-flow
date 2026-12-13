@@ -8,6 +8,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -75,7 +76,7 @@ class MsgPackEventSerializerTest {
     void shouldSerializeAndDeserializeTraceableTestEvent() {
         UUID fixedUid = UUID.randomUUID();
         UUID fixedProcessId = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
-        Instant fixedInstant = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        Instant fixedInstant = Instant.now().truncatedTo(ChronoUnit.MILLIS);
 
         TraceableTestEvent original = new TraceableTestEvent(fixedUid, fixedProcessId, fixedInstant, "data");
 
@@ -118,7 +119,7 @@ class MsgPackEventSerializerTest {
         ComplexTraceableEvent original = new ComplexTraceableEvent(
                 UUID.randomUUID(),
                 processId,
-                Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS),
+                Instant.now().truncatedTo(ChronoUnit.MILLIS),
                 "complex-data",
                 42,
                 new NestedObject("nested-value", 100)

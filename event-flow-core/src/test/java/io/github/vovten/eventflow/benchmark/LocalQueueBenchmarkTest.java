@@ -2,6 +2,7 @@ package io.github.vovten.eventflow.benchmark;
 
 import io.github.vovten.eventflow.EventListener;
 import io.github.vovten.eventflow.dispatcher.UnifiedEventDispatcher;
+import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.registry.EventListenerRegistry;
@@ -56,7 +57,7 @@ class LocalQueueBenchmarkTest {
         System.out.println("╚══════════════════════════════════════════════════════════════╝");
 
         // SHARED queue - critical!
-        LinkedBlockingDeque<io.github.vovten.eventflow.event.Event> sharedQueue =
+        LinkedBlockingDeque<Event> sharedQueue =
                 new LinkedBlockingDeque<>(EVENT_COUNT * 2);
 
         // OUT transport with shared queue
