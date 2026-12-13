@@ -414,7 +414,8 @@ public final class EventLifecyclePublisher implements EventPublisher {
                 UUID eventId = attempt.identity().eventId();
                 yield storeUpdateExecutor.after(origin.publish(event), (result, error) -> {
                     PublishOutcome outcome = PublishOutcome.classify(result, error);
-                    storeUpdateExecutor.guarded(eventId, () -> statusWriter.completePersistedRetry(eventId));
+                    storeUpdateExecutor.guarded(eventId, () -> statusWriter.completePersistedRetry(
+                            eventId, attempt.identity().eventType()));
                     reporter.report(EventLifecycle.PERSISTED, attempt, outcome);
                 });
             }

@@ -12,13 +12,14 @@ import java.util.UUID;
  * <p>
  * The write model exists so that {@link AckWriteBatcher} can coalesce many
  * lifecycle writes into one JDBC batch and one transaction. It also carries
- * non-ack publish-result writes ({@link PublishedWrite}) so they share the
- * same queue and worker.
+ * non-ack publish-result writes ({@link PublishedWrite}) and persisted-retry
+ * completions ({@link CompletedWrite}) so they share the same queue
+ * and worker.
  *
  * @author Vladimir Aleshkov
  * @since 2.0.0
  */
-public sealed interface AckWrite permits HandledWrite, AcceptedWrite, PublishedWrite {
+public sealed interface AckWrite permits HandledWrite, AcceptedWrite, PublishedWrite, CompletedWrite {
 
     /**
      * Event identifier the write applies to.

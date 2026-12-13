@@ -5,6 +5,7 @@ import io.github.vovten.eventflow.lifecycle.ack.AckDbBatchingOptions;
 import io.github.vovten.eventflow.lifecycle.ack.AckWrite;
 import io.github.vovten.eventflow.lifecycle.ack.AckWriteBatcher;
 import io.github.vovten.eventflow.lifecycle.ack.HandledWrite;
+import io.github.vovten.eventflow.lifecycle.ack.CompletedWrite;
 import io.github.vovten.eventflow.lifecycle.ack.PublishedWrite;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryKey;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryReason;
@@ -400,6 +401,48 @@ class JdbcLifecycleRepositoryAckBatchTest {
 
     private static PublishedWrite published(UUID eventId) {
         return new PublishedWrite(eventId, "test.TestEvent", 1);
+    }
+
+    @Test
+    @DisplayName("Should keep persisted completions UNDEFINED and clear the retry flag")
+    void shouldApplyPersistedCompletions() {
+        UUID first = saveEvent(EventStatus.UNDEFINED);
+        UUID second = saveEvent(EventStatus.UNDEFINED);
+
+        int applied = repository.applyAckBatch(List.of(
+                completed(first), completed(second)));
+
+        assertThat(applied).isEqualTo(2);
+        assertThat(status(first)).isEqualTo(EventStatus.UNDEFINED);
+        assertThat(status(second)).isEqualTo(EventStatus.UNDEFINED);
+        assertThat(eventStore.findById(first).orElseThrow().retry()).isFalse();
+        assertThat(eventStore.findById(second).orElseThrow().retry()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Should count only existing rows when persisted completions miss an event")
+    void shouldSkipMissingPersistedCompletions() {
+        UUID known = saveEvent(EventStatus.UNDEFINED);
+        UUID missing = UUID.randomUUID();
+
+        int applied = repository.applyAckBatch(List.of(
+                completed(known), completed(missing)));
+
+        assertThat(applied).isEqualTo(1);
+        assertThat(status(known)).isEqualTo(EventStatus.UNDEFINED);
+    }
+
+    @Test
+    @DisplayName("Should refresh persisted completions through the per-item fallback")
+    void shouldApplySinglePersistedCompletion() {
+        UUID eventId = saveEvent(EventStatus.UNDEFINED);
+
+        assertThat(repository.tryOnPersistedCompleted(eventId)).isTrue();
+        assertThat(status(eventId)).isEqualTo(EventStatus.UNDEFINED);
+    }
+
+    private static CompletedWrite completed(UUID eventId) {
+        return new CompletedWrite(eventId, "test.TestEvent");
     }
 
     private static DataSource createH2DataSource(String url) {

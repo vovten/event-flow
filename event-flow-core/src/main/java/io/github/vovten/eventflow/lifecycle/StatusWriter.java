@@ -1,6 +1,7 @@
 package io.github.vovten.eventflow.lifecycle;
 
 import io.github.vovten.eventflow.lifecycle.ack.AckWriteBatcher;
+import io.github.vovten.eventflow.lifecycle.ack.CompletedWrite;
 import io.github.vovten.eventflow.lifecycle.ack.PublishedWrite;
 import io.github.vovten.eventflow.lifecycle.store.EventStatus;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
@@ -18,11 +19,13 @@ import java.util.UUID;
  * partial-delivery policy — that composition belongs to
  * {@link DeliveryRetryCoordinator}.
  * <p>
- * The published write is direct or batched via a {@link PublishedWriter}
- * strategy chosen once in the {@link #create} composition root, so
- * {@link #markPublished} carries no {@code null} branch. {@code AckWriteBatcher.submit}
- * already applies a write synchronously after close, so no special case is
- * needed here, and no drain barrier is introduced (the semantics are unchanged).
+ * The published write and the persisted-retry completion are direct or batched
+ * via a {@link PublishedWriter} / {@link CompletionWriter} strategy chosen once
+ * in the {@link #create} composition root, so {@link #markPublished} and
+ * {@link #completePersistedRetry} carry no {@code null} branch.
+ * {@code AckWriteBatcher.submit} already applies a write synchronously after
+ * close, so no special case is needed here, and no drain barrier is introduced
+ * (the semantics are unchanged).
  *
  * @author Vladimir Aleshkov
  * @since 2.0.0
@@ -41,14 +44,18 @@ final class StatusWriter {
 
     private final EventStore eventStore;
     private final PublishedWriter publishedWriter;
+    private final CompletionWriter completionWriter;
 
-    private StatusWriter(EventStore eventStore, PublishedWriter publishedWriter) {
+    private StatusWriter(EventStore eventStore, PublishedWriter publishedWriter,
+                         CompletionWriter completionWriter) {
         this.eventStore = Objects.requireNonNull(eventStore, "eventStore must not be null");
         this.publishedWriter = Objects.requireNonNull(publishedWriter, "publishedWriter must not be null");
+        this.completionWriter = Objects.requireNonNull(completionWriter,
+                "completionWriter must not be null");
     }
 
     /**
-     * Composition root: chooses the batched or direct published-write strategy.
+     * Composition root: chooses the batched or direct write strategies.
      * The only {@code null} check is here, at the boundary — never in behaviour.
      *
      * @param eventStore the event store (must not be null)
@@ -58,8 +65,9 @@ final class StatusWriter {
     static StatusWriter create(EventStore eventStore, AckWriteBatcher batcher) {
         Objects.requireNonNull(eventStore, "eventStore must not be null");
         return batcher != null
-                ? new StatusWriter(eventStore, batchedWriter(batcher))
-                : new StatusWriter(eventStore, directWriter(eventStore));
+                ? new StatusWriter(eventStore, batchedWriter(batcher), batchedCompletion(batcher))
+                : new StatusWriter(eventStore, directWriter(eventStore),
+                        directCompletion(eventStore));
     }
 
     /**
@@ -88,11 +96,16 @@ final class StatusWriter {
 
     /**
      * Completes a persisted-retry publish: the event stays {@code UNDEFINED}.
+     * <p>
+     * Batched when a write batcher is configured. The direct variant ran one
+     * transaction and one WAL fsync per event, which capped the PERSISTED
+     * lifecycle at roughly half the throughput of the managed one.
      *
-     * @param eventId the event identifier
+     * @param eventId   the event identifier
+     * @param eventType the event type for diagnostics
      */
-    void completePersistedRetry(UUID eventId) {
-        eventStore.updateStatus(eventId, EventStatus.UNDEFINED, null);
+    void completePersistedRetry(UUID eventId, String eventType) {
+        completionWriter.write(eventId, eventType);
     }
 
     private static PublishedWriter batchedWriter(AckWriteBatcher batcher) {
@@ -113,6 +126,39 @@ final class StatusWriter {
                         + "status is already newer or terminal", eventId);
             }
         };
+    }
+
+    private static CompletionWriter batchedCompletion(AckWriteBatcher batcher) {
+        return (eventId, eventType) -> {
+            batcher.submit(new CompletedWrite(eventId, eventType));
+            log.debug("Event {} persisted-retry completion queued for batched persistence ({})",
+                    eventId, eventType);
+        };
+    }
+
+    private static CompletionWriter directCompletion(EventStore eventStore) {
+        return (eventId, eventType) -> {
+            try {
+                eventStore.updateStatus(eventId, EventStatus.UNDEFINED, null);
+            } catch (java.util.NoSuchElementException e) {
+                log.debug("Persisted-retry completion for unknown event {}: {}", eventId, e.getMessage());
+            }
+        };
+    }
+
+    /**
+     * Strategy for writing the persisted-retry completion — batched (queue a
+     * {@link CompletedWrite}) or direct (an unconditional update).
+     */
+    @FunctionalInterface
+    interface CompletionWriter {
+        /**
+         * Writes the completion marker for one event.
+         *
+         * @param eventId   the event identifier
+         * @param eventType the event type
+         */
+        void write(UUID eventId, String eventType);
     }
 
     /**

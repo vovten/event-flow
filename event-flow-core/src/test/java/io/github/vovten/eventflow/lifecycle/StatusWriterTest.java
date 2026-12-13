@@ -2,6 +2,7 @@ package io.github.vovten.eventflow.lifecycle;
 
 import io.github.vovten.eventflow.lifecycle.ack.AckWrite;
 import io.github.vovten.eventflow.lifecycle.ack.AckWriteBatcher;
+import io.github.vovten.eventflow.lifecycle.ack.CompletedWrite;
 import io.github.vovten.eventflow.lifecycle.ack.PublishedWrite;
 import io.github.vovten.eventflow.lifecycle.store.EventStatus;
 import io.github.vovten.eventflow.lifecycle.store.InMemoryEventStore;
@@ -111,8 +112,27 @@ class StatusWriterTest {
         UUID eventId = UUID.randomUUID();
         seed(eventId, EventStatus.NEW);
 
-        StatusWriter.create(store, null).completePersistedRetry(eventId);
+        StatusWriter.create(store, null).completePersistedRetry(eventId, "TestEvent");
 
         assertThat(statusOf(eventId)).isEqualTo(EventStatus.UNDEFINED);
+    }
+
+    @Test
+    @DisplayName("Batched strategy queues a CompletedWrite and performs no direct write")
+    void batchedStrategyQueuesCompletedWrite() {
+        AckWriteBatcher batcher = mock(AckWriteBatcher.class);
+        UUID eventId = UUID.randomUUID();
+        seed(eventId, EventStatus.NEW);
+
+        StatusWriter.create(store, batcher).completePersistedRetry(eventId, "TestEvent");
+
+        ArgumentCaptor<AckWrite> captor = ArgumentCaptor.forClass(AckWrite.class);
+        verify(batcher).submit(captor.capture());
+        CompletedWrite write = (CompletedWrite) captor.getValue();
+        assertThat(write.eventId()).isEqualTo(eventId);
+        assertThat(write.eventType()).isEqualTo("TestEvent");
+        assertThat(statusOf(eventId))
+                .as("batched mode must not write UNDEFINED directly")
+                .isEqualTo(EventStatus.NEW);
     }
 }
