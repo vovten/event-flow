@@ -1,7 +1,7 @@
 # План рефакторинга `EventLifecyclePublisher`
 
 **Дата:** 2026-12-12
-**Статус:** Draft
+**Статус:** Implemented (steps 0–8, коммиты `2e00c3b`…`e472709` в ветке `refactor/event-lifecycle-publisher`)
 **Базовый коммит:** `acf6d05` (`feat(builder): reject outboxDeferredExecutor on Spring builder`)
 **Затрагиваемые классы:**
 `EventLifecyclePublisher`, `EventLifecyclePublisherOptions`,
@@ -742,3 +742,41 @@ new EventLifecyclePublisher(config);   // новый предпочтитель�
   композиции фаз.
 - Публичное API и поведение не изменены: `PersistDecision` и
   `EventLifecyclePublisherOptions` остаются как есть.
+
+---
+
+## 13. Фактический результат (по состоянию на `e472709`)
+
+Рефакторинг выполнен по шагам §9; декомпозиция совпала с §3.
+
+| Шаг | Коммит | Содержание |
+|-----|--------|-----------|
+| 0 | `2e00c3b` | characterization-тесты фазового контракта (страховочная сетка) |
+| 1 | `eb2b2f2` | `EventIdentity`, `PreparedEvent`, `EventPreparer` |
+| 2 | `6468dda` | `EventRegistrar` + `RegistrationOutcome` |
+| 3 | `524cca1` | `PublishOutcome`, `PublishOutcomeRecorder`, `PublishOutcomeReporter` |
+| 4 | `021d265` | `StatusWriter`, `DeliveryRetryCoordinator`, `PublishOutcomeRecorder` |
+| 5 | `5db0927` | `StoreUpdateExecutor` (владение `whenCompleteAsync`) |
+| 6 | `33ea367` | `EventLifecyclePublisherConfig` вместо telescoping-конструкторов (11 shim'ов сохранены) |
+| 7 | `3ad4344` | тесты вынесенных коллабораторов |
+| 8 | `e472709` | тесты матрицы конфигурации конструктора и `PreparedEvent` |
+
+**Метрики DoD:**
+
+- `EventLifecyclePublisher`: 493 строки всего, **206** без javadoc и **114** без
+  javadoc и 11 shim-конструкторов — цель «≤ ~200 строк без javadoc» выполнена.
+- Checkstyle: **0** нарушений (полный javadoc на публичных членах).
+- `mvn -o clean test -DskipITs`: BUILD SUCCESS, 1498 тестов, 0 падений.
+- Поведенческая эквивалентность с `acf6d05` подтверждена моделью тестирования
+  (263 PASS / 0 FAIL / 5 N/A, покрытие 268/268).
+
+**Отклонения от плана (нефункциональные, поведения не меняют):**
+
+1. `PublishOutcome` реализован как `sealed`-иерархия (`Success`,
+   `PartialFailure`, `AllFailure`, `NullResult`, `Exceptional`) вместо одного
+   enum-подобного типа — recorder/reporter потребляют её напрямую.
+2. `EventLifecyclePublisherConfig` — `record` + builder, а не класс с
+   `equals`/`hashCode`; 11 публичных конструкторов-шимов оставлены для
+   обратной совместимости.
+3. `shouldSkipPersistence` остался в фасаде как тонкая политика (как и
+   предусмотрено §12), а не вынесен в `EventPreparer`.
