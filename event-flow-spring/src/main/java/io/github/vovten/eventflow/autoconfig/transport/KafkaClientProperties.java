@@ -51,9 +51,9 @@ public final class KafkaClientProperties {
 
     /**
      * Builds consumer properties: {@code bootstrap.servers} from {@code servers},
-     * then the user map on top. {@code group.id} is applied later by
-     * {@code KafkaConsumerProperties.withOverrides}, so a value set here is
-     * ignored — use {@code consumer-group} for it.
+     * then the user map on top (user values win, except bootstrap servers).
+     * {@code group.id} is applied later by {@code KafkaConsumerProperties.withOverrides},
+     * so a value set here is ignored — use {@code consumer-group} for it.
      *
      * @param config transport configuration
      * @return a new mutable properties instance
@@ -62,6 +62,8 @@ public final class KafkaClientProperties {
         Properties props = new Properties();
         props.setProperty("bootstrap.servers", config.getServers());
         putAll(props, config.getProperties());
+        // bootstrap.servers stays authoritative under its own key.
+        props.setProperty("bootstrap.servers", config.getServers());
         props.remove("group.id");
         return props;
     }

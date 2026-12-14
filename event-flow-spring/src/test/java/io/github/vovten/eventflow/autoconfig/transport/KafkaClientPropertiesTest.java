@@ -61,6 +61,17 @@ class KafkaClientPropertiesTest {
     }
 
     @Test
+    @DisplayName("Consumer bootstrap.servers from 'servers' wins over a value in the properties map")
+    void consumerBootstrapServersIsAuthoritative() {
+        EventFlowProperties.TransportConfig config = configWith(Map.of(
+                ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "ignored:9092"));
+
+        Properties props = KafkaClientProperties.forConsumer(config);
+
+        assertThat(props.getProperty(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG)).isEqualTo("broker-1:9093");
+    }
+
+    @Test
     @DisplayName("An empty properties map leaves the defaults untouched")
     void emptyMapIsANoOp() {
         EventFlowProperties.TransportConfig config = configWith(Map.of());
