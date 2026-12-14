@@ -233,9 +233,18 @@ public final class AckHandler implements EventSubscriber {
                     ack.originalEventId(), ack.eventType(), ack.retryKind());
             return;
         }
-        if (isStale(ack.originalEventId(), ack.retryKind(), ack.attempt(), ack.eventType())) {
-            return;
-        }
+        // A success acknowledgment is deliberately not stale-filtered. Success is
+        // terminal and monotone: once a handler has completed the work, the event
+        // is done, regardless of which attempt number produced the ack. The retry
+        // row may already have advanced past this attempt (the watchdog or a
+        // scheduler claim increments it before the re-publication round-trip
+        // completes), and a crash makes it worse: the consumer offset was never
+        // committed, so the broker redelivers the original message without retry
+        // metadata, i.e. with attempt 1, while the row already sits at attempt N.
+        // Dropping such an ack left the event ACCEPTED until the budget ran out and
+        // dead-lettered an event that had in fact been handled. Re-applying is safe
+        // because HANDLED is not accepted as a source status by any other
+        // transition, so a late success cannot be overwritten by a later failure.
         boolean applied = lifecycleRepository.tryOnHandled(ack.originalEventId(), ack.attempt());
         if (applied) {
             log.debug("Event {} handled on {} attempt {} ({})",

@@ -196,6 +196,26 @@ class EventLifecycleDispatcherTest {
     }
 
     @Test
+    @DisplayName("Should publish SuccessAck for a duplicate when the dispatch carries retry metadata")
+    void shouldAckDuplicateForRetryDispatch() {
+        Envelope<TestEvent> envelope = Envelope.of(event)
+                .withAdditionalMetadata(RetryMetadata.RETRY_KIND, RetryKind.PROCESSING.name())
+                .withAdditionalMetadata(RetryMetadata.ATTEMPT, "2");
+        EventDispatcher origin = new TestDispatcher(e -> CompletableFuture.completedFuture(HandlerResults.duplicate()));
+        EventLifecycleDispatcher dispatcher = new EventLifecycleDispatcher(origin, ackPublisher);
+
+        dispatcher.dispatch(envelope).join();
+
+        // A duplicate only appears after the original delivery completed
+        // successfully, so the retry re-publication must close its retry row
+        // instead of staying silent until the ack timeout dead-letters it.
+        assertThat(lastAck()).isInstanceOf(SuccessAck.class);
+        SuccessAck success = (SuccessAck) lastAck();
+        assertThat(success.retryKind()).isEqualTo(RetryKind.PROCESSING);
+        assertThat(success.attempt()).isEqualTo(2);
+    }
+
+    @Test
     @DisplayName("Should echo a processing retry context into processing acks")
     void shouldEchoProcessingRetryContext() {
         Envelope<TestEvent> envelope = Envelope.of(event)

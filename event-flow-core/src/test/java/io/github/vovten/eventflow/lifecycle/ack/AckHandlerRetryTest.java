@@ -299,14 +299,29 @@ class AckHandlerRetryTest {
         }
 
         @Test
-        @DisplayName("should ignore a stale processing success")
-        void ignoresStaleProcessingSuccess() {
-            UUID eventId = storeEvent(EventStatus.FAILED);
+        @DisplayName("should apply a late success ack regardless of the attempt number")
+        void appliesLateProcessingSuccess() {
+            UUID eventId = storeEvent(EventStatus.ACCEPTED);
+            scheduleProcessing(eventId, 3);
+
+            // A crash never commits the consumer offset, so the broker redelivers
+            // the original message without retry metadata (attempt 1) while the
+            // retry row already advanced. The success must still win.
+            handler().onEvent(successAck(eventId, RetryKind.PROCESSING, 1));
+
+            assertThat(status(eventId)).isEqualTo(EventStatus.HANDLED);
+            assertThat(retryStore.find(eventId, RetryKind.PROCESSING)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("should not resurrect a terminal event with a late success")
+        void lateSuccessDoesNotOverrideDead() {
+            UUID eventId = storeEvent(EventStatus.DEAD);
             scheduleProcessing(eventId, 3);
 
             handler().onEvent(successAck(eventId, RetryKind.PROCESSING, 1));
 
-            assertThat(status(eventId)).isEqualTo(EventStatus.FAILED);
+            assertThat(status(eventId)).isEqualTo(EventStatus.DEAD);
             assertThat(retryStore.find(eventId, RetryKind.PROCESSING)).isPresent();
         }
 
