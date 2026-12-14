@@ -20,7 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Verifies that the {@code properties} map of a transport configuration reaches
  * the underlying Kafka producer for both outgoing Kafka transport types.
  *
- * @since 1.5.0
+ * @since 2.0.0
  */
 class KafkaOutTransportPropertiesPassthroughTest {
 

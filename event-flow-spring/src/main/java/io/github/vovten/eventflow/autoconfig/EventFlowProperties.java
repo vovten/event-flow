@@ -1183,7 +1183,7 @@ public class EventFlowProperties {
          * Keys use the native Kafka dotted form ({@code sasl.jaas.config}), not
          * kebab-case: they are handed to the Kafka client verbatim.
          *
-         * @since 1.5.0
+         * @since 2.0.0
          */
         private Map<String, String> properties = new LinkedHashMap<>();
 

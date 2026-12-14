@@ -279,7 +279,7 @@ public class KafkaInTransport implements InTransport, AutoCloseable {
      * @param maxBufferedRecordsPerPartition   per-partition buffer cap
      *                                         (must be at least the in-flight limit)
      * @param commitTimeout                    upper bound for a single offset commit (must be positive)
-     * @since 1.5.0
+     * @since 2.0.0
      */
     public KafkaInTransport(Properties properties, String topics, String groupId,
                             EventSerializerFactory serializerFactory,

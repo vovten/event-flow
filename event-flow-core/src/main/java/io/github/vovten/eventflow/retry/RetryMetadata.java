@@ -36,7 +36,7 @@ public final class RetryMetadata {
      * accepted, so closing this properly requires a signed or store-derived
      * retry context.
      *
-     * @since 1.5.0
+     * @since 2.0.0
      */
     public static final int MAX_ATTEMPT = 1_000;
 

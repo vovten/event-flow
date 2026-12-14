@@ -21,7 +21,7 @@ import java.util.Properties;
  * (applied by {@code KafkaConsumerProperties}).
  *
  * @author Vladimir Aleshkov
- * @since 1.5.0
+ * @since 2.0.0
  */
 public final class KafkaClientProperties {
 

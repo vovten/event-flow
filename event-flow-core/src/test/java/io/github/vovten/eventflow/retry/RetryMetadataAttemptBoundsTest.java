@@ -14,7 +14,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Tests for the attempt clamping applied to envelope retry metadata.
  *
- * @since 1.5.0
+ * @since 2.0.0
  */
 @DisplayName("Retry Metadata Attempt Bounds Tests")
 class RetryMetadataAttemptBoundsTest {

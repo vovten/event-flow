@@ -15,7 +15,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * Unit tests for the Kafka client property passthrough.
  *
- * @since 1.5.0
+ * @since 2.0.0
  */
 class KafkaClientPropertiesTest {
 
