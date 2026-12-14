@@ -418,6 +418,11 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
         }
         try {
             int attempt = Integer.parseInt(value);
+            if (attempt > RetryMetadata.MAX_ATTEMPT) {
+                log.warn("Ignoring out-of-range attempt metadata value '{}', clamping to {}",
+                        value, RetryMetadata.MAX_ATTEMPT);
+                return RetryMetadata.MAX_ATTEMPT;
+            }
             return Math.max(attempt, 1);
         } catch (NumberFormatException e) {
             log.warn("Ignoring invalid attempt metadata value '{}', defaulting to 1", value);

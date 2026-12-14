@@ -3,6 +3,7 @@ package io.github.vovten.eventflow.lifecycle.retry.repository.jdbc;
 import io.github.vovten.eventflow.lifecycle.ack.AcceptedWrite;
 import io.github.vovten.eventflow.lifecycle.ack.AckWrite;
 import io.github.vovten.eventflow.lifecycle.ack.HandledWrite;
+import io.github.vovten.eventflow.lifecycle.ack.CompletedWrite;
 import io.github.vovten.eventflow.lifecycle.ack.PublishedWrite;
 import io.github.vovten.eventflow.lifecycle.store.db.JdbcEventStore;
 import io.github.vovten.eventflow.lifecycle.store.db.StatusTransition;
@@ -270,11 +271,13 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
         inTransaction(conn -> {
             FilteredWrites filtered = filterStaleWrites(conn, batch);
             List<PublishedWrite> published = new ArrayList<>();
+            List<CompletedWrite> completed = new ArrayList<>();
             List<HandledWrite> handled = new ArrayList<>();
             List<AcceptedWrite> accepted = new ArrayList<>();
             for (AckWrite write : filtered.writes()) {
                 switch (write) {
                     case PublishedWrite publishedWrite -> published.add(publishedWrite);
+                    case CompletedWrite completedWrite -> completed.add(completedWrite);
                     case HandledWrite handledWrite -> handled.add(handledWrite);
                     case AcceptedWrite acceptedWrite -> accepted.add(acceptedWrite);
                 }
@@ -284,6 +287,7 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
             // watchdog when its transition was rejected, avoiding a pointless
             // watchdog INSERT followed by DELETE.
             applied.set(applyPublishedWrites(conn, published)
+                    + applyPersistedCompletions(conn, completed)
                     + applyHandledWrites(conn, handled)
                     + applyAcceptedWrites(conn, accepted, filtered.processingAttempts()));
         });
@@ -341,7 +345,63 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
             case HandledWrite handled -> handled.retryKind();
             case AcceptedWrite ignored -> RetryKind.DELIVERY;
             case PublishedWrite ignored -> null;
+            case CompletedWrite ignored -> null;
         };
+    }
+
+    /**
+     * Applies batched persisted-retry completions.
+     * <p>
+     * Each completion refreshes {@code status}, {@code error_details},
+     * {@code updated_at} and clears {@code retry}, matched by {@code event_id}
+     * only, which is exactly what the former per-event direct
+     * {@code updateStatus(eventId, UNDEFINED, null)} did. Batching it into the
+     * surrounding acknowledgment transaction removes one commit and one WAL
+     * fsync per event.
+     * <p>
+     * Missing rows are tolerated node-for-node with the previous behaviour:
+     * the direct call raised {@code NoSuchElementException}, which the store
+     * update executor absorbed after logging. Here a zero update count is
+     * counted as not applied and the batch continues.
+     *
+     * @param conn   active transaction connection
+     * @param writes completions to apply, in arrival order
+     * @return the number of rows refreshed
+     * @throws SQLException on JDBC error
+     */
+    private int applyPersistedCompletions(Connection conn, List<CompletedWrite> writes)
+            throws SQLException {
+        if (writes.isEmpty()) {
+            return 0;
+        }
+        List<UUID> eventIds = writes.stream()
+                .map(CompletedWrite::eventId)
+                .toList();
+        int[] counts = eventStore.updateStatusBatch(conn, eventIds, EventStatus.UNDEFINED);
+        int applied = 0;
+        for (int count : counts) {
+            if (count > 0) {
+                applied++;
+            }
+        }
+        return applied;
+    }
+
+    /**
+     * Refreshes one persisted-retry completion outside a batch.
+     * <p>
+     * Used by the per-item fallback of the batcher, which retries writes one by
+     * one after a failed batch. Missing rows raise the same exception as the
+     * former direct call.
+     *
+     * @param eventId the event whose completion marker is refreshed
+     * @return always {@code true}; a missing row raises instead
+     * @since 2.0.0
+     */
+    @Override
+    public boolean tryOnPersistedCompleted(UUID eventId) {
+        eventStore.updateStatus(eventId, EventStatus.UNDEFINED, null);
+        return true;
     }
 
     private int applyPublishedWrites(Connection conn, List<PublishedWrite> writes)

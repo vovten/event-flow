@@ -262,6 +262,36 @@ public class KafkaInTransport implements InTransport, AutoCloseable {
     }
 
     /**
+     * Create Kafka transport with custom properties, explicit backpressure, buffer
+     * and commit-timeout settings.
+     * <p>
+     * This overload exists so that Spring auto-configuration can forward arbitrary
+     * client properties (TLS, SASL, tuning) while still applying the framework's
+     * backpressure and commit bounding. Values in {@code properties} win over the
+     * defaults derived from {@code groupId}; {@code bootstrap.servers} must be
+     * present in {@code properties}.
+     *
+     * @param properties                       Kafka consumer properties
+     * @param topics                           comma-separated list of topics to subscribe to
+     * @param groupId                          consumer group ID
+     * @param serializerFactory                serializer factory for event deserialization
+     * @param maxInFlightRecordsPerPartition   per-partition in-flight limit (must be positive)
+     * @param maxBufferedRecordsPerPartition   per-partition buffer cap
+     *                                         (must be at least the in-flight limit)
+     * @param commitTimeout                    upper bound for a single offset commit (must be positive)
+     * @since 2.0.0
+     */
+    public KafkaInTransport(Properties properties, String topics, String groupId,
+                            EventSerializerFactory serializerFactory,
+                            int maxInFlightRecordsPerPartition,
+                            int maxBufferedRecordsPerPartition,
+                            Duration commitTimeout) {
+        this(createConsumer(properties, groupId), parseTopics(topics),
+                Executors.newSingleThreadExecutor(), serializerFactory,
+                maxInFlightRecordsPerPartition, maxBufferedRecordsPerPartition, commitTimeout);
+    }
+
+    /**
      * Create Kafka transport with custom consumer (for tests).
      * Uses default EventSerializerFactory with JSON and MessagePack serializers.
      *

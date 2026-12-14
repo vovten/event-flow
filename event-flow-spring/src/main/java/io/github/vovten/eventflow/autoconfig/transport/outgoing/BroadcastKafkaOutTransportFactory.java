@@ -1,6 +1,7 @@
 package io.github.vovten.eventflow.autoconfig.transport.outgoing;
 
 import io.github.vovten.eventflow.autoconfig.EventFlowProperties;
+import io.github.vovten.eventflow.autoconfig.transport.KafkaClientProperties;
 import io.github.vovten.eventflow.autoconfig.transport.OutTransportFactory;
 import io.github.vovten.eventflow.serialization.EventSerializer;
 import io.github.vovten.eventflow.serialization.EventSerializerFactory;
@@ -53,7 +54,7 @@ public class BroadcastKafkaOutTransportFactory implements OutTransportFactory {
         EventSerializer serializer = createSerializer(config.getSerialization());
         EventKeyResolver keyResolver = createKeyResolver(config.getKey());
         return new BroadcastKafkaOutTransport(
-            config.getServers(),
+            KafkaClientProperties.forProducer(config),
             config.getTopics(),
             serializer,
             keyResolver
@@ -90,5 +91,7 @@ public class BroadcastKafkaOutTransportFactory implements OutTransportFactory {
         // Resolving through the builder doubles as validation: an unknown or malformed
         // 'key' (including a missing bean reference) fails at startup, not on first send.
         createKeyResolver(config.getKey());
+        KafkaClientProperties.warnIfPlaintextToRemoteBroker(config, "Broadcast Kafka producer");
+        KafkaClientProperties.warnIfTlsWithoutTruststore(config, "Broadcast Kafka producer");
     }
 }

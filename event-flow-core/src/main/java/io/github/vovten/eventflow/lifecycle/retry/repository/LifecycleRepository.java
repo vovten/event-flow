@@ -3,6 +3,7 @@ package io.github.vovten.eventflow.lifecycle.retry.repository;
 import io.github.vovten.eventflow.lifecycle.ack.AcceptedWrite;
 import io.github.vovten.eventflow.lifecycle.ack.AckWrite;
 import io.github.vovten.eventflow.lifecycle.ack.HandledWrite;
+import io.github.vovten.eventflow.lifecycle.ack.CompletedWrite;
 import io.github.vovten.eventflow.lifecycle.ack.PublishedWrite;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryReason;
 import io.github.vovten.eventflow.retry.RetryKind;
@@ -326,6 +327,25 @@ public interface LifecycleRepository {
     }
 
     /**
+     * Applies a persisted-retry completion write: the event keeps
+     * {@code UNDEFINED} and only its {@code updated_at} marker is refreshed.
+     * <p>
+     * Used by the per-item fallback of the write batcher. Repositories that
+     * accept batched persisted completions override it. The default fails fast
+     * instead of silently dropping the update.
+     *
+     * @param eventId the event whose completion marker is refreshed
+     * @return {@code true} if the row was refreshed
+     * @throws UnsupportedOperationException if the repository does not support
+     *                                       batched persisted completions
+     * @since 2.0.0
+     */
+    default boolean tryOnPersistedCompleted(UUID eventId) {
+        throw new UnsupportedOperationException(
+                "LifecycleRepository does not support batched persisted completions");
+    }
+
+    /**
      * Applies a batch of acknowledgment writes.
      * <p>
      * The default implementation delegates to the per-item methods, preserving
@@ -355,6 +375,7 @@ public interface LifecycleRepository {
             case AcceptedWrite accepted -> tryOnAccepted(accepted.eventId(), accepted.attempt(),
                     accepted.service(), accepted.processingDeadline());
             case PublishedWrite published -> tryOnPublished(published.eventId());
+            case CompletedWrite completed -> tryOnPersistedCompleted(completed.eventId());
         };
     }
 }

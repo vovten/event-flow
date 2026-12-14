@@ -2,6 +2,7 @@ package io.github.vovten.eventflow.publisher;
 
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
+import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisherConfig;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisherOptions;
 import io.github.vovten.eventflow.lifecycle.LifecycleResolver;
 import io.github.vovten.eventflow.lifecycle.ack.AckWriteBatcher;
@@ -467,20 +468,22 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
             Executor updater = storeUpdater != null
                     ? storeUpdater
                     : DbExecutors.executor("event-flow-store-updater");
-            EventLifecyclePublisher lifecycle;
-            if (persistentRepository != null && persistentOptions != null) {
-                lifecycle = new EventLifecyclePublisher(publisher, persistentStore,
-                        persistentService, lifecycleResolver, persistentRepository, persistentOptions,
-                        insertStrategy, updater, publishResultBatcher, publishFailureListener);
-                log.debug("Applied retry-aware EventLifecyclePublisher decorator (insertStrategy={}, resolver={})",
-                        insertStrategy, lifecycleResolver.getClass().getSimpleName());
-            } else {
-                lifecycle = new EventLifecyclePublisher(publisher, persistentStore, persistentService,
-                        lifecycleResolver, null, null, insertStrategy, updater, publishResultBatcher,
-                        publishFailureListener);
-                log.debug("Applied EventLifecyclePublisher decorator (insertStrategy={}, resolver={})",
-                        insertStrategy, lifecycleResolver.getClass().getSimpleName());
-            }
+            EventLifecyclePublisher lifecycle = new EventLifecyclePublisher(
+                    EventLifecyclePublisherConfig.builder()
+                            .origin(publisher)
+                            .eventStore(persistentStore)
+                            .service(persistentService)
+                            .lifecycleResolver(lifecycleResolver)
+                            .lifecycleRepository(persistentRepository)
+                            .options(persistentOptions)
+                            .insertStrategy(insertStrategy)
+                            .storeUpdater(updater)
+                            .publishResultBatcher(publishResultBatcher)
+                            .publishFailureListener(publishFailureListener)
+                            .build());
+            log.debug("Applied{} EventLifecyclePublisher decorator (insertStrategy={}, resolver={})",
+                    persistentRepository != null ? " retry-aware" : "",
+                    insertStrategy, lifecycleResolver.getClass().getSimpleName());
             this.lifecyclePublisher = lifecycle;
             publisher = lifecycle;
         }

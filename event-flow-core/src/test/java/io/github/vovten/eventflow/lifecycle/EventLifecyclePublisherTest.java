@@ -164,7 +164,7 @@ class EventLifecyclePublisherTest {
             doThrow(new IllegalStateException("store down"))
                     .when(failingStore).transitionStatus(any(), anySet(), any(), any());
             ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger)
-                    LoggerFactory.getLogger(EventLifecyclePublisher.class);
+                    LoggerFactory.getLogger(StoreUpdateExecutor.class);
             ListAppender<ILoggingEvent> appender = new ListAppender<>();
             appender.start();
             logger.addAppender(appender);

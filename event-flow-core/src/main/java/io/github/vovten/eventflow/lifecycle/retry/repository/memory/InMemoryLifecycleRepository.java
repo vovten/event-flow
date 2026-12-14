@@ -174,6 +174,12 @@ public final class InMemoryLifecycleRepository implements LifecycleRepository {
     }
 
     @Override
+    public synchronized boolean tryOnPersistedCompleted(UUID eventId) {
+        eventStore.updateStatus(eventId, EventStatus.UNDEFINED, null);
+        return true;
+    }
+
+    @Override
     public synchronized void onNoHandler(UUID eventId, String service, int attempt,
                                          String errorType, String error) {
         tryOnNoHandler(eventId, service, attempt, errorType, error);

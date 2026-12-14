@@ -296,6 +296,41 @@ public class JdbcEventStore implements EventStore {
         return status == EventStatus.NEW ? updateStatusWithRetrySql : updateStatusOnlySql;
     }
 
+    /**
+     * Applies an unconditional status write for many events in one JDBC batch.
+     * <p>
+     * The statement is the same one {@link #updateStatus(UUID, EventStatus, String)}
+     * uses for any target other than {@code NEW}: {@code status}, error details
+     * and {@code updated_at} are set, the retry flag is cleared, and the row is
+     * matched by {@code event_id} only. No status is filtered, so this preserves
+     * the unconditional semantics of the per-event call it batches.
+     * <p>
+     * Used by the transactional lifecycle repository for batched
+     * persisted-retry completions.
+     *
+     * @param conn     existing transaction connection
+     * @param eventIds events to refresh, in arrival order
+     * @param status   target status to write
+     * @return per-event update counts in input order
+     * @throws SQLException on JDBC error
+     * @since 2.0.0
+     */
+    public int[] updateStatusBatch(Connection conn, List<UUID> eventIds, EventStatus status) throws SQLException {
+        int[] counts = new int[eventIds.size()];
+        if (eventIds.isEmpty()) {
+            return counts;
+        }
+        try (PreparedStatement ps = conn.prepareStatement(selectUpdateSql(status))) {
+            for (UUID eventId : eventIds) {
+                mapper.setUpdateParameters(ps, eventId, status, null);
+                ps.addBatch();
+            }
+            int[] batchCounts = ps.executeBatch();
+            System.arraycopy(batchCounts, 0, counts, 0, Math.min(batchCounts.length, counts.length));
+        }
+        return counts;
+    }
+
     @Override
     public boolean transitionStatus(UUID eventId, Set<EventStatus> allowedSources,
                                     EventStatus target, String errorDetails) {

@@ -203,6 +203,8 @@ event-flow:
       # Cleanup configuration for lifecycle event tracking
       # Removes old terminal events (HANDLED, UNDEFINED) to prevent unbounded growth
       # FAILED events are never cleaned up automatically — preserved for manual inspection
+      # DEAD events are removed too, but only when durable retry is configured,
+      # and with a separate, longer retention (dead-letter-max-age).
       cleanup:
         # Enable or disable automatic cleanup of old terminal events
         enabled: false
@@ -210,6 +212,9 @@ event-flow:
         interval: 60m
         # Events older than this duration are eligible for deletion
         max-age: 7d
+        # Retention for DEAD events. Must be greater than max-age.
+        # Only used when durable retry is configured (otherwise no DEAD rows exist).
+        dead-letter-max-age: 30d
         # Maximum number of events to delete in a single batch
         batch-size: 1000
         # Pause between consecutive delete batches to spread database load
@@ -253,6 +258,16 @@ event-flow:
             # Kafka record key strategy (partition routing).
             # Values: none (default), process-id, event-type, metadata:<name>, bean:<beanName>
             # key: process-id
+            # Arbitrary Kafka producer properties, passed through verbatim.
+            # Keys are native Kafka dotted names. Use this for anything without a
+            # dedicated setting above (TLS, SASL, size limits, timeouts):
+            # properties:
+            #   security.protocol: SASL_SSL
+            #   sasl.mechanism: SCRAM-SHA-512
+            #   sasl.jaas.config: org.apache.kafka.common.security.scram.ScramLoginModule required username="app" password="secret";
+            #   ssl.truststore.location: /etc/kafka/client.truststore.jks
+            #   ssl.truststore.password: changeit
+            #   max.request.size: 2097152
       - name: broadcast
         transports:
           - name: broadcast-kafka
@@ -312,6 +327,21 @@ event-flow:
       - name: kafka
         servers: localhost:9092
         topics: events
+        # Arbitrary Kafka consumer properties, passed through verbatim.
+        # 
+        # Defaults are at-least-once (enable.auto.commit=false, auto.offset.reset=earliest).
+        # Important: isolation.level defaults to read_uncommitted in Kafka. For a
+        # transactional producer set it explicitly, otherwise the consumer sees
+        # records that were later aborted:
+        # properties:
+        #   isolation.level: read_committed
+        #   security.protocol: SASL_SSL
+        #   sasl.mechanism: SCRAM-SHA-512
+        #   sasl.jaas.config: org.apache.kafka.common.security.scram.ScramLoginModule required username="app" password="secret";
+        #   ssl.truststore.location: /etc/kafka/client.truststore.jks
+        #   ssl.truststore.password: changeit
+        # bootstrap.servers and group.id are NOT taken from here: use the
+        # dedicated 'servers' and 'consumer-group' settings.
         # Kafka consumer group id (incoming Kafka only).
         # Consumers that share a group split the topic partitions between them
         # (competing consumers): every record is processed by exactly one member.
@@ -319,7 +349,7 @@ event-flow:
         # event. A new group has no committed offsets and starts from the
         # auto.offset.reset policy (earliest), so changing the id can re-deliver
         # records.
-        consumerGroup: event-flow-group
+        consumer-group: event-flow-group
         # Upper bound for a single offset commit via commitSync (incoming Kafka
         # only, default 5s). A timed-out commit is not lost: the frontier is kept
         # and retried on a later cycle, but the records may be re-delivered after

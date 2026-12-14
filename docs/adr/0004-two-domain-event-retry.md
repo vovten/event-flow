@@ -5,7 +5,7 @@
 - **Author:** project maintainer (design review)
 - **Relates to:**
   - supersedes ADR-0001, ADR-0002 and ADR-0003 — the earlier listener-retry and delivery-processing drafts consolidated into this document; the superseded files were removed from the repository (see git history for their content).
-- **Implementation plan:** [ADR-0004 Implementation Plan](../plans/adr-0004-implementation-plan.md)
+- **Implementation plan:** rolled into this ADR — see [Implementation phases](#implementation-phases) and the deviation log in [Implementation notes](#implementation-notes-post-review-deviations)
 - **Tags:** retry, delivery, processing, lifecycle, dead-letter, event-store, ack, api
 
 > **Configuration placement amendment (2026-11-06).** Retry configuration follows the
@@ -808,10 +808,11 @@ Dead-letter retention, manual retry, overview view, optional backfill, per-handl
 
 ## Implementation notes (post-review deviations)
 
-Deviation log kept in sync with the defect review
-([docs/defects/0002-retry-schedulers-defects.md](../defects/0002-retry-schedulers-defects.md)).
 Where the shipped implementation differs from the decision text above, the
-implementation is authoritative for the current release:
+implementation is authoritative for the current release. The findings that drove
+these deviations were tracked in an internal defect review (DEF-007, DEF-008); that
+document is not part of the published repository, so each deviation is restated
+in full below:
 
 1. **Watchdogs create rows, they do not raise them.** D7's "create or raise"
    wording is implemented as create-only: a watchdog seeds a missing

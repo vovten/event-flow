@@ -81,40 +81,462 @@ See [`event-flow.yml`](src/main/resources/event-flow.yml) for all available opti
 
 ### Properties
 
-| Property | Default | Description |
-|----------|---------|-------------|
-| `event-flow.enabled` | `false` | Enable/disable all auto-configuration |
-| `event-flow.dispatcher.listener-packages` | `""` | **Required!** Packages to scan for listeners |
-| `event-flow.publisher.enabled` | `false` | Enable/disable publisher |
-| `event-flow.dispatcher.enabled` | `false` | Enable/disable dispatcher |
-| `event-flow.publisher.transactional` | `true` | Defer publishing until after transaction commit |
-| `event-flow.publisher.channel-validation` | `warn` | Startup validation that every channel declared by known event types has a configured channel bean: `off` / `warn` / `fail` |
-| `event-flow.publisher.outbox-enabled` | `true` | For `transactional + lifecycle`: persist lifecycle intent in business TX, dispatch after commit (outbox mode) |
-| `event-flow.publisher.outbox-mode` | `immediate` | Outbox delivery strategy: `immediate` (dispatch after commit via transaction callback) or `polling` (persist in business TX only; the relay delivers committed rows — no transaction adapter needed). `polling` requires `lifecycle.enabled` + `retry.delivery.enabled` (fail-fast), ignores `transactional`, and completes publish futures at persist time — before commit |
-| `event-flow.publisher.db-executor.parallelism` | `32` | Max concurrent blocking publisher DB tasks (lifecycle store updates + after-commit transactional/outbox dispatch). Keep close to the JDBC pool size; read once at startup |
-| `event-flow.publisher.retry.enabled` | `false` | Enable retry on publish failure |
-| `event-flow.publisher.retry.max-attempts` | `3` | Maximum retry attempts |
-| `event-flow.publisher.retry.initial-delay` | `100ms` | Initial delay between retries |
-| `event-flow.publisher.retry.multiplier` | `2.0` | Exponential backoff multiplier |
-| `event-flow.publisher.lifecycle.retry.new-event-timeout` | `60s` | Watchdog timeout for stale `NEW` events (crash window after commit) |
-| `event-flow.publisher.lifecycle.store.insert-strategy` | `auto` | `auto` uses atomic insert-or-ignore when supported (PostgreSQL; H2 `MODE=PostgreSQL`); `select-first` forces the legacy find-first path |
-| `event-flow.publisher.lifecycle.ack-db-batching.enabled` | `true` | Coalesce `SuccessAck`/`AcceptedAck` transitions and the post-publish `UPDATE PUBLISHED` into one transaction and JDBC batch. Only active for JDBC stores with reliable batch update counts (MySQL stays per-item) |
-| `event-flow.publisher.lifecycle.ack-db-batching.max-batch-size` | `100` | Maximum lifecycle writes per JDBC batch |
-| `event-flow.publisher.lifecycle.ack-db-batching.flush-interval` | `10ms` | Maximum delay before a partially filled batch is flushed |
-| `event-flow.publisher.lifecycle.ack-db-batching.queue-capacity` | `10000` | Per-worker queue capacity; `submit()` blocks when full |
-| `event-flow.publisher.lifecycle.ack-db-batching.workers` | `1` | Sharded workers; writes for one event id always land on one worker |
-| `event-flow.dispatcher.thread-pool.concurrency-limit` | `0` | Max concurrent handler executions (0 = no limit, backpressure for virtual threads) |
-| `event-flow.dispatcher.thread-pool.overload-policy` | `block` | `block` — the transport poll loop waits for a slot (zero loss); `reject` — never blocks the poller, a rejected event goes to durable retry (requires `concurrency-limit > 0` + a managed-lifecycle event); recommended `reject` for Kafka. The policy is per dispatcher: with mixed transports prefer `reject` + lifecycle tracking with managed events |
-| `event-flow.dispatcher.deserialization.allowed-event-packages` | `["io.github.vovten.eventflow"]` | Allowed packages for secure deserialization |
-| `event-flow.dispatcher.idempotent.enabled` | `false` | Enable idempotent event processing (deduplication by UID) |
-| `event-flow.dispatcher.idempotent.ttl` | `10m` | Time-to-live for cached event UIDs |
-| `event-flow.dispatcher.idempotent.max-size` | `10000` | Maximum entries in the idempotency cache |
-| `event-flow.dispatcher.idempotent.warn-on-duplicate` | `true` | Log warnings when duplicate events are received |
-| `event-flow.serialization.overwrite-builtins` | `false` | Allow a custom serializer bean to replace a built-in serializer |
-| `event-flow.dispatcher.transports[].consumer-group` | `event-flow-group` | Kafka consumer group id; consumers in one group split partitions (competing consumers), so use a distinct group per logical service |
-| `event-flow.dispatcher.transports[].commit-timeout` | `5s` | Upper bound for a single `commitSync`; keep below `max.poll.interval.ms`, a timed-out commit is retried later and records may be re-delivered |
-| `event-flow.dispatcher.transports[].max-in-flight-records-per-partition` | `5000` | Per-partition in-flight limit (records whose processing future has not completed); the partition is paused at this count |
-| `event-flow.dispatcher.transports[].max-buffered-records-per-partition` | `10000` | Per-partition buffer cap (in-flight + completed-but-uncommitted records); must be >= in-flight; bounds per-partition memory |
+| Property | Default | Description                                                          |
+| -------- | ------- | -------------------------------------------------------------------- |
+| `event-f | `false` | Enable/disa ble all auto-config uration                              |
+| low.enab |         |                                                                      |
+| led`     |         |                                                                      |
+| `event-f | `""`    | **Required! ** Packagesto scan for listeners                         |
+| low.disp |         |                                                                      |
+| atcher.l |         |                                                                      |
+| istener- |         |                                                                      |
+| packages |         |                                                                      |
+| `        |         |                                                                      |
+| `event-f | `false` | Enable/disa ble publisher                                            |
+| low.publ |         |                                                                      |
+| isher.en |         |                                                                      |
+| abled`   |         |                                                                      |
+| `event-f | `false` | Enable/disa ble dispatcher                                           |
+| low.disp |         |                                                                      |
+| atcher.e |         |                                                                      |
+| nabled`  |         |                                                                      |
+| `event-f | `true`  | Defer publishing until after transaction commit                      |
+| low.publ |         |                                                                      |
+| isher.tr |         |                                                                      |
+| ansactio |         |                                                                      |
+| nal`     |         |                                                                      |
+| `event-f | `warn`  | Startup validation that every channel declared by known event types  |
+| low.publ |         | has a configured channel bean: `off` / `warn` / `fail`               |
+| isher.ch |         |                                                                      |
+| annel-va |         |                                                                      |
+| lidation |         |                                                                      |
+| `        |         |                                                                      |
+| `event-f | `true`  | For `transactio nal + lifec ycle` : persist lifecycle intent in      |
+| low.publ |         | business TX, dispatch after commit (outbox mode)                     |
+| isher.ou |         |                                                                      |
+| tbox-ena |         |                                                                      |
+| bled`    |         |                                                                      |
+| `event-f | `immedi | Outbox delivery strategy: `immediate` (dispatch after commit via     |
+| low.publ |  ate`   | transaction callback) or `polling` (persist in business TX only; the |
+| isher.ou |         | relay delivers committed rows — no transaction adapter needed).      |
+| tbox-mod |         | `polling` requires `lifecycle. enabled` + `retry.deli very.enabled`  |
+| e`       |         | (fail-fast) , ignores `transactio nal` , and completes publish       |
+|          |         | futures at persist time — before commit                              |
+| `event-f | `32`    | Max concurrent blocking publisherDB tasks (lifecycle store updates + |
+| low.publ |         | after-commit transaction al/outbox dispatch). Keep closeto the JDBC  |
+| isher.db |         | pool size; read onceat startup                                       |
+| -executo |         |                                                                      |
+| r.parall |         |                                                                      |
+| elism`   |         |                                                                      |
+| `event-f | `false` | Enable retry on publish failure                                      |
+| low.publ |         |                                                                      |
+| isher.re |         |                                                                      |
+| try.enab |         |                                                                      |
+| led`     |         |                                                                      |
+| `event-f | `3`     | Maximum retry attempts                                               |
+| low.publ |         |                                                                      |
+| isher.re |         |                                                                      |
+| try.max- |         |                                                                      |
+| attempts |         |                                                                      |
+| `        |         |                                                                      |
+| `event-f | `100ms` | Initial delay between retries                                        |
+| low.publ |         |                                                                      |
+| isher.re |         |                                                                      |
+| try.init |         |                                                                      |
+| ial-dela |         |                                                                      |
+| y`       |         |                                                                      |
+| `event-f | `2.0`   | Exponential backoff multiplier                                       |
+| low.publ |         |                                                                      |
+| isher.re |         |                                                                      |
+| try.mult |         |                                                                      |
+| iplier`  |         |                                                                      |
+| `event-f | `0.15`  | Jitter fraction in `[0, 1]` applied to the publish retry delay       |
+| low.publ |         |                                                                      |
+| isher.re |         |                                                                      |
+| try.jitt |         |                                                                      |
+| er`      |         |                                                                      |
+| `event-f | `60s`   | Watchdog timeout for stale `NEW` events (crash window after commit)  |
+| low.publ |         |                                                                      |
+| isher.li |         |                                                                      |
+| fecycle. |         |                                                                      |
+| retry.ne |         |                                                                      |
+| w-event- |         |                                                                      |
+| timeout` |         |                                                                      |
+| `event-f | `3`     | Transient unreadable-payload attempts before the event is            |
+| low.publ |         | dead-lettered                                                        |
+| isher.li |         |                                                                      |
+| fecycle. |         |                                                                      |
+| retry.pa |         |                                                                      |
+| yload-re |         |                                                                      |
+| try-thre |         |                                                                      |
+| shold`   |         |                                                                      |
+| `event-f | `event_ | Durable retry table shared by the delivery and processing domains    |
+| low.publ |  retry` |                                                                      |
+| isher.li |         |                                                                      |
+| fecycle. |         |                                                                      |
+| retry.ta |         |                                                                      |
+| ble-name |         |                                                                      |
+| `        |         |                                                                      |
+| `event-f | `auto`  | `auto` uses atomic insert-or-i gnore when supported (PostgreSQL ; H2 |
+| low.publ |         | `MODE=Postg reSQL` ); `select-fir st` forces the legacy find-first   |
+| isher.li |         | path                                                                 |
+| fecycle. |         |                                                                      |
+| store.in |         |                                                                      |
+| sert-str |         |                                                                      |
+| ategy`   |         |                                                                      |
+| `event-f | `true`  | Coalesce `SuccessAck ` /`AcceptedA ck` transitions and the           |
+| low.publ |         | post-publish `UPDATE PUB LISHED` into one transaction and JDBC       |
+| isher.li |         | batch. Only active for JDBC stores with reliable batch update counts |
+| fecycle. |         | (MySQL stays per-item)                                               |
+| ack-db-b |         |                                                                      |
+| atching. |         |                                                                      |
+| enabled` |         |                                                                      |
+| `event-f | `100`   | Maximum lifecycle writes per JDBC batch                              |
+| low.publ |         |                                                                      |
+| isher.li |         |                                                                      |
+| fecycle. |         |                                                                      |
+| ack-db-b |         |                                                                      |
+| atching. |         |                                                                      |
+| max-batc |         |                                                                      |
+| h-size`  |         |                                                                      |
+| `event-f | `10ms`  | Maximum delay before a partially filled batch is flushed             |
+| low.publ |         |                                                                      |
+| isher.li |         |                                                                      |
+| fecycle. |         |                                                                      |
+| ack-db-b |         |                                                                      |
+| atching. |         |                                                                      |
+| flush-in |         |                                                                      |
+| terval`  |         |                                                                      |
+| `event-f | `10000` | Per-worker queue capacity; `submit()` blocks when full               |
+| low.publ |         |                                                                      |
+| isher.li |         |                                                                      |
+| fecycle. |         |                                                                      |
+| ack-db-b |         |                                                                      |
+| atching. |         |                                                                      |
+| queue-ca |         |                                                                      |
+| pacity`  |         |                                                                      |
+| `event-f | `1`     | Sharded workers; writes for one eventid always land on one worker    |
+| low.publ |         |                                                                      |
+| isher.li |         |                                                                      |
+| fecycle. |         |                                                                      |
+| ack-db-b |         |                                                                      |
+| atching. |         |                                                                      |
+| workers` |         |                                                                      |
+| `event-f | `false` | Periodic deletion of old terminal events                             |
+| low.publ |         |                                                                      |
+| isher.li |         |                                                                      |
+| fecycle. |         |                                                                      |
+| cleanup. |         |                                                                      |
+| enabled` |         |                                                                      |
+| `event-f | `60m`   | How often the cleanup cycle runs                                     |
+| low.publ |         |                                                                      |
+| isher.li |         |                                                                      |
+| fecycle. |         |                                                                      |
+| cleanup. |         |                                                                      |
+| interval |         |                                                                      |
+| `        |         |                                                                      |
+| `event-f | `7d`    | Retention for `HANDLED` / `UNDEFINED` events                         |
+| low.publ |         |                                                                      |
+| isher.li |         |                                                                      |
+| fecycle. |         |                                                                      |
+| cleanup. |         |                                                                      |
+| max-age` |         |                                                                      |
+| `event-f | `30d`   | Retention for `DEAD` events (must be greater than `max-age` ); only  |
+| low.publ |         | used when durable retry is configured                                |
+| isher.li |         |                                                                      |
+| fecycle. |         |                                                                      |
+| cleanup. |         |                                                                      |
+| dead-let |         |                                                                      |
+| ter-max- |         |                                                                      |
+| age`     |         |                                                                      |
+| `event-f | `1000`  | Rows per `DELETE` batch                                              |
+| low.publ |         |                                                                      |
+| isher.li |         |                                                                      |
+| fecycle. |         |                                                                      |
+| cleanup. |         |                                                                      |
+| batch-si |         |                                                                      |
+| ze`      |         |                                                                      |
+| `event-f | `100ms` | Throttle between delete batches                                      |
+| low.publ |         |                                                                      |
+| isher.li |         |                                                                      |
+| fecycle. |         |                                                                      |
+| cleanup. |         |                                                                      |
+| pause-be |         |                                                                      |
+| tween-ba |         |                                                                      |
+| tches`   |         |                                                                      |
+| `event-f | `false` | Structured JSON logging of published events                          |
+| low.publ |         |                                                                      |
+| isher.lo |         |                                                                      |
+| gging.en |         |                                                                      |
+| abled`   |         |                                                                      |
+| `event-f | `500`   | Payload truncation length (characters )                              |
+| low.publ |         |                                                                      |
+| isher.lo |         |                                                                      |
+| gging.ma |         |                                                                      |
+| x-payloa |         |                                                                      |
+| d-length |         |                                                                      |
+| `        |         |                                                                      |
+| `event-f | `Accept | Event simple names excluded from structured logs                     |
+| low.publ |  edAck` |                                                                      |
+| isher.lo | ,       |                                                                      |
+| gging.ex | `NoHand |                                                                      |
+| cluded-e |  lerAck |                                                                      |
+| vents`   | ` ,     |                                                                      |
+|          | `Succes |                                                                      |
+|          |  sAck`  |                                                                      |
+|          | ,       |                                                                      |
+|          | `Failur |                                                                      |
+|          |  eAck`  |                                                                      |
+| `event-f | `{}`    | Per-event minimum log level (suppression threshold)                  |
+| low.publ |         |                                                                      |
+| isher.lo |         |                                                                      |
+| gging.lo |         |                                                                      |
+| g-levels |         |                                                                      |
+| `        |         |                                                                      |
+| `event-f | `false` | Structured JSON logging of dispatched events                         |
+| low.disp |         |                                                                      |
+| atcher.l |         |                                                                      |
+| ogging.e |         |                                                                      |
+| nabled`  |         |                                                                      |
+| `event-f | `500`   | Payload truncation length (characters )                              |
+| low.disp |         |                                                                      |
+| atcher.l |         |                                                                      |
+| ogging.m |         |                                                                      |
+| ax-paylo |         |                                                                      |
+| ad-lengt |         |                                                                      |
+| h`       |         |                                                                      |
+| `event-f | `Accept | Event simple names excluded from structured logs                     |
+| low.disp |  edAck` |                                                                      |
+| atcher.l | ,       |                                                                      |
+| ogging.e | `NoHand |                                                                      |
+| xcluded- |  lerAck |                                                                      |
+| events`  | ` ,     |                                                                      |
+|          | `Succes |                                                                      |
+|          |  sAck`  |                                                                      |
+|          | ,       |                                                                      |
+|          | `Failur |                                                                      |
+|          |  eAck`  |                                                                      |
+| `event-f | `{}`    | Per-event minimum log level (suppression threshold)                  |
+| low.disp |         |                                                                      |
+| atcher.l |         |                                                                      |
+| ogging.l |         |                                                                      |
+| og-level |         |                                                                      |
+| s`       |         |                                                                      |
+| `event-f | `0`     | Max concurrent handler executions (0 = no limit, backpressure for    |
+| low.disp |         | virtual threads)                                                     |
+| atcher.t |         |                                                                      |
+| hread-po |         |                                                                      |
+| ol.concu |         |                                                                      |
+| rrency-l |         |                                                                      |
+| imit`    |         |                                                                      |
+| `event-f | `block` | `block` — the transport poll loop waits for a slot (zero loss);      |
+| low.disp |         | `reject` — never blocks the poller, a rejected event goesto durable  |
+| atcher.t |         | retry (requires `concurrenc y-limit > 0 ` + a managed-lif ecycle     |
+| hread-po |         | event); recommended `reject` for Kafka. The policyis per dispatcher: |
+| ol.overl |         | with mixed transports prefer `reject` + lifecycle tracking with      |
+| oad-poli |         | managed events                                                       |
+| cy`      |         |                                                                      |
+| `event-f | `["io.g | Allowed packages for secure deserializa tion                         |
+| low.disp |  ithub. |                                                                      |
+| atcher.d | v ovten |                                                                      |
+| eseriali | .e vent |                                                                      |
+| zation.a | flo w"] |                                                                      |
+| llowed-e | `       |                                                                      |
+| vent-pac |         |                                                                      |
+| kages`   |         |                                                                      |
+| `event-f | `false` | Enable idempotent event processing (deduplicat ion by UID)           |
+| low.disp |         |                                                                      |
+| atcher.i |         |                                                                      |
+| dempoten |         |                                                                      |
+| t.enable |         |                                                                      |
+| d`       |         |                                                                      |
+| `event-f | `10m`   | Time-to-live for cached event UIDs                                   |
+| low.disp |         |                                                                      |
+| atcher.i |         |                                                                      |
+| dempoten |         |                                                                      |
+| t.ttl`   |         |                                                                      |
+| `event-f | `10000` | Maximum entries in the idempotency cache                             |
+| low.disp |         |                                                                      |
+| atcher.i |         |                                                                      |
+| dempoten |         |                                                                      |
+| t.max-si |         |                                                                      |
+| ze`      |         |                                                                      |
+| `event-f | `true`  | Log warnings when duplicate events are received                      |
+| low.disp |         |                                                                      |
+| atcher.i |         |                                                                      |
+| dempoten |         |                                                                      |
+| t.warn-o |         |                                                                      |
+| n-duplic |         |                                                                      |
+| ate`     |         |                                                                      |
+| `event-f | `false` | Emit ack events (`AcceptedA ck` / `SuccessAck ` / `FailureAck ` )    |
+| low.disp |         | for lifecycle tracking                                               |
+| atcher.l |         |                                                                      |
+| ifecycle |         |                                                                      |
+| .enabled |         |                                                                      |
+| `        |         |                                                                      |
+| `event-f | `false` | Enable local + durable processing retries on the consumer            |
+| low.disp |         |                                                                      |
+| atcher.p |         |                                                                      |
+| rocessin |         |                                                                      |
+| g-retry. |         |                                                                      |
+| enabled` |         |                                                                      |
+| `event-f | `10`    | Absolute cap on local retries regardlessof policy                    |
+| low.disp |         |                                                                      |
+| atcher.p |         |                                                                      |
+| rocessin |         |                                                                      |
+| g-retry. |         |                                                                      |
+| local-re |         |                                                                      |
+| try-cap` |         |                                                                      |
+| `event-f | `15`    | Total retries after the first attempt (local + durable)              |
+| low.disp |         |                                                                      |
+| atcher.p |         |                                                                      |
+| rocessin |         |                                                                      |
+| g-retry. |         |                                                                      |
+| total-re |         |                                                                      |
+| tries`   |         |                                                                      |
+| `event-f | `3`     | Local retries before handing the event to durable retry              |
+| low.disp |         |                                                                      |
+| atcher.p |         |                                                                      |
+| rocessin |         |                                                                      |
+| g-retry. |         |                                                                      |
+| local-ma |         |                                                                      |
+| x-retrie |         |                                                                      |
+| s`       |         |                                                                      |
+| `event-f | `3s`    | Delay before the first retry                                         |
+| low.disp |         |                                                                      |
+| atcher.p |         |                                                                      |
+| rocessin |         |                                                                      |
+| g-retry. |         |                                                                      |
+| initial- |         |                                                                      |
+| delay`   |         |                                                                      |
+| `event-f | `2.0`   | Exponential backoff multiplier                                       |
+| low.disp |         |                                                                      |
+| atcher.p |         |                                                                      |
+| rocessin |         |                                                                      |
+| g-retry. |         |                                                                      |
+| multipli |         |                                                                      |
+| er`      |         |                                                                      |
+| `event-f | `10m`   | Backoff upper bound                                                  |
+| low.disp |         |                                                                      |
+| atcher.p |         |                                                                      |
+| rocessin |         |                                                                      |
+| g-retry. |         |                                                                      |
+| max-dela |         |                                                                      |
+| y`       |         |                                                                      |
+| `event-f | `0.5`   | Jitter fraction in `[0, 1]`                                          |
+| low.disp |         |                                                                      |
+| atcher.p |         |                                                                      |
+| rocessin |         |                                                                      |
+| g-retry. |         |                                                                      |
+| jitter`  |         |                                                                      |
+| `event-f | `[]`    | Exception types that make a failure retryable; empty means all       |
+| low.disp |         | exceptions are retryable                                             |
+| atcher.p |         |                                                                      |
+| rocessin |         |                                                                      |
+| g-retry. |         |                                                                      |
+| retry-on |         |                                                                      |
+| `        |         |                                                                      |
+| `event-f | `[]`    | Exception types that are never retried; wins over `retry-on`         |
+| low.disp |         |                                                                      |
+| atcher.p |         |                                                                      |
+| rocessin |         |                                                                      |
+| g-retry. |         |                                                                      |
+| no-retry |         |                                                                      |
+| -on`     |         |                                                                      |
+| `event-f | `{}`    | Named per-listener policy overrides referenced from                  |
+| low.disp |         | `@RetryPoli cy("<name>" )` (`total-ret ries`, `local-max-retries` ,  |
+| atcher.p |         | `initial-de lay` , `multiplier ` , `max-delay` , `jitter` ,          |
+| rocessin |         | `retry-on` , `no-retry-on` )                                         |
+| g-retry. |         |                                                                      |
+| policies |         |                                                                      |
+| `        |         |                                                                      |
+| `event-f | `intern | Channel name referencedby event types                                |
+| low.publ |  al`    |                                                                      |
+| isher.ch |         |                                                                      |
+| annels[] |         |                                                                      |
+| .name`   |         |                                                                      |
+| `event-f | `local- | Transport type: `local-queue` , `kafka` , or a custom factory bean   |
+| low.publ | queue`  | name                                                                 |
+| isher.ch |         |                                                                      |
+| annels[] |         |                                                                      |
+| .transpo |         |                                                                      |
+| rts[].na |         |                                                                      |
+| me`      |         |                                                                      |
+| `event-f | `1000`  | Queue capacity of the outgoing transport                             |
+| low.publ |         |                                                                      |
+| isher.ch |         |                                                                      |
+| annels[] |         |                                                                      |
+| .transpo |         |                                                                      |
+| rts[].ca |         |                                                                      |
+| pacity`  |         |                                                                      |
+| `event-f | `json`  | Serializer name (`json`, `avro` , ora registered custom serializer)  |
+| low.publ |         |                                                                      |
+| isher.ch |         |                                                                      |
+| annels[] |         |                                                                      |
+| .transpo |         |                                                                      |
+| rts[].se |         |                                                                      |
+| rializat |         |                                                                      |
+| ion`     |         |                                                                      |
+| `event-f | —       | **Required for `kafka` ** — target topic                             |
+| low.publ |         |                                                                      |
+| isher.ch |         |                                                                      |
+| annels[] |         |                                                                      |
+| .transpo |         |                                                                      |
+| rts[].to |         |                                                                      |
+| pics`    |         |                                                                      |
+| `event-f | —       | **Required for `kafka` ** — bootstrap servers                        |
+| low.publ |         |                                                                      |
+| isher.ch |         |                                                                      |
+| annels[] |         |                                                                      |
+| .transpo |         |                                                                      |
+| rts[].se |         |                                                                      |
+| rvers`   |         |                                                                      |
+| `event-f | `none`  | Kafka record key strategy                                            |
+| low.publ |         |                                                                      |
+| isher.ch |         |                                                                      |
+| annels[] |         |                                                                      |
+| .transpo |         |                                                                      |
+| rts[].ke |         |                                                                      |
+| y`       |         |                                                                      |
+| `event-f | `false` | Allow a custom serializer bean to replace a built-in serializer      |
+| low.seri |         |                                                                      |
+| alizatio |         |                                                                      |
+| n.overwr |         |                                                                      |
+| ite-buil |         |                                                                      |
+| tins`    |         |                                                                      |
+| `event-f | `event- | Kafka consumer group id; consumersin one group split partitions      |
+| low.disp | flow-gr | (competing consumers), so use a distinct group per logical service   |
+| atcher.t |  oup`   |                                                                      |
+| ransport |         |                                                                      |
+| s[].cons |         |                                                                      |
+| umer-gro |         |                                                                      |
+| up`      |         |                                                                      |
+| `event-f | `5s`    | Upper bound for a single `commitSync ` ; keep below                  |
+| low.disp |         | `max.poll.i nterval.ms` , a timed-out commit is retried later and    |
+| atcher.t |         | records maybe re-delivered                                           |
+| ransport |         |                                                                      |
+| s[].comm |         |                                                                      |
+| it-timeo |         |                                                                      |
+| ut`      |         |                                                                      |
+| `event-f | `5000`  | Per-partition in-flight limit (records whose processing future has   |
+| low.disp |         | not completed); the partitionis pausedat this count                  |
+| atcher.t |         |                                                                      |
+| ransport |         |                                                                      |
+| s[].max- |         |                                                                      |
+| in-fligh |         |                                                                      |
+| t-record |         |                                                                      |
+| s-per-pa |         |                                                                      |
+| r tition |         |                                                                      |
+| `        |         |                                                                      |
+| `event-f | `10000` | Per-partition buffer cap (in-flight + completed-b ut-uncommit ted    |
+| low.disp |         | records); must be >= in-flight; bounds per-partition memory          |
+| atcher.t |         |                                                                      |
+| ransport |         |                                                                      |
+| s[].max- |         |                                                                      |
+| buffered |         |                                                                      |
+| -records |         |                                                                      |
+| -per-par |         |                                                                      |
+| t ition` |         |                                                                      |
 
 ---
 
@@ -162,7 +584,7 @@ event-flow:
       - name: external
         transports:
           - name: kafka
-            topic: events
+            topics: events
             servers: kafka:9092
             key: process-id
   dispatcher:
@@ -174,9 +596,9 @@ event-flow:
       - name: local-queue
         capacity: 1000
       - name: kafka
-        topic: events
+        topics: events
         servers: kafka:9092
-        consumerGroup: my-service-group
+        consumer-group: my-service-group
         commit-timeout: 5s
         max-in-flight-records-per-partition: 5000
         max-buffered-records-per-partition: 10000
@@ -208,7 +630,7 @@ the event is sent with a `null` key and Kafka distributes it round-robin.
 ```yaml
 transports:
   - name: kafka
-    topic: orders
+    topics: orders
     servers: kafka:9092
     key: metadata:orderId
 ```
@@ -236,7 +658,7 @@ EventKeyResolver orderKeyResolver() {
 ```yaml
 transports:
   - name: kafka
-    topic: orders
+    topics: orders
     servers: kafka:9092
     key: bean:orderKeyResolver
 ```
@@ -419,7 +841,7 @@ event-flow:
       - name: external
         transports:
           - name: kafka
-            topic: events
+            topics: events
             servers: localhost:9092
 ```
 
@@ -486,7 +908,7 @@ event-flow:
       - name: external      # → ExternalEventChannel
         transports:
           - name: kafka
-            topic: events
+            topics: events
             servers: kafka:9092
       - name: custom        # → GenericEventChannel
         transports:

@@ -9,6 +9,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -72,16 +73,16 @@ import java.util.Map;
  *   dispatcher:
  *     enabled: true
  *     lifecycle:
- *       enabled: false
- *       retry:
- *         enabled: true
- *         local-retry-cap: 10
- *         total-retries: 15
- *         local-max-retries: 3
- *         initial-delay: 3s
- *         multiplier: 2.0
- *         max-delay: 10m
- *         jitter: 0.5
+ *       enabled: true
+ *     processing-retry:
+ *       enabled: true
+ *       local-retry-cap: 10
+ *       total-retries: 15
+ *       local-max-retries: 3
+ *       initial-delay: 3s
+ *       multiplier: 2.0
+ *       max-delay: 10m
+ *       jitter: 0.5
  *     idempotent:
  *       enabled: true
  *       ttl: 10m
@@ -94,9 +95,9 @@ import java.util.Map;
  *       - name: local-queue
  *         capacity: 1000
  *       - name: kafka
- *         topic: events-topic
+ *         topics: events-topic
  *         servers: localhost:9092
- *         consumerGroup: event-flow-group
+ *         consumer-group: event-flow-group
  * }</pre>
  *
  * @author Vladimir Aleshkov
@@ -1160,6 +1161,32 @@ public class EventFlowProperties {
          */
         private String key = "none";
 
+        /**
+         * Extra Kafka client properties passed through to the underlying
+         * {@code KafkaConsumer} / {@code KafkaProducer} (both directions).
+         * <p>
+         * Values set here are merged on top of the defaults the library derives
+         * from {@code servers}, {@code consumer-group} and the serializers, and
+         * therefore take precedence over them. {@code bootstrap.servers} and
+         * {@code group.id} stay authoritative under their own keys.
+         * <p>
+         * This is the supported place for security and tuning settings that have
+         * no dedicated property, for example:
+         * <ul>
+         *   <li>{@code security.protocol: SASL_SSL}</li>
+         *   <li>{@code sasl.mechanism: SCRAM-SHA-512}</li>
+         *   <li>{@code sasl.jaas.config: ...}</li>
+         *   <li>{@code ssl.truststore.location: /etc/kafka/truststore.p12}</li>
+         *   <li>{@code max.request.size: 2097152}</li>
+         * </ul>
+         * <p>
+         * Keys use the native Kafka dotted form ({@code sasl.jaas.config}), not
+         * kebab-case: they are handed to the Kafka client verbatim.
+         *
+         * @since 2.0.0
+         */
+        private Map<String, String> properties = new LinkedHashMap<>();
+
         public String getName() {
             return name;
         }
@@ -1238,6 +1265,14 @@ public class EventFlowProperties {
 
         public void setKey(String key) {
             this.key = key;
+        }
+
+        public Map<String, String> getProperties() {
+            return properties;
+        }
+
+        public void setProperties(Map<String, String> properties) {
+            this.properties = properties;
         }
     }
 

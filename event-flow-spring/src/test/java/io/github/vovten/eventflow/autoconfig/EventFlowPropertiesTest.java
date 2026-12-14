@@ -295,6 +295,34 @@ class EventFlowPropertiesTest {
     }
 
     @Test
+    @DisplayName("Should bind arbitrary Kafka client properties on a transport")
+    void shouldBindTransportProperties() {
+        // given
+        Map<String, String> properties = Map.of(
+                "event-flow.publisher.channels[0].name", "external",
+                "event-flow.publisher.channels[0].transports[0].name", "kafka",
+                "event-flow.publisher.channels[0].transports[0].topics", "events-topic",
+                "event-flow.publisher.channels[0].transports[0].servers", "localhost:9092",
+                "event-flow.publisher.channels[0].transports[0].properties.security.protocol", "SASL_SSL",
+                "event-flow.publisher.channels[0].transports[0].properties.sasl.mechanism", "SCRAM-SHA-512",
+                "event-flow.publisher.channels[0].transports[0].properties.max.request.size", "2097152"
+        );
+        ConfigurationPropertySource source = new MapConfigurationPropertySource(properties);
+        Binder binder = new Binder(source);
+
+        // when
+        EventFlowProperties eventFlowProperties = binder.bind("event-flow", EventFlowProperties.class)
+                .orElseGet(EventFlowProperties::new);
+
+        // then: native Kafka dotted keys survive binding verbatim
+        var kafkaTransport = eventFlowProperties.getPublisher().getChannels().get(0).getTransports().get(0);
+        assertThat(kafkaTransport.getProperties())
+                .containsEntry("security.protocol", "SASL_SSL")
+                .containsEntry("sasl.mechanism", "SCRAM-SHA-512")
+                .containsEntry("max.request.size", "2097152");
+    }
+
+    @Test
     @DisplayName("Should bind custom dispatcher transports configuration")
     void shouldBindCustomDispatcherTransportsConfiguration() {
         // given
