@@ -303,6 +303,12 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
             throws SQLException {
         Map<RetryKind, Set<UUID>> eventIdsByKind = new EnumMap<>(RetryKind.class);
         for (AckWrite write : batch) {
+            if (write instanceof HandledWrite) {
+                // A success write is never stale-filtered (see below), so its
+                // retry attempts are needed neither for filtering nor for
+                // watchdog suppression.
+                continue;
+            }
             RetryKind kind = retryKindOf(write);
             if (kind == null) {
                 continue;
@@ -322,11 +328,6 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
         List<AckWrite> fresh = new ArrayList<>(batch.size());
         int stale = 0;
         for (AckWrite write : batch) {
-            RetryKind kind = retryKindOf(write);
-            if (kind == null) {
-                fresh.add(write);
-                continue;
-            }
             if (write instanceof HandledWrite) {
                 // A success ack is never stale: HANDLED is terminal and monotone,
                 // and applyHandledWrites ignores the attempt number, so a success
@@ -334,6 +335,11 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
                 // crash carries attempt 1 while the row already advanced) must
                 // still be applied. Filtering it here dead-lettered events that
                 // had actually been handled.
+                fresh.add(write);
+                continue;
+            }
+            RetryKind kind = retryKindOf(write);
+            if (kind == null) {
                 fresh.add(write);
                 continue;
             }

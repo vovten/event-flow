@@ -32,8 +32,11 @@ import static io.github.vovten.eventflow.lifecycle.store.EventStatus.PUBLISHED;
  * A retry-aware handler coordinates {@code event_store} and {@code event_retry}
  * through the {@link LifecycleRepository}. It resolves the retry row for the
  * ack's retry context and ignores an ack whose attempt is older than the row's
- * current attempt. Acks that prove delivery clear the {@code DELIVERY} row,
- * even when the event status is already terminal.
+ * current attempt, with one deliberate exception: a {@link SuccessAck} is never
+ * discarded as stale, because success is terminal and monotone — after a crash
+ * the broker can redeliver the original message with {@code attempt = 1} while
+ * the retry row has already advanced. Acks that prove delivery clear the
+ * {@code DELIVERY} row, even when the event status is already terminal.
  * <p>
  * A status-only constructor without a retry store preserves the original
  * behaviour for integrations that do not enable durable retries.
