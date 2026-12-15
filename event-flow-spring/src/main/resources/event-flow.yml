@@ -108,13 +108,17 @@ event-flow:
         - NoHandlerAck
         - SuccessAck
         - FailureAck
-      # Per-event minimum log level for suppressing low-severity entries
+      # Default log level for events without a per-event log-levels entry.
+      # TRACE/DEBUG: successful outcomes are emitted at that level instead of INFO;
+      # INFO: natural outcome-based levels (success=INFO, partial=WARN, failure=ERROR);
+      # WARN: suppresses successful outcomes; ERROR: suppresses success and partial outcomes.
+      # Warn/error outcomes are never downgraded. Invalid values fail fast at startup.
+      default-level: INFO
+      # Per-event log level overriding default-level for matching event types
       # Key: payload simple class name or fully-qualified class name (e.g. "HeartbeatEvent"
       # or "io.example.HeartbeatEvent"); FQCN keys are validated at startup, and invalid
       # entries fail fast with an IllegalArgumentException.
-      # Value: minimum threshold (only ERROR and WARN suppress; INFO/DEBUG/TRACE mean no
-      # suppression). The entry is emitted at its natural status-based level
-      # (INFO=success, WARN=partial, ERROR=failure); the value only filters it out.
+      # Value: same semantics as default-level.
       log-levels:
         HeartbeatEvent: ERROR
 
@@ -382,7 +386,7 @@ event-flow:
       # Log warnings when duplicate events are received
       warn-on-duplicate: false
 
-    # Enable logging of dispatched events at INFO level
+    # Enable logging of dispatched events
     # Logs include: eventId, handler, durationMs, payload, status
     logging:
       # Enable or disable event logging
@@ -396,13 +400,17 @@ event-flow:
         - NoHandlerAck
         - SuccessAck
         - FailureAck
-      # Per-event minimum log level for suppressing low-severity entries
+      # Default log level for events without a per-event log-levels entry.
+      # TRACE/DEBUG: successful outcomes are emitted at that level instead of INFO;
+      # INFO: natural outcome-based levels (success=INFO, partial=WARN, failure=ERROR);
+      # WARN: suppresses successful outcomes; ERROR: suppresses success and partial outcomes.
+      # Warn/error outcomes are never downgraded. Invalid values fail fast at startup.
+      default-level: INFO
+      # Per-event log level overriding default-level for matching event types
       # Key: payload simple class name or fully-qualified class name (e.g. "HeartbeatEvent"
       # or "io.example.HeartbeatEvent"); FQCN keys are validated at startup, and invalid
       # entries fail fast with an IllegalArgumentException.
-      # Value: minimum threshold (only ERROR and WARN suppress; INFO/DEBUG/TRACE mean no
-      # suppression). The entry is emitted at its natural status-based level
-      # (INFO=success, WARN=partial, ERROR=failure); the value only filters it out.
+      # Value: same semantics as default-level.
       log-levels:
         HeartbeatEvent: ERROR
 

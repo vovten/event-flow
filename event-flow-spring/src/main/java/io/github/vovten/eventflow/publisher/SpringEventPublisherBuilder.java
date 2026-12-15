@@ -5,6 +5,7 @@ import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
 import io.github.vovten.eventflow.publisher.transaction.TransactionSupport;
 import io.github.vovten.eventflow.util.BlockingTaskExecutor;
 import io.github.vovten.eventflow.util.DbExecutors;
+import io.github.vovten.eventflow.util.EventLogUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -81,6 +82,7 @@ public final class SpringEventPublisherBuilder extends EventPublisherBuilder<Spr
     private int logMaxPayloadLength = 500;
     private Set<String> logExcludedEventTypes = Collections.emptySet();
     private Map<String, String> logLevels = Collections.emptyMap();
+    private String logDefaultLevel = "INFO";
     private BlockingTaskExecutor dbTaskExecutor;
 
     /**
@@ -263,13 +265,13 @@ public final class SpringEventPublisherBuilder extends EventPublisherBuilder<Spr
     }
 
     /**
-     * Enable logging of published events with custom max payload length, excluded events,
-     * and per-event log level suppression thresholds.
+     * Enable logging of published events with custom max payload length, excluded event types,
+     * and per-event log levels.
      *
      * @param maxPayloadLength   maximum length of payload in log output
      * @param excludedEvents set of event simple class names to exclude from logging
-     * @param logLevels     per-event minimum log level threshold (payload simple class name → level);
-     *                      only ERROR and WARN suppress, other levels mean no suppression
+     * @param logLevels     per-event log level (payload simple class name → level),
+     *                      overriding the default level for matching events
      * @return this builder
      */
     public SpringEventPublisherBuilder loggable(int maxPayloadLength, Set<String> excludedEvents,
@@ -290,6 +292,32 @@ public final class SpringEventPublisherBuilder extends EventPublisherBuilder<Spr
         return loggable(500);
     }
 
+    /**
+     * Set the default log level for events without a per-event {@code log-levels} entry.
+     * Calling this method also enables logging (same as {@link #loggable()}).
+     * <p>
+     * Combined semantics:
+     * <ul>
+     *   <li>{@code TRACE}/{@code DEBUG} — successful outcomes are emitted at this level
+     *       instead of {@code INFO}, so they are only visible when the logger allows it;</li>
+     *   <li>{@code INFO} — natural {@code INFO}/{@code WARN}/{@code ERROR} mapping (default);</li>
+     *   <li>{@code WARN} — suppresses successful outcomes;</li>
+     *   <li>{@code ERROR} — suppresses successful and partial outcomes.</li>
+     * </ul>
+     * Warn and error outcomes are never downgraded below their natural level.
+     *
+     * @param level one of {@code TRACE}, {@code DEBUG}, {@code INFO}, {@code WARN}, {@code ERROR}
+     * @return this builder
+     * @throws IllegalArgumentException if the level is {@code null} or not a known log level
+     * @since 2.0.0
+     */
+    public SpringEventPublisherBuilder defaultLogLevel(String level) {
+        EventLogUtils.validateLogLevelValue(level, "publisher builder");
+        this.logDefaultLevel = level;
+        this.loggable = true;
+        return this;
+    }
+
     @Override
     protected EventPublisher decorateBeforeLifecycle(EventPublisher publisher) {
         EventPublisher result = publisher;
@@ -299,7 +327,8 @@ public final class SpringEventPublisherBuilder extends EventPublisherBuilder<Spr
         if (loggingOnDispatchChain()) {
             log.debug("Applying logging decorator before lifecycle for outbox dispatch chain (maxPayloadLength={}, excludedEvents={})",
                     logMaxPayloadLength, logExcludedEventTypes);
-            result = new LoggingEventPublisher(result, logMaxPayloadLength, logExcludedEventTypes, logLevels);
+            result = new LoggingEventPublisher(result, logMaxPayloadLength, logExcludedEventTypes,
+                    logLevels, logDefaultLevel);
         }
         return result;
     }
@@ -311,7 +340,8 @@ public final class SpringEventPublisherBuilder extends EventPublisherBuilder<Spr
         if (loggable && !loggingOnDispatchChain()) {
             log.debug("Applying logging decorator with maxPayloadLength={}, excludedEvents={}",
                     logMaxPayloadLength, logExcludedEventTypes);
-            result = new LoggingEventPublisher(result, logMaxPayloadLength, logExcludedEventTypes, logLevels);
+            result = new LoggingEventPublisher(result, logMaxPayloadLength, logExcludedEventTypes,
+                    logLevels, logDefaultLevel);
         }
 
         if (outboxMode == OutboxMode.POLLING && outboxEnabled && getLifecyclePublisher() != null) {

@@ -416,6 +416,157 @@ class LoggingEventDispatcherTest {
         assertThat(listAppender.list).isEmpty();
     }
 
+    @Test
+    @DisplayName("Should emit success at DEBUG when default level is DEBUG")
+    void shouldEmitSuccessAtDebugWhenDefaultLevelIsDebug() {
+        LoggingEventDispatcher underTest = new LoggingEventDispatcher(
+                dispatcherThatReturns(HandlerResults.of(List.of(HandlerResult.success("h1")))),
+                1024, Collections.emptySet(), Collections.emptyMap(), "DEBUG");
+
+        Envelope<TestPayload> envelope = Envelope.of(new TestPayload("x"));
+        underTest.dispatch(envelope).join();
+
+        assertThat(listAppender.list).hasSize(1);
+        assertThat(listAppender.list.getFirst().getLevel()).isEqualTo(Level.DEBUG);
+    }
+
+    @Test
+    @DisplayName("Should emit success at TRACE when default level is TRACE")
+    void shouldEmitSuccessAtTraceWhenDefaultLevelIsTrace() {
+        logger.setLevel(Level.TRACE);
+        try {
+            LoggingEventDispatcher underTest = new LoggingEventDispatcher(
+                    dispatcherThatReturns(HandlerResults.of(List.of(HandlerResult.success("h1")))),
+                    1024, Collections.emptySet(), Collections.emptyMap(), "TRACE");
+
+            Envelope<TestPayload> envelope = Envelope.of(new TestPayload("x"));
+            underTest.dispatch(envelope).join();
+
+            assertThat(listAppender.list).hasSize(1);
+            assertThat(listAppender.list.getFirst().getLevel()).isEqualTo(Level.TRACE);
+        } finally {
+            logger.setLevel(Level.DEBUG);
+        }
+    }
+
+    @Test
+    @DisplayName("Should suppress success when default level is WARN")
+    void shouldSuppressSuccessWhenDefaultLevelIsWarn() {
+        LoggingEventDispatcher underTest = new LoggingEventDispatcher(
+                dispatcherThatReturns(HandlerResults.of(List.of(HandlerResult.success("h1")))),
+                1024, Collections.emptySet(), Collections.emptyMap(), "WARN");
+
+        Envelope<TestPayload> envelope = Envelope.of(new TestPayload("x"));
+        underTest.dispatch(envelope).join();
+
+        assertThat(listAppender.list).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Should log partial at WARN and failure at ERROR when default level is WARN")
+    void shouldLogPartialAndErrorWhenDefaultLevelIsWarn() {
+        LoggingEventDispatcher partialDispatcher = new LoggingEventDispatcher(
+                dispatcherThatReturns(HandlerResults.of(List.of(
+                        HandlerResult.success("h1"),
+                        HandlerResult.failure("h2", "processing error")))),
+                1024, Collections.emptySet(), Collections.emptyMap(), "WARN");
+        LoggingEventDispatcher failingDispatcher = new LoggingEventDispatcher(
+                dispatcherThatReturns(HandlerResults.of(List.of(
+                        HandlerResult.failure("h1", "timeout")))),
+                1024, Collections.emptySet(), Collections.emptyMap(), "WARN");
+
+        partialDispatcher.dispatch(Envelope.of(new TestPayload("p"))).join();
+        failingDispatcher.dispatch(Envelope.of(new TestPayload("f"))).join();
+
+        assertThat(listAppender.list).hasSize(2);
+        assertThat(listAppender.list.get(0).getLevel()).isEqualTo(Level.WARN);
+        assertThat(listAppender.list.get(1).getLevel()).isEqualTo(Level.ERROR);
+    }
+
+    @Test
+    @DisplayName("Should suppress success and partial when default level is ERROR")
+    void shouldSuppressSuccessAndPartialWhenDefaultLevelIsError() {
+        LoggingEventDispatcher successDispatcher = new LoggingEventDispatcher(
+                dispatcherThatReturns(HandlerResults.of(List.of(HandlerResult.success("h1")))),
+                1024, Collections.emptySet(), Collections.emptyMap(), "ERROR");
+        LoggingEventDispatcher partialDispatcher = new LoggingEventDispatcher(
+                dispatcherThatReturns(HandlerResults.of(List.of(
+                        HandlerResult.success("h1"),
+                        HandlerResult.failure("h2", "processing error")))),
+                1024, Collections.emptySet(), Collections.emptyMap(), "ERROR");
+        LoggingEventDispatcher failingDispatcher = new LoggingEventDispatcher(
+                dispatcherThatReturns(HandlerResults.of(List.of(
+                        HandlerResult.failure("h1", "timeout")))),
+                1024, Collections.emptySet(), Collections.emptyMap(), "ERROR");
+
+        successDispatcher.dispatch(Envelope.of(new TestPayload("s"))).join();
+        partialDispatcher.dispatch(Envelope.of(new TestPayload("p"))).join();
+        failingDispatcher.dispatch(Envelope.of(new TestPayload("f"))).join();
+
+        assertThat(listAppender.list).hasSize(1);
+        assertThat(listAppender.list.getFirst().getLevel()).isEqualTo(Level.ERROR);
+    }
+
+    @Test
+    @DisplayName("Should prefer per-event level over default level")
+    void shouldPreferPerEventLevelOverDefaultLevel() {
+        Map<String, String> logLevels = Map.of("TestPayload", "INFO");
+        LoggingEventDispatcher underTest = new LoggingEventDispatcher(
+                dispatcherThatReturns(HandlerResults.of(List.of(HandlerResult.success("h1")))),
+                1024, Collections.emptySet(), logLevels, "WARN");
+
+        Envelope<TestPayload> envelope = Envelope.of(new TestPayload("x"));
+        underTest.dispatch(envelope).join();
+
+        assertThat(listAppender.list).hasSize(1);
+        assertThat(listAppender.list.getFirst().getLevel()).isEqualTo(Level.INFO);
+    }
+
+    @Test
+    @DisplayName("Should reject invalid default level at construction")
+    void shouldRejectInvalidDefaultLevel() {
+        assertThatThrownBy(() -> new LoggingEventDispatcher(
+                dispatcherThatReturns(HandlerResults.empty()),
+                1024, Collections.emptySet(), Collections.emptyMap(), "BANANA"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("BANANA");
+    }
+
+    @Test
+    @DisplayName("Should not build a log entry when the logger level is disabled")
+    void shouldSkipEntryWhenLevelDisabled() {
+        Level original = logger.getLevel();
+        try {
+            logger.setLevel(Level.ERROR);
+            LoggingEventDispatcher underTest = new LoggingEventDispatcher(
+                    dispatcherThatReturns(HandlerResults.of(List.of(HandlerResult.success("h1")))),
+                    1024, Collections.emptySet(), Collections.emptyMap(), "DEBUG");
+
+            underTest.dispatch(Envelope.of(new TestPayload("x"))).join();
+
+            assertThat(listAppender.list).isEmpty();
+        } finally {
+            logger.setLevel(original);
+        }
+    }
+
+    @Test
+    @DisplayName("Should ignore external mutation of the log-levels map after construction")
+    void shouldSnapshotLogLevels() {
+        Map<String, String> logLevels = new HashMap<>();
+        logLevels.put("TestPayload", "ERROR");
+        LoggingEventDispatcher underTest = new LoggingEventDispatcher(
+                dispatcherThatReturns(HandlerResults.of(List.of(HandlerResult.success("h1")))),
+                1024, Collections.emptySet(), logLevels);
+
+        logLevels.put("TestPayload", "TRACE");
+        logLevels.put("Other", "BANANA");
+
+        underTest.dispatch(Envelope.of(new TestPayload("x"))).join();
+
+        assertThat(listAppender.list).isEmpty();
+    }
+
     private static EventDispatcher dispatcherThatReturns(HandlerResults results) {
         return new FixedResultsDispatcher(results);
     }
@@ -428,6 +579,27 @@ class LoggingEventDispatcherTest {
         } catch (Exception e) {
             throw new RuntimeException("Failed to parse log JSON: " + json, e);
         }
+    }
+
+    @Test
+    @DisplayName("Should not fail the dispatch future when building the log entry throws")
+    void shouldNotPropagateLoggingFailure() {
+        LoggingEventDispatcher underTest = new LoggingEventDispatcher(
+                new FixedResultsDispatcher(HandlerResults.of(List.of(HandlerResult.success("h1")))));
+
+        HandlerResults results = underTest.dispatch(Envelope.of(new ExplodingPayload())).join();
+
+        assertThat(results.isAllFailure()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Should reject a negative max payload length")
+    void shouldRejectNegativeMaxPayloadLength() {
+        assertThatThrownBy(() -> new LoggingEventDispatcher(
+                new FixedResultsDispatcher(HandlerResults.of(List.of(HandlerResult.success("h1")))),
+                -1, Collections.emptySet(), Collections.emptyMap(), "INFO"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("dispatcher logging config");
     }
 
     private record TestTraceableEvent() implements TraceableEvent {
@@ -458,7 +630,19 @@ class LoggingEventDispatcherTest {
         }
     }
 
+
     record TestPayload(String value) {}
+
+    /**
+     * Payload whose {@code toString()} fails, simulating any exception raised while the
+     * log entry is being built inside the completion callback.
+     */
+    record ExplodingPayload() {
+        @Override
+        public String toString() {
+            throw new IllegalStateException("payload rendering failed");
+        }
+    }
 
     @io.github.vovten.eventflow.event.annotation.Event()
     record TestAnnotatedEvent(long id) {}

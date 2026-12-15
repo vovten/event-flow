@@ -446,10 +446,18 @@ EventPublisher publisher = EventPublisherBuilder.create(internalChannel, externa
 | `withDecorator(fn)` | Add custom decorator to the publisher chain |
 | `build()` | Build the publisher |
 | `buildAndLog()` | Build the publisher and log the configuration |
-| `loggable()` | Enable structured logging (JSON, 1024 char payload limit) |
+
+Structured logging is configured on `SpringEventPublisherBuilder` (used by Spring Boot auto-configuration), which extends the builder above:
+
+| Method | Description |
+|--------|-------------|
+| `loggable()` | Enable structured logging (JSON, 500 char payload limit) |
 | `loggable(maxPayloadLength)` | Enable structured logging with custom payload truncation |
 | `loggable(maxPayloadLength, excludedEvents)` | Enable structured logging with event type exclusion |
-| `loggable(maxPayloadLength, excludedEvents, logLevels)` | Enable structured logging with per-event log level suppression thresholds |
+| `loggable(maxPayloadLength, excludedEvents, logLevels)` | Enable structured logging with per-event log levels |
+| `defaultLogLevel(level)` | Set the default log level for events without a per-event entry (also enables logging) |
+
+`defaultLogLevel(level)` has the same semantics as [`EventDispatcherBuilder.defaultLogLevel`](#eventdispatcher). See [Log Levels: Default and Per-Event](#log-levels-default-and-per-event).
 
 ### EventDispatcher
 
@@ -478,10 +486,11 @@ public interface EventDispatcher {
 | `withDecorator(fn)` | Add custom decorator |
 | `build()` | Build the dispatcher |
 | `buildAndLog()` | Build the dispatcher and log the configuration |
-| `loggable()` | Enable structured logging (JSON, 1024 char payload limit) |
+| `loggable()` | Enable structured logging (JSON, 500 char payload limit) |
 | `loggable(maxPayloadLength)` | Enable structured logging with custom payload truncation |
 | `loggable(maxPayloadLength, excludedEvents)` | Enable structured logging with event type exclusion |
-| `loggable(maxPayloadLength, excludedEvents, logLevels)` | Enable structured logging with per-event log level suppression thresholds |
+| `loggable(maxPayloadLength, excludedEvents, logLevels)` | Enable structured logging with per-event log levels |
+| `defaultLogLevel(level)` | Set the default log level for events without a per-event entry (also enables logging) |
 
 ### EventHandlerRegistry
 
@@ -1530,10 +1539,19 @@ Use `buildAndLog()` or the `loggable()` builder methods:
 ```java
 // Publisher
 EventPublisher publisher = EventPublisherBuilder.create(channel)
-    .loggable()                                    // defaults: 1024 char payload
-    .loggable(500)                                 // custom payload truncation
+    .loggable()                                    // defaults: 500 char payload
+    .build();
+
+EventPublisher truncated = EventPublisherBuilder.create(channel)
+    .loggable(1000)                                // custom payload truncation
+    .build();
+
+EventPublisher skipHeartbeat = EventPublisherBuilder.create(channel)
     .loggable(500, Set.of("HeartbeatEvent"))       // exclude noisy events
-    .loggable(500, Set.of(), Map.of("HeartbeatEvent", "ERROR"))  // with per-event log thresholds
+    .build();
+
+EventPublisher perEventLevels = EventPublisherBuilder.create(channel)
+    .loggable(500, Set.of(), Map.of("HeartbeatEvent", "ERROR"))  // with per-event log levels
     .build();
 
 // Dispatcher
@@ -1541,6 +1559,7 @@ EventDispatcher dispatcher = EventDispatcherBuilder.create()
     .executor(executor)
     .handlerRegistry(registry)
     .loggable()
+    .defaultLogLevel("DEBUG")   // successful events log at DEBUG instead of INFO
     .build();
 ```
 
@@ -1553,7 +1572,8 @@ Lifecycle acknowledgment events are excluded from structured logs by default:
 ### Payload privacy (PII)
 
 The structured log includes the event payload (truncated to
-`max-payload-length`, 500 characters by default). Payloads are arbitrary event
+`max-payload-length`, 500 characters by default; `0` omits the payload entirely).
+Payloads are arbitrary event
 data and may contain personal or sensitive information. **The library does not
 mask fields** — it only truncates. To avoid writing sensitive data to logs:
 
@@ -1572,9 +1592,9 @@ event-flow:
         CustomerProfileEvent: ERROR
 ```
 
-### Per-Event Log Level Thresholds
+### Log Levels: Default and Per-Event
 
-By default, log level is determined by the outcome:
+By default, the log level is determined by the outcome:
 
 | Outcome | Default level |
 |---------|---------------|
@@ -1582,29 +1602,36 @@ By default, log level is determined by the outcome:
 | Partial success (some fail) | `WARN` |
 | All fail or exception | `ERROR` |
 
-With `logLevels` you can set a minimum log level threshold for specific event types. The value acts as a **suppression threshold** — only outcomes at or above it are logged.
-`TRACE` and `DEBUG` thresholds mean "no suppression": the entry is still emitted at
-its natural status-based level (the configured value does not raise it).
+**`default-level`** sets the level used for events without a per-event entry; **`log-levels`** overrides it for specific event types. Both accept the same values with combined semantics:
 
-| Threshold | ERROR outcome | WARN outcome | INFO outcome |
-|----------|:------------:|:------------:|:------------:|
+- `TRACE` / `DEBUG` — successful outcomes are emitted **at that level** instead of `INFO`, so they are only visible when the logger is configured accordingly;
+- `INFO` — natural outcome-based mapping (default);
+- `WARN` — suppresses successful outcomes (only warnings and errors are logged);
+- `ERROR` — suppresses successful and partial outcomes (only errors are logged).
+
+Warn and error outcomes are never downgraded below their natural level.
+
+| Configured level | ERROR outcome | WARN outcome | INFO outcome |
+|------------------|:------------:|:------------:|:------------:|
 | `ERROR`  | `log.error`  | suppressed   | suppressed   |
 | `WARN`   | `log.error`  | `log.warn`   | suppressed   |
 | `INFO`   | `log.error`  | `log.warn`   | `log.info`   |
+| `DEBUG`  | `log.error`  | `log.warn`   | `log.debug`  |
+| `TRACE`  | `log.error`  | `log.warn`   | `log.trace`  |
 
-**Example:** Suppress logging for a high-frequency heartbeat event, only show errors:
+**Example:** emit successful events at `DEBUG` by default, and only errors for a noisy heartbeat event:
 
 ```yaml
 event-flow:
   dispatcher:
     logging:
       enabled: true
+      default-level: DEBUG
       log-levels:
         HeartbeatEvent: ERROR
-        HealthCheckEvent: WARN
 ```
 
-In Spring Boot, these settings go into `event-flow.yml` or `application.yml`. When using the builder directly (without Spring), pass the map via `loggable(maxPayloadLength, excludedEvents, logLevels)`:
+In Spring Boot, these settings go into `event-flow.yml` or `application.yml`. When using the builder directly (without Spring), set the default via `defaultLogLevel(level)` (available on `EventDispatcherBuilder` and `SpringEventPublisherBuilder`) and pass the map via `loggable(maxPayloadLength, excludedEvents, logLevels)`:
 
 ```java
 Map<String, String> logLevels = Map.of(
@@ -1614,11 +1641,12 @@ Map<String, String> logLevels = Map.of(
 EventDispatcher dispatcher = EventDispatcherBuilder.create()
     .executor(executor)
     .handlerRegistry(registry)
-    .loggable(1024, Set.of(), logLevels)
+    .loggable(500, Set.of(), logLevels)
+    .defaultLogLevel("DEBUG")
     .build();
 ```
 
-Only `ERROR` and `WARN` are meaningful threshold values: `ERROR` logs only failures, `WARN` also logs partial successes. `INFO`, `DEBUG`, and `TRACE` all mean no suppression (default behavior). Keys may be the **payload simple class name** (e.g. `HeartbeatEvent`) or the **fully-qualified class name** (e.g. `io.example.HeartbeatEvent`) — the fully-qualified form disambiguates classes with the same simple name and is validated against the classpath at startup. If an event is wrapped in an `Envelope`, the payload class name is used, not the envelope type. Invalid entries (unknown fully-qualified class, malformed key, or unrecognized level) fail fast at startup with an `IllegalArgumentException` instead of being silently ignored.
+Keys may be the **payload simple class name** (e.g. `HeartbeatEvent`) or the **fully-qualified class name** (e.g. `io.example.HeartbeatEvent`) — the fully-qualified form disambiguates classes with the same simple name and is validated against the classpath at startup. The lookup walks the type hierarchy, so a level configured for a base event type also applies to its subclasses and proxied instances. If an event is wrapped in an `Envelope`, the payload class name is used, not the envelope type. Invalid entries (unknown fully-qualified class, malformed key, unrecognized level, or a negative `max-payload-length`) fail fast at startup with an `IllegalArgumentException` instead of being silently ignored.
 
 ## 📊 Interaction Diagrams
 

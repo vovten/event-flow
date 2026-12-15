@@ -1,12 +1,18 @@
 package io.github.vovten.eventflow.dispatcher;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.EventHandler;
 import io.github.vovten.eventflow.registry.EventHandlerRegistry;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.HashMap;
@@ -32,12 +38,23 @@ class EventDispatcherBuilderTest {
     private ExecutorService executorService;
     private EventHandlerRegistry handlerRegistry;
     private Map<Class<?>, List<EventHandler>> handlerMap;
+    private Logger loggingDispatcherLogger;
+    private ListAppender<ILoggingEvent> listAppender;
 
     @BeforeEach
     void setUp() {
         executorService = Executors.newSingleThreadExecutor();
         handlerMap = new HashMap<>();
         handlerRegistry = new MapBasedHandlerRegistry(handlerMap);
+        loggingDispatcherLogger = (Logger) LoggerFactory.getLogger(LoggingEventDispatcher.class);
+        listAppender = new ListAppender<>();
+        listAppender.start();
+        loggingDispatcherLogger.addAppender(listAppender);
+    }
+
+    @AfterEach
+    void tearDown() {
+        loggingDispatcherLogger.detachAppender(listAppender);
     }
 
     @Test
@@ -372,6 +389,62 @@ class EventDispatcherBuilderTest {
                         .transports(List.of())
                         .chain()
                         .build());
+    }
+
+    @Test
+    @DisplayName("Should enable logging when defaultLogLevel is set")
+    void shouldEnableLoggingWhenDefaultLogLevelIsSet() {
+        handlerMap.put(TestEvent.class, List.of(new TestEventHandler()));
+        EventDispatcher dispatcher = EventDispatcherBuilder.create()
+                .executor(executorService)
+                .handlerRegistry(handlerRegistry)
+                .transports(List.of())
+                .defaultLogLevel("INFO")
+                .build();
+
+        dispatcher.dispatch(new TestEvent("test-data")).join();
+
+        assertFalse(listAppender.list.isEmpty());
+        assertEquals(Level.INFO, listAppender.list.getFirst().getLevel());
+    }
+
+    @Test
+    @DisplayName("Should apply the configured default level")
+    void shouldApplyConfiguredDefaultLogLevel() {
+        handlerMap.put(TestEvent.class, List.of(new TestEventHandler()));
+        EventDispatcher successDispatcher = EventDispatcherBuilder.create()
+                .executor(executorService)
+                .handlerRegistry(handlerRegistry)
+                .transports(List.of())
+                .defaultLogLevel("ERROR")
+                .build();
+
+        successDispatcher.dispatch(new TestEvent("success")).join();
+        assertTrue(listAppender.list.isEmpty());
+
+        handlerMap.put(TestEvent.class, List.of((EventHandler) event -> {
+            throw new RuntimeException("boom");
+        }));
+        EventDispatcher failingDispatcher = EventDispatcherBuilder.create()
+                .executor(executorService)
+                .handlerRegistry(handlerRegistry)
+                .transports(List.of())
+                .defaultLogLevel("ERROR")
+                .build();
+
+        failingDispatcher.dispatch(new TestEvent("failure")).join();
+
+        assertFalse(listAppender.list.isEmpty());
+        assertEquals(Level.ERROR, listAppender.list.getFirst().getLevel());
+    }
+
+    @Test
+    @DisplayName("Should reject invalid default log level")
+    void shouldRejectInvalidDefaultLogLevel() {
+        assertThrows(IllegalArgumentException.class, () ->
+                EventDispatcherBuilder.create().defaultLogLevel("BANANA"));
+        assertThrows(IllegalArgumentException.class, () ->
+                EventDispatcherBuilder.create().defaultLogLevel(null));
     }
 
     /**

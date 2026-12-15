@@ -4,6 +4,7 @@ import io.github.vovten.eventflow.autoconfig.EventFlowProperties;
 import io.github.vovten.eventflow.autoconfig.transport.incoming.LocalQueueInTransportFactory;
 import io.github.vovten.eventflow.autoconfig.transport.incoming.KafkaInTransportFactory;
 import io.github.vovten.eventflow.dispatcher.EventDispatcher;
+import io.github.vovten.eventflow.dispatcher.LoggingEventDispatcher;
 import io.github.vovten.eventflow.registry.EventHandlerRegistry;
 import io.github.vovten.eventflow.registry.SpringEventSubscriberRegistry;
 import io.github.vovten.eventflow.serialization.EventSerializerFactory;
@@ -376,6 +377,69 @@ class DispatcherConfigurationTest {
             assertThatThrownBy(context::refresh)
                     .rootCause().isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("REJECT overload policy requires a concurrency limit");
+        }
+    }
+
+    @Test
+    @DisplayName("Should wrap dispatcher with LoggingEventDispatcher when logging is enabled")
+    void shouldWrapDispatcherWithLoggingEventDispatcher() {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            TestPropertySourceUtils.addInlinedPropertiesToEnvironment(context,
+                    "event-flow.enabled=true",
+                    "event-flow.dispatcher.enabled=true");
+            EventFlowProperties properties = new EventFlowProperties();
+            properties.getDispatcher().getLogging().setEnabled(true);
+            properties.getDispatcher().getLogging().setDefaultLevel("DEBUG");
+            EventFlowProperties.TransportConfig transportConfig = new EventFlowProperties.TransportConfig();
+            transportConfig.setName("local-queue");
+            transportConfig.setCapacity(1000);
+            properties.getDispatcher().getTransports().add(transportConfig);
+
+            context.registerBean(EventFlowProperties.class, () -> properties);
+            context.registerBean(DefaultLocalQueueProvider.class, () -> new DefaultLocalQueueProvider(1000));
+            context.registerBean("testDispatcherTransportFactoryLogging", LocalQueueInTransportFactory.class,
+                    () -> new LocalQueueInTransportFactory(context.getBean(DefaultLocalQueueProvider.class)));
+            context.registerBean("dispatcherExecutor", ExecutorService.class,
+                    () -> Executors.newFixedThreadPool(2));
+            context.registerBean("eventHandlerRegistry", EventHandlerRegistry.class,
+                    () -> new SpringEventSubscriberRegistry(context));
+            context.registerBean("serializerRegistrationComplete", Object.class, Object::new);
+            context.register(DispatcherConfiguration.class);
+            context.refresh();
+
+            assertThat(context.getBean(EventDispatcher.class)).isInstanceOf(LoggingEventDispatcher.class);
+        }
+    }
+
+    @Test
+    @DisplayName("Should fail the context startup when the configured default log level is invalid")
+    void shouldFailStartupWithInvalidDefaultLogLevel() {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            TestPropertySourceUtils.addInlinedPropertiesToEnvironment(context,
+                    "event-flow.enabled=true",
+                    "event-flow.dispatcher.enabled=true");
+            EventFlowProperties properties = new EventFlowProperties();
+            properties.getDispatcher().getLogging().setEnabled(true);
+            properties.getDispatcher().getLogging().setDefaultLevel("BANANA");
+            EventFlowProperties.TransportConfig transportConfig = new EventFlowProperties.TransportConfig();
+            transportConfig.setName("local-queue");
+            transportConfig.setCapacity(1000);
+            properties.getDispatcher().getTransports().add(transportConfig);
+
+            context.registerBean(EventFlowProperties.class, () -> properties);
+            context.registerBean(DefaultLocalQueueProvider.class, () -> new DefaultLocalQueueProvider(1000));
+            context.registerBean("testDispatcherTransportFactoryBadLevel", LocalQueueInTransportFactory.class,
+                    () -> new LocalQueueInTransportFactory(context.getBean(DefaultLocalQueueProvider.class)));
+            context.registerBean("dispatcherExecutor", ExecutorService.class,
+                    () -> Executors.newFixedThreadPool(2));
+            context.registerBean("eventHandlerRegistry", EventHandlerRegistry.class,
+                    () -> new SpringEventSubscriberRegistry(context));
+            context.registerBean("serializerRegistrationComplete", Object.class, Object::new);
+            context.register(DispatcherConfiguration.class);
+
+            assertThatThrownBy(context::refresh)
+                    .rootCause().isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("BANANA");
         }
     }
 }

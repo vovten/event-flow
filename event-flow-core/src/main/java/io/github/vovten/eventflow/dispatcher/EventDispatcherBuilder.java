@@ -3,6 +3,7 @@ package io.github.vovten.eventflow.dispatcher;
 import io.github.vovten.eventflow.registry.EventHandlerRegistry;
 import io.github.vovten.eventflow.retry.local.RetryDelayScheduler;
 import io.github.vovten.eventflow.transport.InTransport;
+import io.github.vovten.eventflow.util.EventLogUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -126,6 +127,7 @@ public final class EventDispatcherBuilder {
     private int logMaxPayloadLength = 500;
     private Set<String> logExcludedEventTypes = Collections.emptySet();
     private Map<String, String> logLevels = Collections.emptyMap();
+    private String logDefaultLevel = "INFO";
     private final List<DecoratorFunction> decorators = new ArrayList<>();
 
     private EventDispatcherBuilder() {
@@ -365,12 +367,12 @@ public final class EventDispatcherBuilder {
 
     /**
      * Enable logging decorator with custom max payload length, excluded event types,
-     * and per-event log level suppression thresholds.
+     * and per-event log levels.
      *
      * @param maxPayloadLength   maximum length of payload in log output
      * @param excludedEvents set of event simple class names to exclude from logging
-     * @param logLevels     per-event minimum log level threshold (payload simple class name → level);
-     *                      only ERROR and WARN suppress, other levels mean no suppression
+     * @param logLevels     per-event log level (payload simple class name → level),
+     *                      overriding the default level for matching events
      * @return this builder
      */
     public EventDispatcherBuilder loggable(int maxPayloadLength, Set<String> excludedEvents,
@@ -379,6 +381,32 @@ public final class EventDispatcherBuilder {
         this.logMaxPayloadLength = maxPayloadLength;
         this.logExcludedEventTypes = excludedEvents;
         this.logLevels = logLevels;
+        return this;
+    }
+
+    /**
+     * Set the default log level for events without a per-event {@code log-levels} entry.
+     * Calling this method also enables logging (same as {@link #loggable()}).
+     * <p>
+     * Combined semantics:
+     * <ul>
+     *   <li>{@code TRACE}/{@code DEBUG} — successful outcomes are emitted at this level
+     *       instead of {@code INFO}, so they are only visible when the logger allows it;</li>
+     *   <li>{@code INFO} — natural {@code INFO}/{@code WARN}/{@code ERROR} mapping (default);</li>
+     *   <li>{@code WARN} — suppresses successful outcomes;</li>
+     *   <li>{@code ERROR} — suppresses successful and partial outcomes.</li>
+     * </ul>
+     * Warn and error outcomes are never downgraded below their natural level.
+     *
+     * @param level one of {@code TRACE}, {@code DEBUG}, {@code INFO}, {@code WARN}, {@code ERROR}
+     * @return this builder
+     * @throws IllegalArgumentException if the level is {@code null} or not a known log level
+     * @since 2.0.0
+     */
+    public EventDispatcherBuilder defaultLogLevel(String level) {
+        EventLogUtils.validateLogLevelValue(level, "dispatcher builder");
+        this.logDefaultLevel = level;
+        this.loggable = true;
         return this;
     }
 
@@ -423,7 +451,7 @@ public final class EventDispatcherBuilder {
         // Apply logging decorator
         if (loggable) {
             dispatcher = new LoggingEventDispatcher(dispatcher, logMaxPayloadLength,
-                    logExcludedEventTypes, logLevels);
+                    logExcludedEventTypes, logLevels, logDefaultLevel);
             log.debug("Applied logging decorator with maxPayloadLength={}, excludedEvents={}",
                     logMaxPayloadLength, logExcludedEventTypes);
         }
