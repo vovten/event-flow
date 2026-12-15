@@ -173,9 +173,23 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
             return;
         }
         if (results != null && results.isDuplicate()) {
-            // The original in-flight delivery owns the final ack. Publishing a
-            // SuccessAck for the skipped duplicate would mark the event HANDLED
-            // before the original handler has actually completed.
+            // A duplicate result is only produced once the original in-flight
+            // delivery has completed successfully: IdempotentEventDispatcher
+            // returns duplicateView(previous), which maps an all-success outcome
+            // to HandlerResults.duplicate(). So the work is already done and the
+            // event is logically HANDLED.
+            //
+            // For a retry re-publication the duplicate must still be acked. The
+            // scheduler loop around a retried event only ends when the retry row
+            // is closed, which happens on a final ack; publishing nothing left the
+            // re-published copy silent, the ack timeout fired, the attempt budget
+            // burned and the event dead-lettered even though it had been handled.
+            // A plain (non-retry) duplicate keeps the old behaviour: the original
+            // delivery owns the final ack.
+            if (retryContext.explicit()) {
+                publishSuccessAck(event, originalService, retryContext);
+                return;
+            }
             log.debug("Skipping lifecycle ack for duplicate event: {}",
                     ((TraceableEvent) event).eventId());
             return;
@@ -397,7 +411,9 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
         }
         RetryKind retryKind = parseRetryKind(envelope.metadata().get(RetryMetadata.RETRY_KIND));
         int attempt = parseAttempt(envelope.metadata().get(RetryMetadata.ATTEMPT));
-        return new RetryContext(retryKind, attempt);
+        boolean explicit = StringUtils.isNotBlank(envelope.metadata().get(RetryMetadata.RETRY_KIND))
+                || StringUtils.isNotBlank(envelope.metadata().get(RetryMetadata.ATTEMPT));
+        return new RetryContext(retryKind, attempt, explicit);
     }
 
     private RetryKind parseRetryKind(String value) {
@@ -494,7 +510,17 @@ public final class EventLifecycleDispatcher implements EventDispatcher {
         origin.stop();
     }
 
-    private record RetryContext(RetryKind retryKind, int attempt) {
-        private static final RetryContext DEFAULT = new RetryContext(RetryKind.PROCESSING, 1);
+    /**
+     * Retry context extracted from the envelope metadata.
+     *
+     * @param retryKind the retry kind to echo into lifecycle acks
+     * @param attempt   the attempt number to echo into lifecycle acks
+     * @param explicit  whether the envelope actually carried retry metadata, i.e.
+     *                  this dispatch is a scheduled re-publication rather than an
+     *                  original delivery. {@link RetryContext#DEFAULT} is the
+     *                  implicit value used when the metadata is absent.
+     */
+    private record RetryContext(RetryKind retryKind, int attempt, boolean explicit) {
+        private static final RetryContext DEFAULT = new RetryContext(RetryKind.PROCESSING, 1, false);
     }
 }

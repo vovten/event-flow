@@ -32,8 +32,11 @@ import static io.github.vovten.eventflow.lifecycle.store.EventStatus.PUBLISHED;
  * A retry-aware handler coordinates {@code event_store} and {@code event_retry}
  * through the {@link LifecycleRepository}. It resolves the retry row for the
  * ack's retry context and ignores an ack whose attempt is older than the row's
- * current attempt. Acks that prove delivery clear the {@code DELIVERY} row,
- * even when the event status is already terminal.
+ * current attempt, with one deliberate exception: a {@link SuccessAck} is never
+ * discarded as stale, because success is terminal and monotone — after a crash
+ * the broker can redeliver the original message with {@code attempt = 1} while
+ * the retry row has already advanced. Acks that prove delivery clear the
+ * {@code DELIVERY} row, even when the event status is already terminal.
  * <p>
  * A status-only constructor without a retry store preserves the original
  * behaviour for integrations that do not enable durable retries.
@@ -233,9 +236,18 @@ public final class AckHandler implements EventSubscriber {
                     ack.originalEventId(), ack.eventType(), ack.retryKind());
             return;
         }
-        if (isStale(ack.originalEventId(), ack.retryKind(), ack.attempt(), ack.eventType())) {
-            return;
-        }
+        // A success acknowledgment is deliberately not stale-filtered. Success is
+        // terminal and monotone: once a handler has completed the work, the event
+        // is done, regardless of which attempt number produced the ack. The retry
+        // row may already have advanced past this attempt (the watchdog or a
+        // scheduler claim increments it before the re-publication round-trip
+        // completes), and a crash makes it worse: the consumer offset was never
+        // committed, so the broker redelivers the original message without retry
+        // metadata, i.e. with attempt 1, while the row already sits at attempt N.
+        // Dropping such an ack left the event ACCEPTED until the budget ran out and
+        // dead-lettered an event that had in fact been handled. Re-applying is safe
+        // because HANDLED is not accepted as a source status by any other
+        // transition, so a late success cannot be overwritten by a later failure.
         boolean applied = lifecycleRepository.tryOnHandled(ack.originalEventId(), ack.attempt());
         if (applied) {
             log.debug("Event {} handled on {} attempt {} ({})",

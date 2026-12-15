@@ -145,8 +145,8 @@ class JdbcLifecycleRepositoryAckBatchTest {
     }
 
     @Test
-    @DisplayName("Should filter a stale handled write for its retry kind")
-    void shouldFilterStaleHandledWrite() {
+    @DisplayName("Should apply a late success write for its retry kind")
+    void shouldApplyLateHandledWrite() {
         UUID processingEvent = saveEvent(EventStatus.PUBLISHED);
         UUID deliveryEvent = saveEvent(EventStatus.PUBLISHED);
         schedule(processingEvent, RetryKind.PROCESSING, 5);
@@ -156,11 +156,11 @@ class JdbcLifecycleRepositoryAckBatchTest {
                 handled(processingEvent, RetryKind.PROCESSING, 1),
                 handled(deliveryEvent, RetryKind.DELIVERY, 1)));
 
-        assertThat(applied).isZero();
-        assertThat(status(processingEvent)).isEqualTo(EventStatus.PUBLISHED);
-        assertThat(status(deliveryEvent)).isEqualTo(EventStatus.PUBLISHED);
-        assertThat(retryStore.find(processingEvent, RetryKind.PROCESSING)).isPresent();
-        assertThat(retryStore.find(deliveryEvent, RetryKind.DELIVERY)).isPresent();
+        assertThat(applied).isEqualTo(2);
+        assertThat(status(processingEvent)).isEqualTo(EventStatus.HANDLED);
+        assertThat(status(deliveryEvent)).isEqualTo(EventStatus.HANDLED);
+        assertThat(retryStore.find(processingEvent, RetryKind.PROCESSING)).isEmpty();
+        assertThat(retryStore.find(deliveryEvent, RetryKind.DELIVERY)).isEmpty();
     }
 
     @Test

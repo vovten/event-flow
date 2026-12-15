@@ -247,6 +247,11 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
      * change status, complete retry rows or seed a watchdog. A
      * {@link PublishedWrite} is never stale-filtered: its conditional
      * {@code NEW/FAILED -> PUBLISHED} transition already rejects late results.
+     * A {@link HandledWrite} is never stale-filtered either: success is terminal
+     * and monotone, the transition only accepts non-terminal source statuses and
+     * the attempt number of a success ack is not used, so a redelivered original
+     * that carries {@code attempt = 1} while the retry row already advanced must
+     * still be applied instead of dead-lettering a handled event.
      * <p>
      * Writes are grouped by type. {@code PublishedWrite}, {@code HandledWrite}
      * and {@code AcceptedWrite} converge regardless of their relative order for
@@ -298,6 +303,12 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
             throws SQLException {
         Map<RetryKind, Set<UUID>> eventIdsByKind = new EnumMap<>(RetryKind.class);
         for (AckWrite write : batch) {
+            if (write instanceof HandledWrite) {
+                // A success write is never stale-filtered (see below), so its
+                // retry attempts are needed neither for filtering nor for
+                // watchdog suppression.
+                continue;
+            }
             RetryKind kind = retryKindOf(write);
             if (kind == null) {
                 continue;
@@ -317,6 +328,16 @@ public final class JdbcLifecycleRepository implements LifecycleRepository {
         List<AckWrite> fresh = new ArrayList<>(batch.size());
         int stale = 0;
         for (AckWrite write : batch) {
+            if (write instanceof HandledWrite) {
+                // A success ack is never stale: HANDLED is terminal and monotone,
+                // and applyHandledWrites ignores the attempt number, so a success
+                // reported for an earlier attempt (a redelivered original after a
+                // crash carries attempt 1 while the row already advanced) must
+                // still be applied. Filtering it here dead-lettered events that
+                // had actually been handled.
+                fresh.add(write);
+                continue;
+            }
             RetryKind kind = retryKindOf(write);
             if (kind == null) {
                 fresh.add(write);
