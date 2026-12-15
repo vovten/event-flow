@@ -446,12 +446,18 @@ EventPublisher publisher = EventPublisherBuilder.create(internalChannel, externa
 | `withDecorator(fn)` | Add custom decorator to the publisher chain |
 | `build()` | Build the publisher |
 | `buildAndLog()` | Build the publisher and log the configuration |
-| `loggable()` | Enable structured logging (JSON, 1024 char payload limit) |
+
+Structured logging is configured on `SpringEventPublisherBuilder` (used by Spring Boot auto-configuration), which extends the builder above:
+
+| Method | Description |
+|--------|-------------|
+| `loggable()` | Enable structured logging (JSON, 500 char payload limit) |
 | `loggable(maxPayloadLength)` | Enable structured logging with custom payload truncation |
 | `loggable(maxPayloadLength, excludedEvents)` | Enable structured logging with event type exclusion |
-| `loggable(maxPayloadLength, excludedEvents, logLevels)` | Enable structured logging with per-event log level suppression thresholds |
+| `loggable(maxPayloadLength, excludedEvents, logLevels)` | Enable structured logging with per-event log levels |
+| `defaultLogLevel(level)` | Set the default log level for events without a per-event entry (also enables logging) |
 
-`SpringEventPublisherBuilder` (used by Spring Boot auto-configuration) additionally provides `defaultLogLevel(level)` — it sets the default log level for events without a per-event entry and also enables logging, with the same semantics as [`EventDispatcherBuilder.defaultLogLevel`](#eventdispatcher). See [Log Levels: Default and Per-Event](#log-levels-default-and-per-event).
+`defaultLogLevel(level)` has the same semantics as [`EventDispatcherBuilder.defaultLogLevel`](#eventdispatcher). See [Log Levels: Default and Per-Event](#log-levels-default-and-per-event).
 
 ### EventDispatcher
 
@@ -480,7 +486,7 @@ public interface EventDispatcher {
 | `withDecorator(fn)` | Add custom decorator |
 | `build()` | Build the dispatcher |
 | `buildAndLog()` | Build the dispatcher and log the configuration |
-| `loggable()` | Enable structured logging (JSON, 1024 char payload limit) |
+| `loggable()` | Enable structured logging (JSON, 500 char payload limit) |
 | `loggable(maxPayloadLength)` | Enable structured logging with custom payload truncation |
 | `loggable(maxPayloadLength, excludedEvents)` | Enable structured logging with event type exclusion |
 | `loggable(maxPayloadLength, excludedEvents, logLevels)` | Enable structured logging with per-event log levels |
@@ -1533,10 +1539,19 @@ Use `buildAndLog()` or the `loggable()` builder methods:
 ```java
 // Publisher
 EventPublisher publisher = EventPublisherBuilder.create(channel)
-    .loggable()                                    // defaults: 1024 char payload
-    .loggable(500)                                 // custom payload truncation
+    .loggable()                                    // defaults: 500 char payload
+    .build();
+
+EventPublisher truncated = EventPublisherBuilder.create(channel)
+    .loggable(1000)                                // custom payload truncation
+    .build();
+
+EventPublisher skipHeartbeat = EventPublisherBuilder.create(channel)
     .loggable(500, Set.of("HeartbeatEvent"))       // exclude noisy events
-    .loggable(500, Set.of(), Map.of("HeartbeatEvent", "ERROR"))  // with per-event log thresholds
+    .build();
+
+EventPublisher perEventLevels = EventPublisherBuilder.create(channel)
+    .loggable(500, Set.of(), Map.of("HeartbeatEvent", "ERROR"))  // with per-event log levels
     .build();
 
 // Dispatcher
@@ -1557,7 +1572,8 @@ Lifecycle acknowledgment events are excluded from structured logs by default:
 ### Payload privacy (PII)
 
 The structured log includes the event payload (truncated to
-`max-payload-length`, 500 characters by default). Payloads are arbitrary event
+`max-payload-length`, 500 characters by default; `0` omits the payload entirely).
+Payloads are arbitrary event
 data and may contain personal or sensitive information. **The library does not
 mask fields** — it only truncates. To avoid writing sensitive data to logs:
 
@@ -1625,12 +1641,12 @@ Map<String, String> logLevels = Map.of(
 EventDispatcher dispatcher = EventDispatcherBuilder.create()
     .executor(executor)
     .handlerRegistry(registry)
-    .loggable(1024, Set.of(), logLevels)
+    .loggable(500, Set.of(), logLevels)
     .defaultLogLevel("DEBUG")
     .build();
 ```
 
-Keys may be the **payload simple class name** (e.g. `HeartbeatEvent`) or the **fully-qualified class name** (e.g. `io.example.HeartbeatEvent`) — the fully-qualified form disambiguates classes with the same simple name and is validated against the classpath at startup. If an event is wrapped in an `Envelope`, the payload class name is used, not the envelope type. Invalid entries (unknown fully-qualified class, malformed key, or unrecognized level) fail fast at startup with an `IllegalArgumentException` instead of being silently ignored.
+Keys may be the **payload simple class name** (e.g. `HeartbeatEvent`) or the **fully-qualified class name** (e.g. `io.example.HeartbeatEvent`) — the fully-qualified form disambiguates classes with the same simple name and is validated against the classpath at startup. The lookup walks the type hierarchy, so a level configured for a base event type also applies to its subclasses and proxied instances. If an event is wrapped in an `Envelope`, the payload class name is used, not the envelope type. Invalid entries (unknown fully-qualified class, malformed key, unrecognized level, or a negative `max-payload-length`) fail fast at startup with an `IllegalArgumentException` instead of being silently ignored.
 
 ## 📊 Interaction Diagrams
 

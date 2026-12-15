@@ -119,6 +119,72 @@ class PublisherConfigurationTest {
     }
 
     @Test
+    @DisplayName("Should fail the context startup when the publisher default log level is invalid")
+    void shouldFailStartupWithInvalidDefaultLogLevel() {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            addInlinedPropertiesToEnvironment(context, "event-flow.enabled=true");
+            addInlinedPropertiesToEnvironment(context, "event-flow.publisher.enabled=true");
+            EventFlowProperties properties = new EventFlowProperties();
+            properties.getPublisher().getLogging().setEnabled(true);
+            properties.getPublisher().getLogging().setDefaultLevel("BANANA");
+            properties.getPublisher().setTransactional(false);
+
+            EventFlowProperties.ChannelConfig channelConfig = new EventFlowProperties.ChannelConfig();
+            channelConfig.setName("internal");
+            EventFlowProperties.TransportConfig transportConfig = new EventFlowProperties.TransportConfig();
+            transportConfig.setName("local-queue");
+            channelConfig.getTransports().add(transportConfig);
+            properties.getPublisher().getChannels().add(channelConfig);
+
+            context.registerBean(EventFlowProperties.class, () -> properties);
+            context.registerBean(DefaultLocalQueueProvider.class, () -> new DefaultLocalQueueProvider(1000));
+            context.registerBean("testOutgoingTransportFactory", LocalQueueOutTransportFactory.class,
+                    () -> new LocalQueueOutTransportFactory(context.getBean(DefaultLocalQueueProvider.class)));
+            context.registerBean(SerializerConfiguration.class, () -> new SerializerConfiguration(Map.of(), properties));
+            context.register(ChannelConfiguration.class);
+            context.register(PublisherConfiguration.class);
+
+            assertThatThrownBy(context::refresh)
+                    .rootCause().isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("BANANA");
+        }
+    }
+
+    @Test
+    @DisplayName("Should pass the configured default log level to the logging publisher decorator")
+    void shouldPassDefaultLogLevelToDecorator() {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            addInlinedPropertiesToEnvironment(context, "event-flow.enabled=true");
+            addInlinedPropertiesToEnvironment(context, "event-flow.publisher.enabled=true");
+            EventFlowProperties properties = new EventFlowProperties();
+            properties.getPublisher().getLogging().setEnabled(true);
+            properties.getPublisher().getLogging().setDefaultLevel("DEBUG");
+            properties.getPublisher().setTransactional(false);
+
+            EventFlowProperties.ChannelConfig channelConfig = new EventFlowProperties.ChannelConfig();
+            channelConfig.setName("internal");
+            EventFlowProperties.TransportConfig transportConfig = new EventFlowProperties.TransportConfig();
+            transportConfig.setName("local-queue");
+            channelConfig.getTransports().add(transportConfig);
+            properties.getPublisher().getChannels().add(channelConfig);
+
+            context.registerBean(EventFlowProperties.class, () -> properties);
+            context.registerBean(DefaultLocalQueueProvider.class, () -> new DefaultLocalQueueProvider(1000));
+            context.registerBean("testOutgoingTransportFactory", LocalQueueOutTransportFactory.class,
+                    () -> new LocalQueueOutTransportFactory(context.getBean(DefaultLocalQueueProvider.class)));
+            context.registerBean(SerializerConfiguration.class, () -> new SerializerConfiguration(Map.of(), properties));
+            context.register(ChannelConfiguration.class);
+            context.register(PublisherConfiguration.class);
+            context.refresh();
+
+            EventPublisher publisher = context.getBean(EventPublisher.class);
+
+            assertThat(publisher).isInstanceOf(LoggingEventPublisher.class);
+            assertThat(ReflectionTestUtils.getField(publisher, "defaultLevel")).hasToString("DEBUG");
+        }
+    }
+
+    @Test
     @DisplayName("Should not wrap publisher when logging is disabled")
     void shouldNotWrapPublisherWhenLoggingIsDisabled() {
         // given

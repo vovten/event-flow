@@ -16,14 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Per-event `log-levels` values `DEBUG` and `TRACE` now emit successful outcomes at that level instead of `INFO`. Previously they behaved like `INFO` (no suppression, natural level). `ERROR` and `WARN` threshold behaviour is unchanged.
-
-### Changed
-
 - The `PERSISTED` lifecycle publish-completion is now coalesced into the ack DB batcher as a `CompletedWrite`, joining the same JDBC batch and transaction as the acknowledgment transitions. Previously each completion ran its own transaction and WAL fsync on the store-updater executor, capping persisted-publish throughput well below the managed path. The event keeps its `UNDEFINED` status and the update stays unconditional (retry flag cleared, `error_details` reset, matched by `event_id` only), so there is no behavioural change — only the per-event commit disappears. Batching applies only when the ack batcher is wired (JDBC stores whose dialect returns reliable batch update counts); other stores keep the former direct per-event update.
 - Internal: `EventLifecyclePublisher` was decomposed into single-responsibility collaborators (`EventIdentity`, `PreparedEvent`, `EventPreparer`, `EventRegistrar`, `PublishOutcome*`, `StatusWriter`, `DeliveryRetryCoordinator`, `StoreUpdateExecutor`, `EventLifecyclePublisherConfig`). The facade is down to ~114 lines excluding javadoc and the retained constructor shims. **No public API or behavioural change** — all 11 public constructors and `EventLifecyclePublisherOptions` are kept. See [`docs/plans/event-lifecycle-publisher-refactoring.md`](docs/plans/event-lifecycle-publisher-refactoring.md).
 
 ### Fixed
 
+- Structured event logging can no longer fail a successful publish or dispatch. The log entry is built inside the `whenComplete` callback, where a thrown exception would have completed the caller's future exceptionally; logging errors are now caught and reported to stderr instead.
+- A negative `max-payload-length` is rejected at startup instead of failing later with a `StringIndexOutOfBoundsException` on the first truncated payload.
+- `log-levels` keys given as fully-qualified class names are now resolved with the thread context class loader, so application classes are found under Spring Boot DevTools restart class loaders and shared-library setups instead of being rejected as unknown at startup.
+- Per-event `log-levels` now also match superclasses and implemented interfaces of the payload type, so a level configured for a base event type applies to its subclasses and proxied instances.
 - `ManualRetryFlagBridge` no longer rolls back the event transition when the target retry row is already `IN_PROGRESS` on PostgreSQL. The bridge now checks for an existing row before inserting, so a duplicate-key error cannot abort the transaction that moves the event to `NEW`.
 - Lifecycle acknowledgment publication failures (a full local queue, a transport error or an all-failure result) are now logged at `ERROR` with the original event id, ack type and concrete failure details. Previously a lost `SuccessAck` could leave an event `ACCEPTED` without any diagnostic.
 

@@ -4,6 +4,8 @@ import io.github.vovten.eventflow.util.EventLogUtils.Outcome;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -85,5 +87,68 @@ class EventLogUtilsTest {
         assertThatThrownBy(() -> EventLogUtils.validateLogLevelValue(null, "test config"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("expected one of");
+    }
+
+    @Test
+    @DisplayName("Should reject a negative max payload length and accept zero")
+    void shouldValidateMaxPayloadLength() {
+        assertThat(EventLogUtils.validateMaxPayloadLength(0, "test config")).isZero();
+        assertThat(EventLogUtils.validateMaxPayloadLength(500, "test config")).isEqualTo(500);
+
+        assertThatThrownBy(() -> EventLogUtils.validateMaxPayloadLength(-1, "test config"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("-1")
+                .hasMessageContaining("test config");
+    }
+
+    @Test
+    @DisplayName("Should resolve a per-event level configured for a base type on a subclass")
+    void shouldFindLogLevelForSuperclass() {
+        Map<String, LogLevel> levels = Map.of(
+                BaseEvent.class.getName(), LogLevel.ERROR,
+                "BaseEvent", LogLevel.WARN);
+
+        assertThat(EventLogUtils.findLogLevel(levels, new ConcreteEvent())).isEqualTo(LogLevel.ERROR);
+        assertThat(EventLogUtils.findLogLevel(levels, new BaseEvent())).isEqualTo(LogLevel.ERROR);
+    }
+
+    @Test
+    @DisplayName("Should prefer the concrete type over its superclass")
+    void shouldPreferMostSpecificLogLevel() {
+        Map<String, LogLevel> levels = Map.of(
+                "BaseEvent", LogLevel.ERROR,
+                "ConcreteEvent", LogLevel.TRACE);
+
+        assertThat(EventLogUtils.findLogLevel(levels, new ConcreteEvent())).isEqualTo(LogLevel.TRACE);
+    }
+
+    @Test
+    @DisplayName("Should resolve a per-event level configured for an implemented interface")
+    void shouldFindLogLevelForInterface() {
+        Map<String, LogLevel> levels = Map.of("Marker", LogLevel.WARN);
+
+        assertThat(EventLogUtils.findLogLevel(levels, new MarkedEvent())).isEqualTo(LogLevel.WARN);
+    }
+
+    @Test
+    @DisplayName("Should return null when no entry matches the payload hierarchy")
+    void shouldReturnNullWhenNothingMatches() {
+        assertThat(EventLogUtils.findLogLevel(Map.of("Unrelated", LogLevel.ERROR),
+                new ConcreteEvent())).isNull();
+        assertThat(EventLogUtils.findLogLevel(Map.of(), new ConcreteEvent())).isNull();
+        assertThat(EventLogUtils.findLogLevel(null, new ConcreteEvent())).isNull();
+        assertThat(EventLogUtils.findLogLevel(Map.of("ConcreteEvent", LogLevel.ERROR), null)).isNull();
+    }
+
+    private static class BaseEvent {
+    }
+
+    private static final class ConcreteEvent extends BaseEvent {
+    }
+
+    private interface Marker {
+    }
+
+    private static final class MarkedEvent implements Marker {
     }
 }

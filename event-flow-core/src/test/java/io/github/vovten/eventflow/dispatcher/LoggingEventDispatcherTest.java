@@ -581,6 +581,27 @@ class LoggingEventDispatcherTest {
         }
     }
 
+    @Test
+    @DisplayName("Should not fail the dispatch future when building the log entry throws")
+    void shouldNotPropagateLoggingFailure() {
+        LoggingEventDispatcher underTest = new LoggingEventDispatcher(
+                new FixedResultsDispatcher(HandlerResults.of(List.of(HandlerResult.success("h1")))));
+
+        HandlerResults results = underTest.dispatch(Envelope.of(new ExplodingPayload())).join();
+
+        assertThat(results.isAllFailure()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Should reject a negative max payload length")
+    void shouldRejectNegativeMaxPayloadLength() {
+        assertThatThrownBy(() -> new LoggingEventDispatcher(
+                new FixedResultsDispatcher(HandlerResults.of(List.of(HandlerResult.success("h1")))),
+                -1, Collections.emptySet(), Collections.emptyMap(), "INFO"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("dispatcher logging config");
+    }
+
     private record TestTraceableEvent() implements TraceableEvent {
 
         @Override
@@ -609,7 +630,19 @@ class LoggingEventDispatcherTest {
         }
     }
 
+
     record TestPayload(String value) {}
+
+    /**
+     * Payload whose {@code toString()} fails, simulating any exception raised while the
+     * log entry is being built inside the completion callback.
+     */
+    record ExplodingPayload() {
+        @Override
+        public String toString() {
+            throw new IllegalStateException("payload rendering failed");
+        }
+    }
 
     @io.github.vovten.eventflow.event.annotation.Event()
     record TestAnnotatedEvent(long id) {}

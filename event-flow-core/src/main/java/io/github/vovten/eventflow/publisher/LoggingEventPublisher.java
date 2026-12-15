@@ -125,7 +125,8 @@ public final class LoggingEventPublisher implements EventPublisher {
                                  Set<String> excludedEvents, Map<String, String> logLevels,
                                  String defaultLevel) {
         this.origin = Objects.requireNonNull(origin, "origin must not be null");
-        this.maxPayloadLength = maxPayloadLength;
+        this.maxPayloadLength = EventLogUtils.validateMaxPayloadLength(maxPayloadLength,
+                "publisher logging config");
         this.excludedEvents = excludedEvents != null
                 ? Set.copyOf(excludedEvents) : Collections.emptySet();
         this.logLevels = EventLogUtils.parseLogLevels(logLevels, "publisher logging config");
@@ -139,7 +140,35 @@ public final class LoggingEventPublisher implements EventPublisher {
         }
         LogEventContext context = LogEventContext.capture();
         return origin.publish(event)
-                .whenComplete((result, error) -> logEvent(event, result, error, context));
+                .whenComplete((result, error) -> logSafely(event, result, error, context));
+    }
+
+    /**
+     * Log the completed publish operation without letting a logging failure affect the
+     * caller's future.
+     * <p>
+     * This runs inside a {@link CompletableFuture#whenComplete} callback, where a thrown
+     * exception would complete the returned future exceptionally and turn a successful
+     * publish into a failure. Logging is observability only, so any error raised while
+     * building or emitting the entry is caught and reported on stderr instead.
+     *
+     * @param event   the published event
+     * @param result  the send results, may be {@code null} when an error occurred
+     * @param error   the failure, or {@code null} on success
+     * @param context the caller-side logging context
+     */
+    private void logSafely(Event event, SendResults result, Throwable error, LogEventContext context) {
+        try {
+            logEvent(event, result, error, context);
+        } catch (RuntimeException e) {
+            logLoggingFailure(e);
+        }
+    }
+
+    private static void logLoggingFailure(RuntimeException e) {
+        // Deliberately not via SLF4J: the logger itself may be the failing component,
+        // and this must never throw out of a completion callback.
+        System.err.println("event-flow: failed to log a published event: " + e);
     }
 
     private boolean isExcluded(Event event) {

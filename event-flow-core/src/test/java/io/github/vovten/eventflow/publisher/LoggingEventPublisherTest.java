@@ -603,6 +603,27 @@ class LoggingEventPublisherTest {
         assertThat(listAppender.list).isEmpty();
     }
 
+    @Test
+    @DisplayName("Should not fail the publish future when building the log entry throws")
+    void shouldNotPropagateLoggingFailure() {
+        LoggingEventPublisher underTest = new LoggingEventPublisher(
+                e -> CompletableFuture.completedFuture(SendResults.of(List.of(SendResult.success("ch1")))));
+
+        SendResults results = underTest.publish(Envelope.of(new ExplodingPayload())).join();
+
+        assertThat(results.isAllFailure()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Should reject a negative max payload length")
+    void shouldRejectNegativeMaxPayloadLength() {
+        assertThatThrownBy(() -> new LoggingEventPublisher(
+                e -> CompletableFuture.completedFuture(SendResults.of(List.of(SendResult.success("ch1")))),
+                -1, Collections.emptySet(), Collections.emptyMap(), "INFO"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("publisher logging config");
+    }
+
     private JsonNode captureSingleLog() {
         assertThat(listAppender.list).isNotEmpty();
         String json = listAppender.list.getFirst().getFormattedMessage();
@@ -614,6 +635,17 @@ class LoggingEventPublisherTest {
     }
 
     record TestPayload(String value) {}
+
+    /**
+     * Payload whose {@code toString()} fails, simulating any exception raised while the
+     * log entry is being built inside the completion callback.
+     */
+    record ExplodingPayload() {
+        @Override
+        public String toString() {
+            throw new IllegalStateException("payload rendering failed");
+        }
+    }
 
     @io.github.vovten.eventflow.event.annotation.Event(channels = InternalEventChannel.class)
     record TestAnnotatedEvent(long id) {}

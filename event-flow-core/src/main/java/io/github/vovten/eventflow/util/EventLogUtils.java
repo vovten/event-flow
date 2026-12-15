@@ -4,7 +4,12 @@ import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.event.TraceableEvent;
 
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -112,13 +117,35 @@ public final class EventLogUtils {
         return Map.copyOf(parsed);
     }
 
+    /**
+     * Validate a configured {@code max-payload-length} at startup (fail-fast).
+     * <p>
+     * A negative value would otherwise only surface as a
+     * {@link StringIndexOutOfBoundsException} on the first truncated payload, so it is
+     * rejected while the decorator is constructed. {@code 0} is allowed and means that
+     * the payload is not included in the log entry.
+     *
+     * @param maxPayloadLength the configured maximum payload length
+     * @param context          human-readable description of the config source for exception messages
+     * @return the validated value
+     * @throws IllegalArgumentException when the value is negative
+     * @since 2.0.0
+     */
+    public static int validateMaxPayloadLength(int maxPayloadLength, String context) {
+        if (maxPayloadLength < 0) {
+            throw new IllegalArgumentException("Invalid max payload length " + maxPayloadLength
+                    + " in " + context + ": the value must not be negative");
+        }
+        return maxPayloadLength;
+    }
+
     private static void validateLogLevelKey(String key, String context) {
         if (key == null || key.isEmpty()) {
             throw new IllegalArgumentException("Invalid log-levels key in " + context + ": the key must not be empty");
         }
         if (key.contains(".")) {
             try {
-                Class.forName(key, false, EventLogUtils.class.getClassLoader());
+                Class.forName(key, false, classLoader());
             } catch (ClassNotFoundException e) {
                 throw new IllegalArgumentException("Unknown log-levels key '" + key + "' in " + context
                         + ": no class with that fully-qualified name was found", e);
@@ -135,22 +162,74 @@ public final class EventLogUtils {
     }
 
     /**
+     * Class loader used to resolve fully-qualified {@code log-levels} keys.
+     * <p>
+     * The thread context class loader is preferred, because the application classes
+     * (the ones a user configures) are usually visible only there — a framework class
+     * loader misses them in Spring Boot DevTools restart class loaders, shared-library
+     * setups or OSGi style environments, which would turn a valid key into a bogus
+     * startup failure. Falls back to this class' loader when no context loader is set.
+     *
+     * @return the class loader to resolve configuration keys with
+     */
+    private static ClassLoader classLoader() {
+        ClassLoader contextLoader = Thread.currentThread().getContextClassLoader();
+        return contextLoader != null ? contextLoader : EventLogUtils.class.getClassLoader();
+    }
+
+    /**
      * Resolve a configured log level for an event payload.
      * <p>
      * Keys may use either the fully-qualified or the simple class name. The fully-qualified
      * name wins when both are configured, because it is more specific.
+     * <p>
+     * The lookup walks the payload type hierarchy: the concrete class first, then its
+     * superclasses, then the implemented interfaces. Configuring a base event type therefore
+     * matches its subclasses (and proxied instances), which an exact-class match misses.
      *
      * @param logLevels the configured map (may be {@code null} or empty)
      * @param payload   the event payload
-     * @return the configured level name, or {@code null} when no entry matches
+     * @return the configured level, or {@code null} when no entry matches
      */
     public static LogLevel findLogLevel(Map<String, LogLevel> logLevels, Object payload) {
         if (logLevels == null || logLevels.isEmpty() || payload == null) {
             return null;
         }
-        Class<?> type = payload.getClass();
-        LogLevel level = logLevels.get(type.getName());
-        return level != null ? level : logLevels.get(type.getSimpleName());
+        for (Class<?> type : typeHierarchy(payload.getClass())) {
+            LogLevel level = logLevels.get(type.getName());
+            if (level == null && !type.getSimpleName().isEmpty()) {
+                level = logLevels.get(type.getSimpleName());
+            }
+            if (level != null) {
+                return level;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Collect the type hierarchy of a class: the class itself, its superclasses and all
+     * implemented interfaces, most specific first.
+     *
+     * @param type the class to walk
+     * @return the hierarchy, most specific type first
+     */
+    private static List<Class<?>> typeHierarchy(Class<?> type) {
+        List<Class<?>> hierarchy = new ArrayList<>();
+        Deque<Class<?>> pending = new ArrayDeque<>();
+        pending.add(type);
+        while (!pending.isEmpty()) {
+            Class<?> current = pending.poll();
+            if (current == null || hierarchy.contains(current)) {
+                continue;
+            }
+            hierarchy.add(current);
+            if (current.getSuperclass() != null) {
+                pending.add(current.getSuperclass());
+            }
+            pending.addAll(Arrays.asList(current.getInterfaces()));
+        }
+        return hierarchy;
     }
 
     /**
