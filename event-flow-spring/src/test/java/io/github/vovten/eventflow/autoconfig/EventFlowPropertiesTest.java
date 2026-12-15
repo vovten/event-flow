@@ -153,6 +153,27 @@ class EventFlowPropertiesTest {
     }
 
     @Test
+    @DisplayName("Should default logging default-level to INFO and bind custom values")
+    void shouldBindDefaultLogLevel() {
+        EventFlowProperties defaults = new EventFlowProperties();
+        assertThat(defaults.getPublisher().getLogging().getDefaultLevel()).isEqualTo("INFO");
+        assertThat(defaults.getDispatcher().getLogging().getDefaultLevel()).isEqualTo("INFO");
+
+        Map<String, String> properties = Map.of(
+                "event-flow.publisher.logging.default-level", "DEBUG",
+                "event-flow.dispatcher.logging.default-level", "WARN"
+        );
+        ConfigurationPropertySource source = new MapConfigurationPropertySource(properties);
+        Binder binder = new Binder(source);
+
+        EventFlowProperties bound = binder.bind("event-flow", EventFlowProperties.class)
+                .orElseGet(EventFlowProperties::new);
+
+        assertThat(bound.getPublisher().getLogging().getDefaultLevel()).isEqualTo("DEBUG");
+        assertThat(bound.getDispatcher().getLogging().getDefaultLevel()).isEqualTo("WARN");
+    }
+
+    @Test
     @DisplayName("Should bind custom publisher configuration")
     void shouldBindCustomPublisherConfiguration() {
         // given

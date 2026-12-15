@@ -426,6 +426,183 @@ class LoggingEventPublisherTest {
         assertThat(listAppender.list).isEmpty();
     }
 
+    @Test
+    @DisplayName("Should emit success at DEBUG when default level is DEBUG")
+    void shouldEmitSuccessAtDebugWhenDefaultLevelIsDebug() {
+        LoggingEventPublisher underTest = new LoggingEventPublisher(
+                e -> CompletableFuture.completedFuture(SendResults.of(List.of(
+                        SendResult.success("ch1")))),
+                1024, Collections.emptySet(), Collections.emptyMap(), "DEBUG");
+
+        Envelope<TestPayload> envelope = Envelope.of(new TestPayload("x"));
+        underTest.publish(envelope).join();
+
+        assertThat(listAppender.list).hasSize(1);
+        assertThat(listAppender.list.getFirst().getLevel()).isEqualTo(Level.DEBUG);
+    }
+
+    @Test
+    @DisplayName("Should emit success at TRACE when default level is TRACE")
+    void shouldEmitSuccessAtTraceWhenDefaultLevelIsTrace() {
+        logger.setLevel(Level.TRACE);
+        try {
+            LoggingEventPublisher underTest = new LoggingEventPublisher(
+                    e -> CompletableFuture.completedFuture(SendResults.of(List.of(
+                            SendResult.success("ch1")))),
+                    1024, Collections.emptySet(), Collections.emptyMap(), "TRACE");
+
+            Envelope<TestPayload> envelope = Envelope.of(new TestPayload("x"));
+            underTest.publish(envelope).join();
+
+            assertThat(listAppender.list).hasSize(1);
+            assertThat(listAppender.list.getFirst().getLevel()).isEqualTo(Level.TRACE);
+        } finally {
+            logger.setLevel(Level.DEBUG);
+        }
+    }
+
+    @Test
+    @DisplayName("Should suppress success when default level is WARN")
+    void shouldSuppressSuccessWhenDefaultLevelIsWarn() {
+        LoggingEventPublisher underTest = new LoggingEventPublisher(
+                e -> CompletableFuture.completedFuture(SendResults.of(List.of(
+                        SendResult.success("ch1")))),
+                1024, Collections.emptySet(), Collections.emptyMap(), "WARN");
+
+        Envelope<TestPayload> envelope = Envelope.of(new TestPayload("x"));
+        underTest.publish(envelope).join();
+
+        assertThat(listAppender.list).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Should log partial at WARN and failure at ERROR when default level is WARN")
+    void shouldLogPartialAndErrorWhenDefaultLevelIsWarn() {
+        LoggingEventPublisher partialPublisher = new LoggingEventPublisher(
+                e -> CompletableFuture.completedFuture(SendResults.of(List.of(
+                        SendResult.success("ch1"),
+                        SendResult.failure("ch2", "fail")))),
+                1024, Collections.emptySet(), Collections.emptyMap(), "WARN");
+        LoggingEventPublisher failingPublisher = new LoggingEventPublisher(
+                e -> CompletableFuture.completedFuture(SendResults.of(List.of(
+                        SendResult.failure("ch1", "timeout")))),
+                1024, Collections.emptySet(), Collections.emptyMap(), "WARN");
+
+        partialPublisher.publish(Envelope.of(new TestPayload("p"))).join();
+        failingPublisher.publish(Envelope.of(new TestPayload("f"))).join();
+
+        assertThat(listAppender.list).hasSize(2);
+        assertThat(listAppender.list.get(0).getLevel()).isEqualTo(Level.WARN);
+        assertThat(listAppender.list.get(1).getLevel()).isEqualTo(Level.ERROR);
+    }
+
+    @Test
+    @DisplayName("Should suppress success and partial when default level is ERROR")
+    void shouldSuppressSuccessAndPartialWhenDefaultLevelIsError() {
+        LoggingEventPublisher successPublisher = new LoggingEventPublisher(
+                e -> CompletableFuture.completedFuture(SendResults.of(List.of(
+                        SendResult.success("ch1")))),
+                1024, Collections.emptySet(), Collections.emptyMap(), "ERROR");
+        LoggingEventPublisher partialPublisher = new LoggingEventPublisher(
+                e -> CompletableFuture.completedFuture(SendResults.of(List.of(
+                        SendResult.success("ch1"),
+                        SendResult.failure("ch2", "fail")))),
+                1024, Collections.emptySet(), Collections.emptyMap(), "ERROR");
+        LoggingEventPublisher failingPublisher = new LoggingEventPublisher(
+                e -> CompletableFuture.completedFuture(SendResults.of(List.of(
+                        SendResult.failure("ch1", "timeout")))),
+                1024, Collections.emptySet(), Collections.emptyMap(), "ERROR");
+
+        successPublisher.publish(Envelope.of(new TestPayload("s"))).join();
+        partialPublisher.publish(Envelope.of(new TestPayload("p"))).join();
+        failingPublisher.publish(Envelope.of(new TestPayload("f"))).join();
+
+        assertThat(listAppender.list).hasSize(1);
+        assertThat(listAppender.list.getFirst().getLevel()).isEqualTo(Level.ERROR);
+    }
+
+    @Test
+    @DisplayName("Should not downgrade warn and error outcomes when default level is DEBUG")
+    void shouldNotDowngradeSeverityWhenDefaultLevelIsDebug() {
+        LoggingEventPublisher partialPublisher = new LoggingEventPublisher(
+                e -> CompletableFuture.completedFuture(SendResults.of(List.of(
+                        SendResult.success("ch1"),
+                        SendResult.failure("ch2", "fail")))),
+                1024, Collections.emptySet(), Collections.emptyMap(), "DEBUG");
+        LoggingEventPublisher failingPublisher = new LoggingEventPublisher(
+                e -> CompletableFuture.completedFuture(SendResults.of(List.of(
+                        SendResult.failure("ch1", "timeout")))),
+                1024, Collections.emptySet(), Collections.emptyMap(), "DEBUG");
+
+        partialPublisher.publish(Envelope.of(new TestPayload("p"))).join();
+        failingPublisher.publish(Envelope.of(new TestPayload("f"))).join();
+
+        assertThat(listAppender.list).hasSize(2);
+        assertThat(listAppender.list.get(0).getLevel()).isEqualTo(Level.WARN);
+        assertThat(listAppender.list.get(1).getLevel()).isEqualTo(Level.ERROR);
+    }
+
+    @Test
+    @DisplayName("Should prefer per-event level over default level")
+    void shouldPreferPerEventLevelOverDefaultLevel() {
+        Map<String, String> logLevels = Map.of("TestPayload", "INFO");
+        LoggingEventPublisher underTest = new LoggingEventPublisher(
+                e -> CompletableFuture.completedFuture(SendResults.of(List.of(
+                        SendResult.success("ch1")))),
+                1024, Collections.emptySet(), logLevels, "WARN");
+
+        Envelope<TestPayload> envelope = Envelope.of(new TestPayload("x"));
+        underTest.publish(envelope).join();
+
+        assertThat(listAppender.list).hasSize(1);
+        assertThat(listAppender.list.getFirst().getLevel()).isEqualTo(Level.INFO);
+    }
+
+    @Test
+    @DisplayName("Should reject invalid default level at construction")
+    void shouldRejectInvalidDefaultLevel() {
+        assertThatThrownBy(() -> new LoggingEventPublisher(
+                e -> CompletableFuture.completedFuture(SendResults.of(List.of(SendResult.success("ch1")))),
+                1024, Collections.emptySet(), Collections.emptyMap(), "BANANA"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("BANANA");
+    }
+
+    @Test
+    @DisplayName("Should not build a log entry when the logger level is disabled")
+    void shouldSkipEntryWhenLevelDisabled() {
+        Level original = logger.getLevel();
+        try {
+            logger.setLevel(Level.WARN);
+            LoggingEventPublisher underTest = new LoggingEventPublisher(
+                    e -> CompletableFuture.completedFuture(SendResults.of(List.of(SendResult.success("ch1")))),
+                    1024, Collections.emptySet(), Collections.emptyMap(), "DEBUG");
+
+            underTest.publish(Envelope.of(new TestPayload("x"))).join();
+
+            assertThat(listAppender.list).isEmpty();
+        } finally {
+            logger.setLevel(original);
+        }
+    }
+
+    @Test
+    @DisplayName("Should ignore external mutation of the log-levels map after construction")
+    void shouldSnapshotLogLevels() {
+        Map<String, String> logLevels = new HashMap<>();
+        logLevels.put("TestPayload", "ERROR");
+        LoggingEventPublisher underTest = new LoggingEventPublisher(
+                e -> CompletableFuture.completedFuture(SendResults.of(List.of(SendResult.success("ch1")))),
+                1024, Collections.emptySet(), logLevels);
+
+        logLevels.put("TestPayload", "TRACE");
+        logLevels.put("Other", "BANANA");
+
+        underTest.publish(Envelope.of(new TestPayload("x"))).join();
+
+        assertThat(listAppender.list).isEmpty();
+    }
+
     private JsonNode captureSingleLog() {
         assertThat(listAppender.list).isNotEmpty();
         String json = listAppender.list.getFirst().getFormattedMessage();

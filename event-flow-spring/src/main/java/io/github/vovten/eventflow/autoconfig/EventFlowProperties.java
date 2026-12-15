@@ -727,18 +727,33 @@ public class EventFlowProperties {
         private List<String> excludedEvents = new ArrayList<>(
                 List.of("AcceptedAck", "NoHandlerAck", "SuccessAck", "FailureAck"));
         /**
-         * Per-event minimum log level for suppressing low-severity entries.
+         * Per-event log level overriding {@link #defaultLevel} for matching event types.
          * Key: payload simple class name or fully-qualified class name (e.g., "HeartbeatEvent"
          * or "io.example.HeartbeatEvent"). Fully-qualified keys are validated at startup;
          * invalid entries fail fast with an IllegalArgumentException.
-         * Value: minimum level threshold; outcomes below it are skipped.
+         * Value: same semantics as {@link #defaultLevel}:
          *   - ERROR: log only failures
          *   - WARN:  log failures and partial success
-         *   - INFO/DEBUG/TRACE: no suppression (default)
-         * The entry is still emitted at its natural status-based level
-         * (INFO=success, WARN=partial, ERROR=failure); the value only filters it out.
+         *   - INFO:  natural status-based levels (INFO=success, WARN=partial, ERROR=failure)
+         *   - DEBUG/TRACE: emit successful outcomes at that level instead of INFO
+         * Warn and error outcomes are never downgraded below their natural level.
          */
         private Map<String, String> logLevels = new HashMap<>();
+        /**
+         * Default log level for events without a per-event {@code log-levels} entry.
+         * <p>
+         * Combined semantics:
+         * <ul>
+         *   <li>{@code TRACE}/{@code DEBUG} — successful outcomes are emitted at this level
+         *       instead of {@code INFO}, so they are only visible when the logger allows it;</li>
+         *   <li>{@code INFO} — natural {@code INFO}/{@code WARN}/{@code ERROR} mapping (default);</li>
+         *   <li>{@code WARN} — suppresses successful outcomes;</li>
+         *   <li>{@code ERROR} — suppresses successful and partial outcomes.</li>
+         * </ul>
+         * Warn and error outcomes are never downgraded below their natural level.
+         * Invalid values fail fast with an {@link IllegalArgumentException} at startup.
+         */
+        private String defaultLevel = "INFO";
 
         public boolean isEnabled() {
             return enabled;
@@ -770,6 +785,14 @@ public class EventFlowProperties {
 
         public void setLogLevels(Map<String, String> logLevels) {
             this.logLevels = logLevels;
+        }
+
+        public String getDefaultLevel() {
+            return defaultLevel;
+        }
+
+        public void setDefaultLevel(String defaultLevel) {
+            this.defaultLevel = defaultLevel;
         }
     }
 

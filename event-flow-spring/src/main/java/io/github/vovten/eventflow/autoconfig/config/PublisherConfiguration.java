@@ -277,7 +277,9 @@ public class PublisherConfiguration {
         var loggingConfig = publisherConfig.getLogging();
         if (loggingConfig.isEnabled()) {
             builder.loggable(loggingConfig.getMaxPayloadLength(),
-                    Set.copyOf(loggingConfig.getExcludedEvents()), loggingConfig.getLogLevels());
+                    Set.copyOf(loggingConfig.getExcludedEvents()),
+                    loggingConfig.getLogLevels())
+                    .defaultLogLevel(loggingConfig.getDefaultLevel());
         }
 
         // Apply lifecycle-aware publishing via the builder.

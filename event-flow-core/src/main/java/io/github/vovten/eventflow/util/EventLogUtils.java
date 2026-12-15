@@ -4,18 +4,16 @@ import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.event.TraceableEvent;
 
-import java.time.Instant;
-import java.util.Locale;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * Shared utility methods for structured event logging.
- * <p>
- * Contains methods used by both {@code LoggingEventPublisher} and
- * {@code LoggingEventDispatcher} to avoid code duplication when building
- * JSON-structured log entries for event operations.
+ * Shared utilities for structured event logging: log-level parsing and validation,
+ * the emission policy that maps an operation {@link Outcome} to a {@link LogLevel},
+ * payload/exclusion lookups, and JSON entry building helpers used by both
+ * {@code LoggingEventPublisher} and {@code LoggingEventDispatcher}.
  *
  * @author Vladimir Aleshkov
  * @since 1.2.0
@@ -27,18 +25,59 @@ public final class EventLogUtils {
      */
     private static final Pattern SIMPLE_CLASS_NAME = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*");
 
-    /**
-     * Accepted log level names. {@code TRACE}/{@code DEBUG} mean no suppression,
-     * only {@code ERROR} and {@code WARN} narrow the output.
-     */
-    private static final Set<String> VALID_LOG_LEVELS = Set.of("TRACE", "DEBUG", "INFO", "WARN", "ERROR");
-
     private EventLogUtils() {
         // utility class
     }
 
     /**
-     * Validate a {@code log-levels} configuration map at startup.
+     * Outcome of an event operation, used to resolve the emission level.
+     * <p>
+     * Replaces the former {@code isError}/{@code isWarn} flag pair: exactly one
+     * constant applies, so the "both true" ambiguity cannot arise.
+     *
+     * @since 2.0.0
+     */
+    public enum Outcome {
+        /**
+         * All handlers/transports succeeded — naturally emitted at {@link LogLevel#INFO}.
+         */
+        SUCCESS(LogLevel.INFO),
+        /**
+         * Some handlers/transports succeeded, some failed — naturally emitted at {@link LogLevel#WARN}.
+         */
+        PARTIAL(LogLevel.WARN),
+        /**
+         * Total failure or exception — naturally emitted at {@link LogLevel#ERROR}.
+         */
+        FAILURE(LogLevel.ERROR);
+
+        private final LogLevel naturalLevel;
+
+        Outcome(LogLevel naturalLevel) {
+            this.naturalLevel = naturalLevel;
+        }
+    }
+
+    /**
+     * Validate and parse a single log level name at startup (fail-fast).
+     *
+     * @param level   the level name; {@code null} is rejected
+     * @param context human-readable description of the config source for exception messages
+     * @return the parsed level
+     * @throws IllegalArgumentException when the level is {@code null} or not a known log level
+     * @since 2.0.0
+     */
+    public static LogLevel validateLogLevelValue(String level, String context) {
+        try {
+            return LogLevel.parse(level);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Invalid log level '" + level + "' in " + context
+                    + ": expected one of " + LogLevel.names(), e);
+        }
+    }
+
+    /**
+     * Validate a {@code log-levels} configuration map at startup and pre-parse its values.
      * <p>
      * Keys may be either a simple class name (no package, e.g. {@code "HeartbeatEvent"})
      * or a fully-qualified class name (e.g. {@code "io.example.HeartbeatEvent"}).
@@ -46,28 +85,31 @@ public final class EventLogUtils {
      * and rejected when no such class exists. Simple-name keys are only format-checked,
      * since their package is unknown.
      * <p>
-     * Values must be a known log level ({@code TRACE}, {@code DEBUG}, {@code INFO},
-     * {@code WARN}, {@code ERROR}).
+     * Values are validated via {@link #validateLogLevelValue(String, String)} and returned as
+     * an immutable parsed map, so the per-event lookups never re-parse a level name. Parsed
+     * levels follow the same emission semantics as the default level — see
+     * {@link #resolveEmissionLevel(Outcome, LogLevel)}.
      * <p>
      * Malformed entries are rejected with an {@link IllegalArgumentException} so that
      * misconfiguration fails fast at startup instead of silently never matching.
      *
      * @param logLevels the configured map (may be {@code null} or empty)
      * @param context   human-readable description of the config source for exception messages
+     * @return an immutable map of the same keys with parsed levels (never {@code null})
      * @throws IllegalArgumentException when any key or value is invalid
+     * @since 2.0.0
      */
-    public static void validateLogLevelConfig(Map<String, String> logLevels, String context) {
+    public static Map<String, LogLevel> parseLogLevels(Map<String, String> logLevels, String context) {
         if (logLevels == null || logLevels.isEmpty()) {
-            return;
+            return Map.of();
         }
+        Map<String, LogLevel> parsed = new HashMap<>(logLevels.size());
         for (Map.Entry<String, String> entry : logLevels.entrySet()) {
             validateLogLevelKey(entry.getKey(), context);
-            String level = entry.getValue();
-            if (level == null || !VALID_LOG_LEVELS.contains(level.toUpperCase(Locale.ROOT))) {
-                throw new IllegalArgumentException("Invalid log-levels value '" + level + "' for key '"
-                        + entry.getKey() + "' in " + context + ": expected one of " + VALID_LOG_LEVELS);
-            }
+            parsed.put(entry.getKey(),
+                    validateLogLevelValue(entry.getValue(), context + " for key '" + entry.getKey() + "'"));
         }
+        return Map.copyOf(parsed);
     }
 
     private static void validateLogLevelKey(String key, String context) {
@@ -102,13 +144,49 @@ public final class EventLogUtils {
      * @param payload   the event payload
      * @return the configured level name, or {@code null} when no entry matches
      */
-    public static String findLogLevel(Map<String, String> logLevels, Object payload) {
+    public static LogLevel findLogLevel(Map<String, LogLevel> logLevels, Object payload) {
         if (logLevels == null || logLevels.isEmpty() || payload == null) {
             return null;
         }
         Class<?> type = payload.getClass();
-        String level = logLevels.get(type.getName());
+        LogLevel level = logLevels.get(type.getName());
         return level != null ? level : logLevels.get(type.getSimpleName());
+    }
+
+    /**
+     * Resolve the level at which an outcome should be emitted under a configured level
+     * (the default level or a per-event {@code log-levels} entry).
+     * <p>
+     * Combined semantics:
+     * <ul>
+     *   <li>{@code TRACE}/{@code DEBUG} — successful outcomes are emitted at the
+     *       configured level instead of {@code INFO}, so they are only visible when
+     *       the logger is configured accordingly; warn/error outcomes keep their
+     *       natural level (severity is never downgraded).</li>
+     *   <li>{@code INFO} — natural behaviour: {@code INFO}/{@code WARN}/{@code ERROR}
+     *       by outcome (the default).</li>
+     *   <li>{@code WARN} — suppresses successful outcomes; warn/error are emitted
+     *       at their natural level.</li>
+     *   <li>{@code ERROR} — suppresses successful and warn outcomes; only errors
+     *       are emitted.</li>
+     * </ul>
+     *
+     * @param outcome         the outcome of the operation
+     * @param configuredLevel the effective configured level (default or per-event);
+     *                        {@code null} is treated as {@code INFO}
+     * @return the level to emit at, or {@code null} when the event must be suppressed
+     * @since 2.0.0
+     */
+    public static LogLevel resolveEmissionLevel(Outcome outcome, LogLevel configuredLevel) {
+        LogLevel effective = configuredLevel != null ? configuredLevel : LogLevel.INFO;
+        LogLevel natural = outcome.naturalLevel;
+        if (natural.ordinal() < effective.ordinal()) {
+            return null;
+        }
+        if (outcome == Outcome.SUCCESS && effective.ordinal() < LogLevel.INFO.ordinal()) {
+            return effective;
+        }
+        return natural;
     }
 
     /**
@@ -165,24 +243,20 @@ public final class EventLogUtils {
      * Append root-level context fields (traceId, spanId, deliveredFrom, @timestamp)
      * to the JSON builder.
      *
-     * @param jb            the JSON builder
-     * @param start         the start timestamp for @timestamp field
-     * @param traceId       trace ID from MDC (may be null)
-     * @param spanId        span ID from MDC (may be null)
-     * @param deliveredFrom source identifier from MDC (may be null)
+     * @param jb      the JSON builder
+     * @param context the caller-side logging context captured before the async operation
      */
-    public static void appendRootContext(JsonBuilder jb, Instant start,
-                                         String traceId, String spanId, String deliveredFrom) {
-        if (traceId != null) {
-            jb.appendString("traceId", traceId);
+    public static void appendRootContext(JsonBuilder jb, LogEventContext context) {
+        if (context.traceId() != null) {
+            jb.appendString("traceId", context.traceId());
         }
-        if (spanId != null) {
-            jb.appendString("spanId", spanId);
+        if (context.spanId() != null) {
+            jb.appendString("spanId", context.spanId());
         }
-        if (deliveredFrom != null) {
-            jb.appendString("deliveredFrom", deliveredFrom);
+        if (context.deliveredFrom() != null) {
+            jb.appendString("deliveredFrom", context.deliveredFrom());
         }
-        jb.appendString("@timestamp", start.toString());
+        jb.appendString("@timestamp", context.start().toString());
     }
 
     /**

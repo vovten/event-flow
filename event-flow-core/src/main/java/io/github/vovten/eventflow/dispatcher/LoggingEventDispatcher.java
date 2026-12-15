@@ -3,15 +3,14 @@ package io.github.vovten.eventflow.dispatcher;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.transport.AsyncEventConsumer;
 import io.github.vovten.eventflow.util.EventLogUtils;
+import io.github.vovten.eventflow.util.EventLogUtils.Outcome;
 import io.github.vovten.eventflow.util.JsonBuilder;
+import io.github.vovten.eventflow.util.LogEventContext;
+import io.github.vovten.eventflow.util.LogLevel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.slf4j.MDC;
 
-import java.time.Duration;
-import java.time.Instant;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -51,7 +50,8 @@ public final class LoggingEventDispatcher implements EventDispatcher {
     private final EventDispatcher origin;
     private final int maxPayloadLength;
     private final Set<String> excludedEvents;
-    private final Map<String, String> logLevels;
+    private final Map<String, LogLevel> logLevels;
+    private final LogLevel defaultLevel;
 
     /**
      * Create logging decorator with default settings.
@@ -60,7 +60,7 @@ public final class LoggingEventDispatcher implements EventDispatcher {
      * @throws NullPointerException if origin is null
      */
     public LoggingEventDispatcher(EventDispatcher origin) {
-        this(origin, 1024, Collections.emptySet(), Collections.emptyMap());
+        this(origin, 1024, Collections.emptySet(), Collections.emptyMap(), "INFO");
     }
 
     /**
@@ -71,7 +71,7 @@ public final class LoggingEventDispatcher implements EventDispatcher {
      * @throws NullPointerException if origin is null
      */
     public LoggingEventDispatcher(EventDispatcher origin, int maxPayloadLength) {
-        this(origin, maxPayloadLength, Collections.emptySet(), Collections.emptyMap());
+        this(origin, maxPayloadLength, Collections.emptySet(), Collections.emptyMap(), "INFO");
     }
 
     /**
@@ -83,7 +83,22 @@ public final class LoggingEventDispatcher implements EventDispatcher {
      * @throws NullPointerException if origin is null
      */
     public LoggingEventDispatcher(EventDispatcher origin, int maxPayloadLength, Set<String> excludedEvents) {
-        this(origin, maxPayloadLength, excludedEvents, Collections.emptyMap());
+        this(origin, maxPayloadLength, excludedEvents, Collections.emptyMap(), "INFO");
+    }
+
+    /**
+     * Create logging decorator with per-event log levels and the default level.
+     *
+     * @param origin             the delegate dispatcher to wrap
+     * @param maxPayloadLength   maximum length of payload in log output
+     * @param excludedEvents set of event simple class names to exclude from logging
+     * @param logLevels     per-event log level (payload simple class name → level),
+     *                      overriding {@code defaultLevel} for matching events
+     * @throws NullPointerException if origin is null
+     */
+    public LoggingEventDispatcher(EventDispatcher origin, int maxPayloadLength,
+                                  Set<String> excludedEvents, Map<String, String> logLevels) {
+        this(origin, maxPayloadLength, excludedEvents, logLevels, "INFO");
     }
 
     /**
@@ -92,17 +107,28 @@ public final class LoggingEventDispatcher implements EventDispatcher {
      * @param origin             the delegate dispatcher to wrap
      * @param maxPayloadLength   maximum length of payload in log output
      * @param excludedEvents set of event simple class names to exclude from logging
-     * @param logLevels     per-event minimum log level threshold (payload simple class name → level);
-     *                      only ERROR and WARN suppress, other levels mean no suppression
+     * @param logLevels     per-event log level (payload simple class name → level),
+     *                      overriding {@code defaultLevel} for matching events
+     * @param defaultLevel default log level for events without a per-event entry:
+     *                     {@code TRACE}/{@code DEBUG} emit successful outcomes at that level,
+     *                     {@code INFO} keeps the natural {@code INFO}/{@code WARN}/{@code ERROR}
+     *                     mapping, {@code WARN} suppresses successes, {@code ERROR} suppresses
+     *                     successes and partial outcomes
      * @throws NullPointerException if origin is null
+     * @throws IllegalArgumentException if {@code defaultLevel} is {@code null} or not a known
+     *                                  log level, or any {@code logLevels} value is not a known
+     *                                  log level
+     * @since 2.0.0
      */
     public LoggingEventDispatcher(EventDispatcher origin, int maxPayloadLength,
-                                  Set<String> excludedEvents, Map<String, String> logLevels) {
+                                  Set<String> excludedEvents, Map<String, String> logLevels,
+                                  String defaultLevel) {
         this.origin = Objects.requireNonNull(origin, "origin must not be null");
         this.maxPayloadLength = maxPayloadLength;
-        this.excludedEvents = Objects.requireNonNullElseGet(excludedEvents, Collections::emptySet);
-        this.logLevels = Objects.requireNonNullElseGet(logLevels, HashMap::new);
-        EventLogUtils.validateLogLevelConfig(this.logLevels, "dispatcher logging config");
+        this.excludedEvents = excludedEvents != null
+                ? Set.copyOf(excludedEvents) : Collections.emptySet();
+        this.logLevels = EventLogUtils.parseLogLevels(logLevels, "dispatcher logging config");
+        this.defaultLevel = EventLogUtils.validateLogLevelValue(defaultLevel, "dispatcher logging config");
     }
 
     @Override
@@ -115,15 +141,9 @@ public final class LoggingEventDispatcher implements EventDispatcher {
         if (isExcluded(event)) {
             return origin.dispatch(event, dispatchOrigin);
         }
-        Instant start = Instant.now();
-        String traceId = MDC.get("traceId");
-        String spanId = MDC.get("spanId");
-        String deliveredFrom = MDC.get("deliveredFrom");
+        LogEventContext context = LogEventContext.capture();
         return origin.dispatch(event, dispatchOrigin)
-                .whenComplete((results, error) -> {
-                    long durationMs = Duration.between(start, Instant.now()).toMillis();
-                    logEvent(event, results, error, durationMs, start, traceId, spanId, deliveredFrom);
-                });
+                .whenComplete((results, error) -> logEvent(event, results, error, context));
     }
 
     private boolean isExcluded(Event event) {
@@ -133,39 +153,41 @@ public final class LoggingEventDispatcher implements EventDispatcher {
         return EventLogUtils.isExcludedType(excludedEvents, EventLogUtils.extractPayload(event));
     }
 
-    private void logEvent(Event event, HandlerResults results, Throwable error,
-                          long durationMs, Instant start,
-                          String traceId, String spanId, String deliveredFrom) {
-        String entry = buildLogEntry(event, results, error, durationMs, start, traceId, spanId, deliveredFrom);
-        String overrideLevel = EventLogUtils.findLogLevel(logLevels, EventLogUtils.extractPayload(event));
-        boolean isError = error != null || (results != null && results.isAllFailure());
-        boolean isWarn = !isError && results != null && results.isPartialSuccess();
-
-        if (overrideLevel != null && !isLoggable(isError, isWarn, overrideLevel)) {
+    private void logEvent(Event event, HandlerResults results, Throwable error, LogEventContext context) {
+        LogLevel level = defineLogLevel(event, results, error);
+        if (level == null || !level.isEnabled(log)) {
             return;
         }
-        if (isError) {
-            log.error(entry);
-        } else if (isWarn) {
-            log.warn(entry);
-        } else {
-            log.info(entry);
-        }
+        level.emit(log, buildLogEntry(event, results, error, context));
     }
 
-    private static boolean isLoggable(boolean isError, boolean isWarn, String minLevel) {
-        int natural = isError ? 3 : isWarn ? 2 : 1;
-        int min = switch (minLevel.toUpperCase()) {
-            case "ERROR" -> 3;
-            case "WARN"  -> 2;
-            default      -> 1; // INFO, DEBUG, TRACE — log everything
-        };
-        return natural >= min;
+    /**
+     * Resolve the effective log level for an event outcome: the per-event
+     * {@code log-levels} entry when present, otherwise {@link #defaultLevel}.
+     *
+     * @param event   the dispatched event
+     * @param results the handler results, may be {@code null} when an error occurred
+     * @param error   the failure, or {@code null} on success
+     * @return the level to emit at, or {@code null} when the event must be suppressed
+     */
+    private LogLevel defineLogLevel(Event event, HandlerResults results, Throwable error) {
+        Outcome outcome = resolveOutcome(results, error);
+        LogLevel perEventLevel = EventLogUtils.findLogLevel(logLevels, EventLogUtils.extractPayload(event));
+        return EventLogUtils.resolveEmissionLevel(outcome, perEventLevel != null ? perEventLevel : defaultLevel);
+    }
+
+    private static Outcome resolveOutcome(HandlerResults results, Throwable error) {
+        if (error != null || (results != null && results.isAllFailure())) {
+            return Outcome.FAILURE;
+        }
+        if (results != null && results.isPartialSuccess()) {
+            return Outcome.PARTIAL;
+        }
+        return Outcome.SUCCESS;
     }
 
     private String buildLogEntry(Event event, HandlerResults results, Throwable error,
-                                  long durationMs, Instant start,
-                                  String traceId, String spanId, String deliveredFrom) {
+                                  LogEventContext context) {
         JsonBuilder jb = new JsonBuilder(256 + maxPayloadLength);
         jb.beginObject();
         jb.beginObject("event");
@@ -175,9 +197,9 @@ public final class LoggingEventDispatcher implements EventDispatcher {
         EventLogUtils.appendEnvelopeMetadata(jb, event);
         appendHandlerResults(jb, results);
         EventLogUtils.appendErrorInfo(jb, error);
-        jb.appendNumber("durationMs", durationMs);
+        jb.appendNumber("durationMs", context.elapsedMs());
         jb.endObject();
-        EventLogUtils.appendRootContext(jb, start, traceId, spanId, deliveredFrom);
+        EventLogUtils.appendRootContext(jb, context);
         jb.endObject();
         return jb.build();
     }

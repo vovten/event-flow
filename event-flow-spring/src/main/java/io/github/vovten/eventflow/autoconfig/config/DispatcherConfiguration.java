@@ -107,7 +107,8 @@ public class DispatcherConfiguration {
         if (loggingConfig.isEnabled()) {
             builder.loggable(loggingConfig.getMaxPayloadLength(),
                     Set.copyOf(loggingConfig.getExcludedEvents()),
-                    loggingConfig.getLogLevels());
+                    loggingConfig.getLogLevels())
+                    .defaultLogLevel(loggingConfig.getDefaultLevel());
         }
         EventDispatcher dispatcher = builder.build();
 
