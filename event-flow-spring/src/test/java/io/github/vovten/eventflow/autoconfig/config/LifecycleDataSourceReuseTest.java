@@ -2,8 +2,8 @@ package io.github.vovten.eventflow.autoconfig.config;
 
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.vovten.eventflow.autoconfig.EventFlowProperties;
-import io.github.vovten.eventflow.lifecycle.store.EventStore;
-import io.github.vovten.eventflow.lifecycle.store.StoredEvent;
+import io.github.vovten.eventflow.store.EventStore;
+import io.github.vovten.eventflow.store.StoredEvent;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;

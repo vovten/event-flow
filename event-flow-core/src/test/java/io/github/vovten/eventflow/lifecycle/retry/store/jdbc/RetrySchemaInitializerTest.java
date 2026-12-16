@@ -1,8 +1,8 @@
 package io.github.vovten.eventflow.lifecycle.retry.store.jdbc;
 
-import io.github.vovten.eventflow.lifecycle.store.db.UuidType;
-import io.github.vovten.eventflow.lifecycle.store.db.dialect.DatabaseDialect;
-import io.github.vovten.eventflow.lifecycle.store.db.dialect.SqlDialect;
+import io.github.vovten.eventflow.store.db.UuidType;
+import io.github.vovten.eventflow.store.db.dialect.DatabaseDialect;
+import io.github.vovten.eventflow.store.db.dialect.SqlDialect;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;

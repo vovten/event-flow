@@ -54,6 +54,7 @@ public class ArchitectureRulesTest {
     private static final String SERIALIZATION = BASE + "serialization..";
     private static final String REGISTRY = BASE + "registry..";
     private static final String RETRY = BASE + "retry..";
+    private static final String STORE = BASE + "store..";
     private static final String UTIL = BASE + "util..";
 
     /**
@@ -72,14 +73,18 @@ public class ArchitectureRulesTest {
             // abstraction visible from the event package.
             "event",
             Set.of("channel"),
-            // Known debt: the coordination layer. hard to shrink before *Write records move out of
-            // lifecycle.ack into a neutral store package.
+            // Known debt: the coordination layer. Still reaches into the persistence package for
+            // status transitions and stored-event snapshots.
             "lifecycle",
-            Set.of("channel", "dispatcher", "event", "publisher", "retry", "transport", "util"),
+            Set.of("channel", "dispatcher", "event", "publisher", "retry", "store", "transport", "util"),
             // Known debt: the publishing stack reaches into lifecycle and storage through the
             // transactional and outbox publishers.
             "publisher",
-            Set.of("channel", "event", "lifecycle", "serialization", "transport", "util"),
+            Set.of("channel", "event", "lifecycle", "serialization", "store", "transport", "util"),
+            // The persistence layer: stored-event snapshots, status transitions and schema support.
+            // It has no outgoing edges inside the library and must stay that way.
+            "store",
+            Set.of(),
             // Known debt: transport logging goes through util helpers.
             "transport",
             Set.of("event", "serialization", "util"));
@@ -137,6 +142,17 @@ public class ArchitectureRulesTest {
             noClasses().that().resideInAPackage(DISPATCHER)
                     .should().dependOnClassesThat().resideInAnyPackage(CHANNEL, PUBLISHER, LIFECYCLE, SERIALIZATION)
                     .because("dispatch consumes events and returns ack results; publication is the caller's job");
+
+    /**
+     * {@code store} is the persistence leaf: it must not reach into routing, lifecycle coordination,
+     * dispatching or publishing. Anything that needs the store depends on it, never the reverse.
+     */
+    @ArchTest
+    static final ArchRule store_stays_a_leaf =
+            noClasses().that().resideInAPackage(STORE)
+                    .should().dependOnClassesThat().resideInAnyPackage(
+                            CHANNEL, LIFECYCLE, PUBLISHER, DISPATCHER, TRANSPORT, SERIALIZATION, REGISTRY, RETRY, UTIL)
+                    .because("the persistence layer must not know who publishes, dispatches or retries");
 
     /**
      * {@code util} is a helper package. It may lean on events and serialization but must not pull
@@ -199,6 +215,12 @@ public class ArchitectureRulesTest {
      */
     @ArchTest
     static final ArchRule transport_edges_are_frozen = freezeEdges("transport");
+
+    /**
+     * The {@code store} package must not grow new outgoing dependencies.
+     */
+    @ArchTest
+    static final ArchRule store_edges_are_frozen = freezeEdges("store");
 
     // ------------------------------------------------------------------- helper
 

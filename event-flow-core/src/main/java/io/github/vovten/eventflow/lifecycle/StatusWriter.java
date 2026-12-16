@@ -3,8 +3,8 @@ package io.github.vovten.eventflow.lifecycle;
 import io.github.vovten.eventflow.lifecycle.ack.AckWriteBatcher;
 import io.github.vovten.eventflow.lifecycle.ack.CompletedWrite;
 import io.github.vovten.eventflow.lifecycle.ack.PublishedWrite;
-import io.github.vovten.eventflow.lifecycle.store.EventStatus;
-import io.github.vovten.eventflow.lifecycle.store.EventStore;
+import io.github.vovten.eventflow.store.EventStatus;
+import io.github.vovten.eventflow.store.EventStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 

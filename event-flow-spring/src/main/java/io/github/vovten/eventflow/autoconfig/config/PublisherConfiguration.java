@@ -14,7 +14,7 @@ import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisherOptions;
 import io.github.vovten.eventflow.lifecycle.LifecycleResolver;
 import io.github.vovten.eventflow.lifecycle.ack.AckWriteBatcher;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
-import io.github.vovten.eventflow.lifecycle.store.EventStore;
+import io.github.vovten.eventflow.store.EventStore;
 import io.github.vovten.eventflow.util.BlockingTaskExecutor;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.commons.lang3.StringUtils;

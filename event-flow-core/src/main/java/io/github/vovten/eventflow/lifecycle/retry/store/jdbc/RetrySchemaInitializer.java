@@ -1,8 +1,8 @@
 package io.github.vovten.eventflow.lifecycle.retry.store.jdbc;
 
-import io.github.vovten.eventflow.lifecycle.store.db.SchemaSupport;
-import io.github.vovten.eventflow.lifecycle.store.db.UuidType;
-import io.github.vovten.eventflow.lifecycle.store.db.dialect.SqlDialect;
+import io.github.vovten.eventflow.store.db.SchemaSupport;
+import io.github.vovten.eventflow.store.db.UuidType;
+import io.github.vovten.eventflow.store.db.dialect.SqlDialect;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 

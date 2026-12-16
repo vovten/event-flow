@@ -2,9 +2,9 @@ package io.github.vovten.eventflow.lifecycle;
 
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryReason;
-import io.github.vovten.eventflow.lifecycle.store.EventStatus;
-import io.github.vovten.eventflow.lifecycle.store.InMemoryEventStore;
-import io.github.vovten.eventflow.lifecycle.store.StoredEvent;
+import io.github.vovten.eventflow.store.EventStatus;
+import io.github.vovten.eventflow.store.InMemoryEventStore;
+import io.github.vovten.eventflow.store.StoredEvent;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 

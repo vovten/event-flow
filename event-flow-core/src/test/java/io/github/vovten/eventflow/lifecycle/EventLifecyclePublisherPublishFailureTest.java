@@ -2,8 +2,8 @@ package io.github.vovten.eventflow.lifecycle;
 
 import io.github.vovten.eventflow.event.EventLifecycle;
 import io.github.vovten.eventflow.event.Event;
-import io.github.vovten.eventflow.lifecycle.store.EventStatus;
-import io.github.vovten.eventflow.lifecycle.store.InMemoryEventStore;
+import io.github.vovten.eventflow.store.EventStatus;
+import io.github.vovten.eventflow.store.InMemoryEventStore;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.publisher.PublishFailure;
 import io.github.vovten.eventflow.publisher.PublishFailureListener;

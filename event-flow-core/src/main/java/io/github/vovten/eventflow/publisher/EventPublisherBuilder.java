@@ -7,7 +7,7 @@ import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisherOptions;
 import io.github.vovten.eventflow.lifecycle.LifecycleResolver;
 import io.github.vovten.eventflow.lifecycle.ack.AckWriteBatcher;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
-import io.github.vovten.eventflow.lifecycle.store.EventStore;
+import io.github.vovten.eventflow.store.EventStore;
 import io.github.vovten.eventflow.publisher.transaction.TransactionSupport;
 import io.github.vovten.eventflow.util.DbExecutors;
 import org.slf4j.Logger;

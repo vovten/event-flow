@@ -1,9 +1,9 @@
 package io.github.vovten.eventflow.lifecycle.retry;
 
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
-import io.github.vovten.eventflow.lifecycle.store.EventStatus;
-import io.github.vovten.eventflow.lifecycle.store.EventStore;
-import io.github.vovten.eventflow.lifecycle.store.StoredEvent;
+import io.github.vovten.eventflow.store.EventStatus;
+import io.github.vovten.eventflow.store.EventStore;
+import io.github.vovten.eventflow.store.StoredEvent;
 import io.github.vovten.eventflow.retry.RetryKind;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;

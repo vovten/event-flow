@@ -3,7 +3,7 @@ package io.github.vovten.eventflow.lifecycle;
 import io.github.vovten.eventflow.event.EventLifecycle;
 import io.github.vovten.eventflow.test.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
-import io.github.vovten.eventflow.lifecycle.store.EventStore;
+import io.github.vovten.eventflow.store.EventStore;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.transport.SendResult;
 import io.github.vovten.eventflow.transport.SendResults;

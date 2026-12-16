@@ -4,7 +4,7 @@ import io.github.vovten.eventflow.EventSubscriber;
 import io.github.vovten.eventflow.support.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
-import io.github.vovten.eventflow.lifecycle.store.InMemoryEventStore;
+import io.github.vovten.eventflow.store.InMemoryEventStore;
 import io.github.vovten.eventflow.dispatcher.EventDispatcher;
 import io.github.vovten.eventflow.dispatcher.UnifiedEventDispatcher;
 import io.github.vovten.eventflow.registry.EventSubscriberRegistry;

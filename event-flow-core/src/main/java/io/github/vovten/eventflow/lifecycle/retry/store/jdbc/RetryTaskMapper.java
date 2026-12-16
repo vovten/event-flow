@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.lifecycle.retry.store.jdbc;
 
-import io.github.vovten.eventflow.lifecycle.store.db.UuidType;
+import io.github.vovten.eventflow.store.db.UuidType;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryReason;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryState;
 import io.github.vovten.eventflow.lifecycle.retry.store.RetryTask;

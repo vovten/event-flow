@@ -4,8 +4,8 @@ import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository
 import io.github.vovten.eventflow.EventSubscriber;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.lifecycle.retry.store.EventRetryStore;
-import io.github.vovten.eventflow.lifecycle.store.EventStatus;
-import io.github.vovten.eventflow.lifecycle.store.EventStore;
+import io.github.vovten.eventflow.store.EventStatus;
+import io.github.vovten.eventflow.store.EventStore;
 import io.github.vovten.eventflow.retry.RetryKind;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
@@ -18,12 +18,12 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
-import static io.github.vovten.eventflow.lifecycle.store.EventStatus.ACCEPTED;
-import static io.github.vovten.eventflow.lifecycle.store.EventStatus.DEAD;
-import static io.github.vovten.eventflow.lifecycle.store.EventStatus.FAILED;
-import static io.github.vovten.eventflow.lifecycle.store.EventStatus.HANDLED;
-import static io.github.vovten.eventflow.lifecycle.store.EventStatus.NEW;
-import static io.github.vovten.eventflow.lifecycle.store.EventStatus.PUBLISHED;
+import static io.github.vovten.eventflow.store.EventStatus.ACCEPTED;
+import static io.github.vovten.eventflow.store.EventStatus.DEAD;
+import static io.github.vovten.eventflow.store.EventStatus.FAILED;
+import static io.github.vovten.eventflow.store.EventStatus.HANDLED;
+import static io.github.vovten.eventflow.store.EventStatus.NEW;
+import static io.github.vovten.eventflow.store.EventStatus.PUBLISHED;
 
 /**
  * Processes acknowledgment events ({@link AcceptedAck}, {@link NoHandlerAck},

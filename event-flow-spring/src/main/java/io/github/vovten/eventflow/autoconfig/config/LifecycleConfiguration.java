@@ -24,9 +24,9 @@ import io.github.vovten.eventflow.lifecycle.retry.repository.jdbc.JdbcLifecycleR
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.publisher.PersistOnlyEventPublisher;
 import io.github.vovten.eventflow.lifecycle.EventCleanupScheduler;
-import io.github.vovten.eventflow.lifecycle.store.EventStore;
-import io.github.vovten.eventflow.lifecycle.store.InMemoryEventStore;
-import io.github.vovten.eventflow.lifecycle.store.db.JdbcEventStore;
+import io.github.vovten.eventflow.store.EventStore;
+import io.github.vovten.eventflow.store.InMemoryEventStore;
+import io.github.vovten.eventflow.store.db.JdbcEventStore;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -57,7 +57,7 @@ import java.util.UUID;
  * <p>
  * Built-in store types:
  * <ul>
- *   <li>{@code "db"} — {@link io.github.vovten.eventflow.lifecycle.store.db.JdbcEventStore} (requires DataSource, schema auto-init)</li>
+ *   <li>{@code "db"} — {@link io.github.vovten.eventflow.store.db.JdbcEventStore} (requires DataSource, schema auto-init)</li>
  *   <li>{@code "in-memory"} — {@link InMemoryEventStore} (non-persistent, for testing)</li>
  * </ul>
  * <p>

@@ -4,8 +4,8 @@ import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.event.TraceableEvent;
-import io.github.vovten.eventflow.lifecycle.store.EventStatus;
-import io.github.vovten.eventflow.lifecycle.store.StoredEvent;
+import io.github.vovten.eventflow.store.EventStatus;
+import io.github.vovten.eventflow.store.StoredEvent;
 import io.github.vovten.eventflow.util.EventUtils;
 
 import java.util.List;

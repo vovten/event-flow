@@ -18,7 +18,7 @@ public enum EventLifecycle {
     NONE,
 
     /**
-     * The event is persisted with status {@link io.github.vovten.eventflow.lifecycle.store.EventStatus#UNDEFINED}
+     * The event is persisted with status {@link io.github.vovten.eventflow.store.EventStatus#UNDEFINED}
      * but no lifecycle tracking is performed. The event record is stored for reference
      * without any status transitions or retry capability.
      */
@@ -26,7 +26,7 @@ public enum EventLifecycle {
 
     /**
      * Full lifecycle tracking. The event is persisted with status
-     * {@link io.github.vovten.eventflow.lifecycle.store.EventStatus#NEW} and publication status is tracked
+     * {@link io.github.vovten.eventflow.store.EventStatus#NEW} and publication status is tracked
      * ({@code NEW → PUBLISHED / FAILED}). When handled by a dispatcher, acknowledgment events
      * ({@code SuccessAck} / {@code FailureAck}) are generated,
      * enabling end-to-end tracking ({@code NEW → PUBLISHED → HANDLED / FAILED}).
