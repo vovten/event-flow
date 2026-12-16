@@ -9,10 +9,16 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Persistent storage for event lifecycle tracking.
+ * Persistence layer for events.
  * <p>
- * Implementations store serialized events and track their status as they
- * flow through the publish → dispatch → handle lifecycle.
+ * An implementation stores the serialized event together with the bookkeeping the
+ * library needs to keep it: its current status, retry counters and timestamps.
+ * <p>
+ * This is the bottom of the stack. The package depends on no other library package:
+ * callers reach down into the store, never the other way around. The {@code lifecycle}
+ * layer happens to be the main caller today, which is why the stored data includes a
+ * status field — but tracking a state machine is not what the store is for, and a
+ * different caller could store events without ever using statuses.
  * <p>
  * The store is used on the <b>publisher side</b>:
  * <ul>

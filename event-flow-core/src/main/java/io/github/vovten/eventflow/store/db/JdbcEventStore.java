@@ -29,7 +29,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * Automatic schema initialization can be disabled via the
  * {@link #JdbcEventStore(DataSource, String, boolean)} constructor.
  * Dialect-specific DDL scripts are available as classpath resources at
- * {@code io/github/vovten/eventflow/lifecycle/store/db/event-store-&lt;dialect&gt;.sql}.
+ * {@code io/github/vovten/eventflow/store/db/event-store-&lt;dialect&gt;.sql}.
  * <p>
  * The {@code event_id} and {@code process_id} column types adapt to the database:
  * <ul>

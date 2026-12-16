@@ -3,9 +3,11 @@ package io.github.vovten.eventflow.store;
 import java.util.Arrays;
 
 /**
- * Status of an event in the event store lifecycle.
+ * Status of a stored event under lifecycle tracking.
  * <p>
- * Flow:
+ * A status is only meaningful when the event is tracked — see
+ * {@link #UNDEFINED} for the untracked case. The store treats it as an opaque
+ * field; the transitions below are driven by the {@code lifecycle} layer.
  * <pre>
  * PERSISTED:                         UNDEFINED (terminal, no tracking)
  *

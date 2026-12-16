@@ -858,7 +858,7 @@ ignored. `HANDLED` and `DEAD` are terminal for acks; only an explicit
 The single `event_retry` table is keyed by `(event_id, retry_kind)`. It is created
 together with the event store when schema initialization is enabled
 (`auto-init-schema=true`); otherwise apply the shipped DDL script
-`io/github/vovten/eventflow/lifecycle/store/db/event-retry-<dialect>.sql`
+`io/github/vovten/eventflow/retry/store/jdbc/event-retry-<dialect>.sql`
 manually. PostgreSQL version:
 
 ```sql
@@ -1077,7 +1077,7 @@ the first place, so the scheduler deletes only `HANDLED` / `UNDEFINED`.
 
 The `EventStore` interface has two built-in implementations:
 
-- **`JdbcEventStore`** — production grade, backed by a relational database. Schema auto-initialization is disabled by default (`auto-init-schema: false`); enable it for development, or manage DDL via a migration tool — dialect-specific scripts are shipped at `io/github/vovten/eventflow/lifecycle/store/db/event-store-<dialect>.sql` (and `event-retry-<dialect>.sql` for the retry table).
+- **`JdbcEventStore`** — production grade, backed by a relational database. Schema auto-initialization is disabled by default (`auto-init-schema: false`); enable it for development, or manage DDL via a migration tool — dialect-specific scripts are shipped at `io/github/vovten/eventflow/store/db/event-store-<dialect>.sql` (and `io/github/vovten/eventflow/retry/store/jdbc/event-retry-<dialect>.sql` for the retry table).
 - **`InMemoryEventStore`** — `ConcurrentHashMap`-backed, for testing and single-JVM scenarios where persistence is not needed.
 
 You can also implement `EventStore` with your own backend (Redis, MongoDB, etc.) and configure it via `store.type`.
