@@ -1,9 +1,7 @@
 package io.github.vovten.eventflow.publisher;
 
-import io.github.vovten.eventflow.event.DefaultEventBuilder;
 import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
-import io.github.vovten.eventflow.event.EventBuilder;
 import io.github.vovten.eventflow.transport.SendResults;
 
 import java.util.UUID;

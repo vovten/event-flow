@@ -68,15 +68,16 @@ public class ArchitectureRulesTest {
             // Top-level facade interfaces (EventHandler, EventListener, EventSubscriber).
             "",
             Set.of("dispatcher", "event", "retry"),
-            // Known debt: DefaultEventBuilder and EventBuilder orchestrate publishing, so they pull
-            // the whole stack in. Moving them to a config package removes three of these edges.
+            // Known debt: Envelope's default lifecycle() resolution and EventMetadataResolver's
+            // annotation scan pull lifecycle in from a package that should be a leaf.
             "event",
-            Set.of("channel", "lifecycle", "publisher", "transport"),
+            Set.of("channel", "lifecycle"),
             // Known debt: the coordination layer. hard to shrink before *Write records move out of
             // lifecycle.ack into a neutral store package.
             "lifecycle",
             Set.of("channel", "dispatcher", "event", "publisher", "retry", "transport", "util"),
-            // Known debt: the publishing stack still reaches into lifecycle and storage.
+            // Known debt: the publishing stack reaches into lifecycle and storage through the
+            // transactional and outbox publishers.
             "publisher",
             Set.of("channel", "event", "lifecycle", "serialization", "transport", "util"),
             // Known debt: transport logging goes through util helpers.

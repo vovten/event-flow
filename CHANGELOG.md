@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Package reorganization (refactor!)** — internal/public packages were reorganized for clarity. Update imports:
   - `io.github.vovten.eventflow.retry.*` → `io.github.vovten.eventflow.retry.policy.*` / `io.github.vovten.eventflow.retry.local.*`
   - `io.github.vovten.eventflow.lifecycle.*Ack*`, `AckHandler`, `AckHandlerOptions` → `io.github.vovten.eventflow.lifecycle.ack.*`
+  - `io.github.vovten.eventflow.event.EventBuilder`, `io.github.vovten.eventflow.event.DefaultEventBuilder` → `io.github.vovten.eventflow.publisher.*` (the builder is created by `EventPublisher.prepare()`, so it belongs to the publishing stack)
   - Durable retry engine/store/repository classes moved under `io.github.vovten.eventflow.lifecycle.retry.*` (`store`, `repository`, `payload`, `repository.jdbc/memory`, `store.jdbc`)
   - Custom code compiling against old package names must update imports.
 - **Spring property rename**: `event-flow.dispatcher.lifecycle.retry.*` → `event-flow.dispatcher.processing-retry.*`. The publisher-side durable execution remains under `event-flow.publisher.lifecycle.retry.delivery.*` / `.processing.*`.

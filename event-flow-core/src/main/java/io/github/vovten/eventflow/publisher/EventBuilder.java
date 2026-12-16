@@ -1,6 +1,7 @@
-package io.github.vovten.eventflow.event;
+package io.github.vovten.eventflow.publisher;
 
 import io.github.vovten.eventflow.channel.EventChannel;
+import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.transport.SendResults;
 
 import java.time.Instant;
