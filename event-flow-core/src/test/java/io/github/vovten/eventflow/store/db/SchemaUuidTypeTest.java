@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.store.db;
 
-import io.github.vovten.eventflow.lifecycle.retry.store.jdbc.RetrySchemaInitializer;
+import io.github.vovten.eventflow.retry.store.jdbc.RetrySchemaInitializer;
 import io.github.vovten.eventflow.store.db.dialect.DatabaseDialect;
 import io.github.vovten.eventflow.store.db.dialect.SqlDialect;
 import org.junit.jupiter.api.DisplayName;

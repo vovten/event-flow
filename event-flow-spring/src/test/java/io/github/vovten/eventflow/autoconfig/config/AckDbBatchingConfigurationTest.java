@@ -6,7 +6,7 @@ import io.github.vovten.eventflow.lifecycle.ack.AckHandler;
 import io.github.vovten.eventflow.lifecycle.ack.AckWriteBatcher;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import io.github.vovten.eventflow.lifecycle.retry.repository.jdbc.JdbcLifecycleRepository;
-import io.github.vovten.eventflow.lifecycle.retry.store.jdbc.JdbcEventRetryStore;
+import io.github.vovten.eventflow.retry.store.jdbc.JdbcEventRetryStore;
 import io.github.vovten.eventflow.store.db.JdbcEventStore;
 import io.github.vovten.eventflow.store.db.UuidType;
 import io.github.vovten.eventflow.store.db.dialect.DatabaseDialect;

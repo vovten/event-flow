@@ -3,7 +3,7 @@ package io.github.vovten.eventflow.lifecycle.ack;
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
 import io.github.vovten.eventflow.EventSubscriber;
 import io.github.vovten.eventflow.event.Event;
-import io.github.vovten.eventflow.lifecycle.retry.store.EventRetryStore;
+import io.github.vovten.eventflow.retry.store.EventRetryStore;
 import io.github.vovten.eventflow.store.EventStatus;
 import io.github.vovten.eventflow.store.EventStore;
 import io.github.vovten.eventflow.retry.RetryKind;

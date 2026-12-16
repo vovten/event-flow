@@ -1,4 +1,4 @@
-package io.github.vovten.eventflow.lifecycle.retry.store.jdbc;
+package io.github.vovten.eventflow.retry.store.jdbc;
 
 import io.github.vovten.eventflow.store.db.UuidType;
 import io.github.vovten.eventflow.store.db.dialect.DatabaseDialect;

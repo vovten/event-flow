@@ -5,7 +5,7 @@ import io.github.vovten.eventflow.lifecycle.ack.AckWrite;
 import io.github.vovten.eventflow.lifecycle.ack.HandledWrite;
 import io.github.vovten.eventflow.lifecycle.ack.CompletedWrite;
 import io.github.vovten.eventflow.lifecycle.ack.PublishedWrite;
-import io.github.vovten.eventflow.lifecycle.retry.store.RetryReason;
+import io.github.vovten.eventflow.retry.store.RetryReason;
 import io.github.vovten.eventflow.retry.RetryKind;
 
 import java.time.Instant;

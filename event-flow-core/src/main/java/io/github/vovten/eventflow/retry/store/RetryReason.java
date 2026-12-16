@@ -1,4 +1,4 @@
-package io.github.vovten.eventflow.lifecycle.retry.store;
+package io.github.vovten.eventflow.retry.store;
 
 /**
  * Reason why a durable retry row was created or updated.

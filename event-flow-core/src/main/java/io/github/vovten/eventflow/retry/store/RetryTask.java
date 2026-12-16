@@ -1,4 +1,4 @@
-package io.github.vovten.eventflow.lifecycle.retry.store;
+package io.github.vovten.eventflow.retry.store;
 
 import io.github.vovten.eventflow.retry.RetryKind;
 

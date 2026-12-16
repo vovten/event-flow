@@ -1,11 +1,11 @@
-package io.github.vovten.eventflow.lifecycle.retry.store.jdbc;
+package io.github.vovten.eventflow.retry.store.jdbc;
 
 import io.github.vovten.eventflow.store.db.UuidType;
 import io.github.vovten.eventflow.store.db.StoredEventMapper;
-import io.github.vovten.eventflow.lifecycle.retry.store.EventRetryStore;
-import io.github.vovten.eventflow.lifecycle.retry.store.RetryKey;
-import io.github.vovten.eventflow.lifecycle.retry.store.RetryReason;
-import io.github.vovten.eventflow.lifecycle.retry.store.RetryTask;
+import io.github.vovten.eventflow.retry.store.EventRetryStore;
+import io.github.vovten.eventflow.retry.store.RetryKey;
+import io.github.vovten.eventflow.retry.store.RetryReason;
+import io.github.vovten.eventflow.retry.store.RetryTask;
 import io.github.vovten.eventflow.store.db.dialect.DatabaseDialect;
 import io.github.vovten.eventflow.store.db.dialect.SqlDialect;
 import io.github.vovten.eventflow.retry.RetryKind;

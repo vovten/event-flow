@@ -1,4 +1,4 @@
-package io.github.vovten.eventflow.lifecycle.retry.store;
+package io.github.vovten.eventflow.retry.store;
 
 /**
  * State of a durable retry row.

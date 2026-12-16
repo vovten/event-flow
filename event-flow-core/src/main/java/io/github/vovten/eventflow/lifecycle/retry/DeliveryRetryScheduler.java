@@ -1,10 +1,10 @@
 package io.github.vovten.eventflow.lifecycle.retry;
 
 import io.github.vovten.eventflow.lifecycle.retry.repository.LifecycleRepository;
-import io.github.vovten.eventflow.lifecycle.retry.store.EventRetryStore;
-import io.github.vovten.eventflow.lifecycle.retry.store.RetryReason;
-import io.github.vovten.eventflow.lifecycle.retry.store.RetryState;
-import io.github.vovten.eventflow.lifecycle.retry.store.RetryTask;
+import io.github.vovten.eventflow.retry.store.EventRetryStore;
+import io.github.vovten.eventflow.retry.store.RetryReason;
+import io.github.vovten.eventflow.retry.store.RetryState;
+import io.github.vovten.eventflow.retry.store.RetryTask;
 import io.github.vovten.eventflow.store.EventStore;
 import io.github.vovten.eventflow.publisher.EventPublisher;
 import io.github.vovten.eventflow.retry.RetryKind;

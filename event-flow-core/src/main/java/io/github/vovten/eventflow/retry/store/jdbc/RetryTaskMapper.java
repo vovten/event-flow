@@ -1,9 +1,9 @@
-package io.github.vovten.eventflow.lifecycle.retry.store.jdbc;
+package io.github.vovten.eventflow.retry.store.jdbc;
 
 import io.github.vovten.eventflow.store.db.UuidType;
-import io.github.vovten.eventflow.lifecycle.retry.store.RetryReason;
-import io.github.vovten.eventflow.lifecycle.retry.store.RetryState;
-import io.github.vovten.eventflow.lifecycle.retry.store.RetryTask;
+import io.github.vovten.eventflow.retry.store.RetryReason;
+import io.github.vovten.eventflow.retry.store.RetryState;
+import io.github.vovten.eventflow.retry.store.RetryTask;
 import io.github.vovten.eventflow.retry.RetryKind;
 
 import java.nio.ByteBuffer;
