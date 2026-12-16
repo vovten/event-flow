@@ -4,7 +4,7 @@ import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.channel.InternalEventChannel;
 import io.github.vovten.eventflow.support.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
-import io.github.vovten.eventflow.lifecycle.EventLifecycle;
+import io.github.vovten.eventflow.event.EventLifecycle;
 import io.github.vovten.eventflow.lifecycle.store.EventStatus;
 import io.github.vovten.eventflow.lifecycle.store.db.JdbcEventStore;
 import io.github.vovten.eventflow.lifecycle.store.db.SchemaInitializer;

@@ -318,7 +318,7 @@ class UnifiedEventDispatcherOverloadPolicyTest {
     }
 
     @io.github.vovten.eventflow.event.annotation.Event(
-            lifecycle = io.github.vovten.eventflow.lifecycle.EventLifecycle.MANAGED)
+            lifecycle = io.github.vovten.eventflow.event.EventLifecycle.MANAGED)
     static class OverloadEvent extends AbstractTestEvent {
         @Override
         public Class<? extends Event> type() {

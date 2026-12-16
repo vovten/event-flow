@@ -191,7 +191,7 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
      * <p>
      * When enabled, every published event is persisted to the {@link EventStore}
      * and its lifecycle status is managed according to the event's
-     * {@link io.github.vovten.eventflow.lifecycle.EventLifecycle} level:
+     * {@link io.github.vovten.eventflow.event.EventLifecycle} level:
      * <ul>
      *   <li>{@code PERSISTED} — saved with UNDEFINED status, no further tracking</li>
      *   <li>{@code MANAGED} — saved with NEW status, full lifecycle tracking</li>
@@ -355,7 +355,7 @@ public class EventPublisherBuilder<T extends EventPublisherBuilder<T>> {
      * Sets the lifecycle resolver used by lifecycle-aware publishing.
      * <p>
      * Defaults to {@link LifecycleResolver#standard()}. Override to change how
-     * an event's {@link io.github.vovten.eventflow.lifecycle.EventLifecycle} is
+     * an event's {@link io.github.vovten.eventflow.event.EventLifecycle} is
      * resolved — for example, to make {@code MANAGED} the default instead of
      * {@code PERSISTED}. Has no effect when lifecycle-aware publishing is not
      * configured.

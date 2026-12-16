@@ -5,7 +5,7 @@ import io.github.vovten.eventflow.autoconfig.transport.incoming.LocalQueueInTran
 import io.github.vovten.eventflow.autoconfig.transport.outgoing.LocalQueueOutTransportFactory;
 import io.github.vovten.eventflow.dispatcher.EventDispatcher;
 import io.github.vovten.eventflow.event.TraceableEvent;
-import io.github.vovten.eventflow.lifecycle.EventLifecycle;
+import io.github.vovten.eventflow.event.EventLifecycle;
 import io.github.vovten.eventflow.lifecycle.LifecycleResolver;
 import io.github.vovten.eventflow.lifecycle.store.EventStore;
 import io.github.vovten.eventflow.lifecycle.store.InMemoryEventStore;

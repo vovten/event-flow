@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.publisher;
 
-import io.github.vovten.eventflow.lifecycle.EventLifecycle;
+import io.github.vovten.eventflow.event.EventLifecycle;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

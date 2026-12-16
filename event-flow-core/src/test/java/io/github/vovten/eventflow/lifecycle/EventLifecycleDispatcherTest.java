@@ -1,5 +1,6 @@
 package io.github.vovten.eventflow.lifecycle;
 
+import io.github.vovten.eventflow.event.EventLifecycle;
 import io.github.vovten.eventflow.lifecycle.ack.AcceptedAck;
 import io.github.vovten.eventflow.lifecycle.ack.FailureAck;
 import io.github.vovten.eventflow.lifecycle.ack.NoHandlerAck;

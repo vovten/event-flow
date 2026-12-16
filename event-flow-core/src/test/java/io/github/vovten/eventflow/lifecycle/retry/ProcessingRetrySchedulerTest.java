@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.lifecycle.retry;
 
-import io.github.vovten.eventflow.lifecycle.EventLifecycle;
+import io.github.vovten.eventflow.event.EventLifecycle;
 import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
 import io.github.vovten.eventflow.channel.ExternalEventChannel;
 import io.github.vovten.eventflow.event.Envelope;

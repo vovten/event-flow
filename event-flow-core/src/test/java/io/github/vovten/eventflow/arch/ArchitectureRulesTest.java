@@ -68,10 +68,10 @@ public class ArchitectureRulesTest {
             // Top-level facade interfaces (EventHandler, EventListener, EventSubscriber).
             "",
             Set.of("dispatcher", "event", "retry"),
-            // Known debt: Envelope's default lifecycle() resolution and EventMetadataResolver's
-            // annotation scan pull lifecycle in from a package that should be a leaf.
+            // Known debt: Event.channels() and Envelope's channel resolution keep the routing
+            // abstraction visible from the event package.
             "event",
-            Set.of("channel", "lifecycle"),
+            Set.of("channel"),
             // Known debt: the coordination layer. hard to shrink before *Write records move out of
             // lifecycle.ack into a neutral store package.
             "lifecycle",

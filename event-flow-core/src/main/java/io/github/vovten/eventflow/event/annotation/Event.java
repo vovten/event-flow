@@ -1,8 +1,8 @@
 package io.github.vovten.eventflow.event.annotation;
 
+import io.github.vovten.eventflow.event.EventLifecycle;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.channel.InternalEventChannel;
-import io.github.vovten.eventflow.lifecycle.EventLifecycle;
 
 import java.lang.annotation.Documented;
 import java.lang.annotation.ElementType;

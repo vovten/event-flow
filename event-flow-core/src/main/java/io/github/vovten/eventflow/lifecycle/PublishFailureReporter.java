@@ -1,5 +1,6 @@
 package io.github.vovten.eventflow.lifecycle;
 
+import io.github.vovten.eventflow.event.EventLifecycle;
 import io.github.vovten.eventflow.publisher.PublishFailure;
 import io.github.vovten.eventflow.publisher.PublishFailureListener;
 import org.slf4j.Logger;

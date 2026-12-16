@@ -6,8 +6,6 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import io.github.vovten.eventflow.channel.EventChannel;
-import io.github.vovten.eventflow.lifecycle.EventLifecycle;
-import io.github.vovten.eventflow.lifecycle.LifecycleResolver;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
@@ -264,7 +262,7 @@ public final class Envelope<T> implements TraceableEvent {
      */
     @Override
     public EventLifecycle lifecycle() {
-        return LifecycleResolver.standard().resolve(this);
+        return EventMetadataResolver.resolveLifecycle(payload);
     }
 
     /**

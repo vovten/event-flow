@@ -1,6 +1,6 @@
 package io.github.vovten.eventflow.publisher;
 
-import io.github.vovten.eventflow.lifecycle.EventLifecycle;
+import io.github.vovten.eventflow.event.EventLifecycle;
 
 /**
  * A single failed publish attempt, reported to every {@link PublishFailureListener}.

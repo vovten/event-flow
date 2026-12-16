@@ -6,7 +6,7 @@ import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.channel.ExternalEventChannel;
 import io.github.vovten.eventflow.channel.InternalEventChannel;
 import io.github.vovten.eventflow.event.Event;
-import io.github.vovten.eventflow.lifecycle.EventLifecycle;
+import io.github.vovten.eventflow.event.EventLifecycle;
 import io.github.vovten.eventflow.publisher.EventPublisherConfigException;
 import io.github.vovten.eventflow.registry.EventHandlerRegistry;
 import org.junit.jupiter.api.DisplayName;

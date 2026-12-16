@@ -1,5 +1,6 @@
 package io.github.vovten.eventflow.lifecycle;
 
+import io.github.vovten.eventflow.event.EventLifecycle;
 import io.github.vovten.eventflow.channel.BroadcastEventChannel;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.event.TraceableEvent;

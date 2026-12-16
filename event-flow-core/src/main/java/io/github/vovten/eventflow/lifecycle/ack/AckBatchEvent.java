@@ -1,7 +1,7 @@
 package io.github.vovten.eventflow.lifecycle.ack;
 
 import io.github.vovten.eventflow.event.Event;
-import io.github.vovten.eventflow.lifecycle.EventLifecycle;
+import io.github.vovten.eventflow.event.EventLifecycle;
 
 import java.util.List;
 

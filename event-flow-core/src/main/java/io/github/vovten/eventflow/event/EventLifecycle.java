@@ -1,4 +1,4 @@
-package io.github.vovten.eventflow.lifecycle;
+package io.github.vovten.eventflow.event;
 
 /**
  * Defines the level of lifecycle tracking for an event.

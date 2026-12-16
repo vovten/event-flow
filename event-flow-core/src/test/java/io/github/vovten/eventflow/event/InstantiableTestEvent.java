@@ -2,7 +2,6 @@ package io.github.vovten.eventflow.event;
 
 import io.github.vovten.eventflow.channel.BroadcastEventChannel;
 import io.github.vovten.eventflow.channel.EventChannel;
-import io.github.vovten.eventflow.lifecycle.EventLifecycle;
 
 import java.util.List;
 

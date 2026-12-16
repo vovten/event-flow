@@ -3,7 +3,6 @@ package io.github.vovten.eventflow.event;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import io.github.vovten.eventflow.channel.EventChannel;
 import io.github.vovten.eventflow.channel.InternalEventChannel;
-import io.github.vovten.eventflow.lifecycle.EventLifecycle;
 
 import java.util.List;
 
