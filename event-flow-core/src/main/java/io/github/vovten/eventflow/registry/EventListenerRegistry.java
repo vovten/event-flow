@@ -2,7 +2,7 @@ package io.github.vovten.eventflow.registry;
 
 import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;
-import io.github.vovten.eventflow.event.EventMetadataResolver;
+import io.github.vovten.eventflow.event.EventTypeIntrospection;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import io.github.vovten.eventflow.EventHandler;
@@ -507,7 +507,7 @@ public class EventListenerRegistry implements EventHandlerRegistry {
      * @param listenerMethod the {@code @EventListener}-annotated method
      */
     private void warnIfAmbiguousChannels(Class<?> eventType, Method listenerMethod) {
-        String conflict = EventMetadataResolver.describeConflict(eventType);
+        String conflict = EventTypeIntrospection.describeConflict(eventType);
         if (conflict == null) {
             return;
         }

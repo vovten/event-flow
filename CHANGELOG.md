@@ -126,6 +126,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `BroadcastKafkaOutTransport` drops the cached partition metadata after a failed broadcast, so a recreated topic is re-read before the TTL expires.
 - The legacy `EventRetryScheduler` skips events already owned by `event_retry`, preventing a double retry when both mechanisms are wired.
 - `EventPublisher.publish` documents that lifecycle-store updates are applied asynchronously after the delivery future completes.
+- `EventMetadataResolver` is now scoped to instance-level resolution only (channels and lifecycle). Type-level inspection that needs reflection and may instantiate a probe object — `resolveChannelsForType`, `hasConflict`, `describeConflict` — moved to the new `EventTypeIntrospection`, so the publish path stays free of reflection and each class owns a single decision. `EventTypeIntrospection` is source-compatible with the old call sites (same method names and signatures), but the declaring class changed: code calling `EventMetadataResolver.hasConflict(...)` must import `EventTypeIntrospection` instead.
+- `LifecycleResolver.standard()` no longer special-cases `Envelope`: it delegates directly to `EventMetadataResolver.resolveLifecycle`. The branch was redundant — `Envelope.lifecycle()` already unwraps the payload and applies the same order — and removing it leaves one lifecycle policy instead of two parallel implementations. Behaviour is unchanged for both `Envelope` and plain `Event` inputs.
 
 ### Fixed
 

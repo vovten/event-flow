@@ -2,7 +2,7 @@ package io.github.vovten.eventflow.autoconfig.config;
 
 import io.github.vovten.eventflow.autoconfig.EventFlowProperties.ChannelValidation;
 import io.github.vovten.eventflow.channel.EventChannel;
-import io.github.vovten.eventflow.event.EventMetadataResolver;
+import io.github.vovten.eventflow.event.EventTypeIntrospection;
 import io.github.vovten.eventflow.publisher.EventPublisherConfigException;
 import io.github.vovten.eventflow.registry.EventHandlerRegistry;
 import org.slf4j.Logger;
@@ -117,7 +117,7 @@ public class ChannelConfigurationValidator implements SmartInitializingSingleton
     private void collectProblems(Class<?> eventType,
                                  Set<Class<? extends EventChannel>> configured,
                                  List<String> problems) {
-        String conflict = EventMetadataResolver.describeConflict(eventType);
+        String conflict = EventTypeIntrospection.describeConflict(eventType);
         if (conflict != null) {
             problems.add(conflict);
         }
@@ -127,7 +127,7 @@ public class ChannelConfigurationValidator implements SmartInitializingSingleton
             return;
         }
         Optional<List<Class<? extends EventChannel>>> declared =
-                EventMetadataResolver.resolveChannelsForType(eventType);
+                EventTypeIntrospection.resolveChannelsForType(eventType);
         if (declared.isEmpty()) {
             log.debug("Skipped channel validation for type {}: "
                     + "channels are not readable without instantiation", eventType.getName());

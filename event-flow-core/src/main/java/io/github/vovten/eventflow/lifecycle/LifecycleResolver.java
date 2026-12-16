@@ -18,6 +18,12 @@ import io.github.vovten.eventflow.event.EventMetadataResolver;
  *   <li>{@link Event#lifecycle()} default method on the event interface</li>
  *   <li>{@link EventLifecycle#PERSISTED} as fallback for POJO payloads</li>
  * </ol>
+ * <p>
+ * The standard resolver is <b>not</b> a second policy: it delegates to
+ * {@link EventMetadataResolver#resolveLifecycle(Object)}, the same method that
+ * {@link Envelope#lifecycle()} uses. An {@link Envelope} needs no special case
+ * here because its own {@code lifecycle()} already unwraps the payload and
+ * applies exactly the same order.
  *
  * @author Vladimir Aleshkov
  * @since 1.2.0
@@ -41,11 +47,6 @@ public interface LifecycleResolver {
      * @return standard lifecycle resolver
      */
     static LifecycleResolver standard() {
-        return event -> {
-            if (event instanceof Envelope<?> envelope) {
-                return EventMetadataResolver.resolveLifecycle(envelope.payload());
-            }
-            return EventMetadataResolver.resolveLifecycle(event);
-        };
+        return EventMetadataResolver::resolveLifecycle;
     }
 }
