@@ -1,4 +1,4 @@
-package io.github.vovten.eventflow.util;
+package io.github.vovten.eventflow.logging;
 
 import java.util.ArrayDeque;
 import java.util.Deque;

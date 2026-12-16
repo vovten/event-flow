@@ -1,6 +1,6 @@
-package io.github.vovten.eventflow.util;
+package io.github.vovten.eventflow.logging;
 
-import io.github.vovten.eventflow.util.EventLogUtils.Outcome;
+import io.github.vovten.eventflow.logging.EventLogUtils.Outcome;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 

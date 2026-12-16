@@ -1,4 +1,4 @@
-package io.github.vovten.eventflow.util;
+package io.github.vovten.eventflow.logging;
 
 import io.github.vovten.eventflow.event.Envelope;
 import io.github.vovten.eventflow.event.Event;

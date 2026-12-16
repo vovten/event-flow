@@ -1,4 +1,4 @@
-package io.github.vovten.eventflow.util;
+package io.github.vovten.eventflow.logging;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;

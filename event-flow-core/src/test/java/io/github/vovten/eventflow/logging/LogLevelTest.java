@@ -1,4 +1,4 @@
-package io.github.vovten.eventflow.util;
+package io.github.vovten.eventflow.logging;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;

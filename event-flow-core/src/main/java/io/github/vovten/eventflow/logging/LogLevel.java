@@ -1,4 +1,4 @@
-package io.github.vovten.eventflow.util;
+package io.github.vovten.eventflow.logging;
 
 import org.slf4j.Logger;
 

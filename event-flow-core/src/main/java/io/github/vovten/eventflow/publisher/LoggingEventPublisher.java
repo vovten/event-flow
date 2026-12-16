@@ -3,11 +3,11 @@ package io.github.vovten.eventflow.publisher;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.transport.SendResult;
 import io.github.vovten.eventflow.transport.SendResults;
-import io.github.vovten.eventflow.util.EventLogUtils;
-import io.github.vovten.eventflow.util.EventLogUtils.Outcome;
-import io.github.vovten.eventflow.util.JsonBuilder;
-import io.github.vovten.eventflow.util.LogEventContext;
-import io.github.vovten.eventflow.util.LogLevel;
+import io.github.vovten.eventflow.logging.EventLogUtils;
+import io.github.vovten.eventflow.logging.EventLogUtils.Outcome;
+import io.github.vovten.eventflow.logging.JsonBuilder;
+import io.github.vovten.eventflow.logging.LogEventContext;
+import io.github.vovten.eventflow.logging.LogLevel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 

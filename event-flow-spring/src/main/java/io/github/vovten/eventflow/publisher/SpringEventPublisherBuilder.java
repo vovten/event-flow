@@ -5,7 +5,7 @@ import io.github.vovten.eventflow.lifecycle.EventLifecyclePublisher;
 import io.github.vovten.eventflow.publisher.transaction.TransactionSupport;
 import io.github.vovten.eventflow.util.BlockingTaskExecutor;
 import io.github.vovten.eventflow.util.DbExecutors;
-import io.github.vovten.eventflow.util.EventLogUtils;
+import io.github.vovten.eventflow.logging.EventLogUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 

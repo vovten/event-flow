@@ -56,6 +56,7 @@ public class ArchitectureRulesTest {
     private static final String RETRY = BASE + "retry..";
     private static final String STORE = BASE + "store..";
     private static final String UTIL = BASE + "util..";
+    private static final String LOGGING = BASE + "logging..";
 
     /**
      * The dependency edges that exist in the codebase today, keyed by origin package and valued by
@@ -80,14 +81,17 @@ public class ArchitectureRulesTest {
             // Known debt: the publishing stack reaches into lifecycle and storage through the
             // transactional and outbox publishers.
             "publisher",
-            Set.of("channel", "event", "lifecycle", "serialization", "store", "transport", "util"),
+            Set.of("channel", "event", "lifecycle", "logging", "serialization", "store", "transport", "util"),
             // The persistence layer: stored-event snapshots, status transitions and schema support.
             // It has no outgoing edges inside the library and must stay that way.
             "store",
             Set.of(),
             // Known debt: transport logging goes through util helpers.
             "transport",
-            Set.of("event", "serialization", "util"));
+            Set.of("event", "serialization", "util"),
+            // The structured-logging helpers. They read event metadata and nothing else.
+            "logging",
+            Set.of("event"));
 
     // ---------------------------------------------------------------- enforced
 
@@ -166,6 +170,17 @@ public class ArchitectureRulesTest {
                     .because("helpers must not depend on the machinery that calls them");
 
     /**
+     * {@code logging} holds the shared structured-logging helpers used by the publisher and the
+     * dispatcher. It reads event metadata and must not reach into the machinery that logs.
+     */
+    @ArchTest
+    static final ArchRule logging_stays_a_leaf =
+            noClasses().that().resideInAPackage(LOGGING)
+                    .should().dependOnClassesThat().resideInAnyPackage(
+                            CHANNEL, LIFECYCLE, PUBLISHER, DISPATCHER, TRANSPORT, SERIALIZATION, REGISTRY, RETRY, STORE, UTIL)
+                    .because("logging helpers are consumed by every layer and must not depend on any of them");
+
+    /**
      * {@code event-flow-core} is framework-neutral by contract: Spring lives in the
      * {@code event-flow-spring} module only.
      */
@@ -221,6 +236,12 @@ public class ArchitectureRulesTest {
      */
     @ArchTest
     static final ArchRule store_edges_are_frozen = freezeEdges("store");
+
+    /**
+     * The {@code logging} package must not grow new outgoing dependencies.
+     */
+    @ArchTest
+    static final ArchRule logging_edges_are_frozen = freezeEdges("logging");
 
     // ------------------------------------------------------------------- helper
 
