@@ -1,13 +1,13 @@
 package io.github.vovten.eventflow.publisher;
 
 import io.github.vovten.eventflow.event.Event;
-import io.github.vovten.eventflow.transport.SendResult;
-import io.github.vovten.eventflow.transport.SendResults;
-import io.github.vovten.eventflow.logging.EventLogUtils;
+import io.github.vovten.eventflow.logging.AbstractLoggingDecorator;
 import io.github.vovten.eventflow.logging.EventLogUtils.Outcome;
 import io.github.vovten.eventflow.logging.JsonBuilder;
 import io.github.vovten.eventflow.logging.LogEventContext;
-import io.github.vovten.eventflow.logging.LogLevel;
+import io.github.vovten.eventflow.logging.LoggingConfig;
+import io.github.vovten.eventflow.transport.SendResult;
+import io.github.vovten.eventflow.transport.SendResults;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -38,21 +38,21 @@ import java.util.concurrent.CompletableFuture;
  * Logging is performed asynchronously after the publish operation completes,
  * allowing capture of the actual result status and channel delivery details.
  * MDC context is captured before the publish to ensure it reflects the caller's context.
+ * <p>
+ * Configuration, the excluded-event shortcut, level resolution and the
+ * logging-failure containment are inherited from {@link AbstractLoggingDecorator}.
  *
  * @author Vladimir Aleshkov
  * @see ChannelEventPublisher
  * @see RetryEventPublisher
  * @since 1.1.0
  */
-public final class LoggingEventPublisher implements EventPublisher {
+public final class LoggingEventPublisher extends AbstractLoggingDecorator<SendResults>
+        implements EventPublisher {
 
     private static final Logger log = LoggerFactory.getLogger(LoggingEventPublisher.class);
 
     private final EventPublisher origin;
-    private final int maxPayloadLength;
-    private final Set<String> excludedEvents;
-    private final Map<String, LogLevel> logLevels;
-    private final LogLevel defaultLevel;
 
     /**
      * Create logging decorator with default settings.
@@ -124,113 +124,47 @@ public final class LoggingEventPublisher implements EventPublisher {
     public LoggingEventPublisher(EventPublisher origin, int maxPayloadLength,
                                  Set<String> excludedEvents, Map<String, String> logLevels,
                                  String defaultLevel) {
+        super(new LoggingConfig(maxPayloadLength, excludedEvents, logLevels, defaultLevel,
+                "publisher logging config"));
         this.origin = Objects.requireNonNull(origin, "origin must not be null");
-        this.maxPayloadLength = EventLogUtils.validateMaxPayloadLength(maxPayloadLength,
-                "publisher logging config");
-        this.excludedEvents = excludedEvents != null
-                ? Set.copyOf(excludedEvents) : Collections.emptySet();
-        this.logLevels = EventLogUtils.parseLogLevels(logLevels, "publisher logging config");
-        this.defaultLevel = EventLogUtils.validateLogLevelValue(defaultLevel, "publisher logging config");
     }
 
     @Override
     public CompletableFuture<SendResults> publish(Event event) {
-        if (isExcluded(event)) {
+        if (config.isExcluded(event)) {
             return origin.publish(event);
         }
         LogEventContext context = LogEventContext.capture();
-        return origin.publish(event)
-                .whenComplete((result, error) -> logSafely(event, result, error, context));
+        return logOnCompletion(origin.publish(event), event, context);
     }
 
-    /**
-     * Log the completed publish operation without letting a logging failure affect the
-     * caller's future.
-     * <p>
-     * This runs inside a {@link CompletableFuture#whenComplete} callback, where a thrown
-     * exception would complete the returned future exceptionally and turn a successful
-     * publish into a failure. Logging is observability only, so any error raised while
-     * building or emitting the entry is caught and reported on stderr instead.
-     *
-     * @param event   the published event
-     * @param result  the send results, may be {@code null} when an error occurred
-     * @param error   the failure, or {@code null} on success
-     * @param context the caller-side logging context
-     */
-    private void logSafely(Event event, SendResults result, Throwable error, LogEventContext context) {
-        try {
-            logEvent(event, result, error, context);
-        } catch (RuntimeException e) {
-            logLoggingFailure(e);
-        }
+    @Override
+    protected Logger logger() {
+        return log;
     }
 
-    private static void logLoggingFailure(RuntimeException e) {
+    @Override
+    protected Outcome outcomeOf(SendResults result, Throwable error) {
+        return LoggingConfig.classify(error != null || (result != null && result.isAllFailure()),
+                result != null && result.isPartialSuccess());
+    }
+
+    @Override
+    protected void reportLoggingFailure(RuntimeException e) {
         // Deliberately not via SLF4J: the logger itself may be the failing component,
         // and this must never throw out of a completion callback.
         System.err.println("event-flow: failed to log a published event: " + e);
     }
 
-    private boolean isExcluded(Event event) {
-        if (excludedEvents.isEmpty()) {
-            return false;
-        }
-        return EventLogUtils.isExcludedType(excludedEvents, EventLogUtils.extractPayload(event));
+    @Override
+    protected void appendStatus(JsonBuilder jb, SendResults result, Throwable error) {
+        jb.appendString("status", computeStatus(result, error));
     }
 
-    private void logEvent(Event event, SendResults result, Throwable error, LogEventContext context) {
-        LogLevel level = defineLogLevel(event, result, error);
-        if (level == null || !level.isEnabled(log)) {
-            return;
-        }
-        level.emit(log, buildLogEntry(event, result, error, context));
-    }
-
-    /**
-     * Resolve the effective log level for an event outcome: the per-event
-     * {@code log-levels} entry when present, otherwise {@link #defaultLevel}.
-     *
-     * @param event   the published event
-     * @param result  the send results, may be {@code null} when an error occurred
-     * @param error   the failure, or {@code null} on success
-     * @return the level to emit at, or {@code null} when the event must be suppressed
-     */
-    private LogLevel defineLogLevel(Event event, SendResults result, Throwable error) {
-        Outcome outcome = resolveOutcome(result, error);
-        LogLevel perEventLevel = EventLogUtils.findLogLevel(logLevels, EventLogUtils.extractPayload(event));
-        return EventLogUtils.resolveEmissionLevel(outcome, perEventLevel != null ? perEventLevel : defaultLevel);
-    }
-
-    private static Outcome resolveOutcome(SendResults result, Throwable error) {
-        if (error != null || (result != null && result.isAllFailure())) {
-            return Outcome.FAILURE;
-        }
-        if (result != null && result.isPartialSuccess()) {
-            return Outcome.PARTIAL;
-        }
-        return Outcome.SUCCESS;
-    }
-
-    private String buildLogEntry(Event event, SendResults result, Throwable error,
-                                  LogEventContext context) {
-        JsonBuilder jb = new JsonBuilder(256 + maxPayloadLength);
-        jb.beginObject();
-        jb.beginObject("event");
-        appendStatus(jb, result, error);
-        jb.appendString("eventId", EventLogUtils.extractEventId(event));
-        jb.appendString("payload", EventLogUtils.extractPayloadString(event, maxPayloadLength));
-        EventLogUtils.appendEnvelopeMetadata(jb, event);
+    @Override
+    protected void appendDetails(JsonBuilder jb, Event event, SendResults result) {
         appendChannels(jb, event);
         appendDeliveryResults(jb, result);
-        EventLogUtils.appendErrorInfo(jb, error);
-        jb.endObject();
-        EventLogUtils.appendRootContext(jb, context);
-        jb.endObject();
-        return jb.build();
-    }
-
-    private void appendStatus(JsonBuilder jb, SendResults result, Throwable error) {
-        jb.appendString("status", computeStatus(result, error));
     }
 
     private static String computeStatus(SendResults result, Throwable error) {
@@ -251,7 +185,7 @@ public final class LoggingEventPublisher implements EventPublisher {
         return "unknown";
     }
 
-    private void appendChannels(JsonBuilder jb, Event event) {
+    private static void appendChannels(JsonBuilder jb, Event event) {
         var channels = event.channels();
         jb.beginArray("channels");
         for (var channel : channels) {

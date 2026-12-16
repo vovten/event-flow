@@ -8,6 +8,7 @@ import io.github.vovten.eventflow.support.AbstractTestEvent;
 import io.github.vovten.eventflow.event.Event;
 import io.github.vovten.eventflow.event.EventLifecycle;
 import io.github.vovten.eventflow.lifecycle.retry.DeliveryRetryScheduler;
+import io.github.vovten.eventflow.logging.LoggingConfig;
 import io.github.vovten.eventflow.store.EventStatus;
 import io.github.vovten.eventflow.store.EventStore;
 import io.github.vovten.eventflow.store.StoredEvent;
@@ -180,7 +181,9 @@ class PublisherConfigurationTest {
             EventPublisher publisher = context.getBean(EventPublisher.class);
 
             assertThat(publisher).isInstanceOf(LoggingEventPublisher.class);
-            assertThat(ReflectionTestUtils.getField(publisher, "defaultLevel")).hasToString("DEBUG");
+            LoggingConfig config = (LoggingConfig) ReflectionTestUtils.getField(publisher, "config");
+            assertThat(config).isNotNull();
+            assertThat(config.defaultLevel()).hasToString("DEBUG");
         }
     }
 

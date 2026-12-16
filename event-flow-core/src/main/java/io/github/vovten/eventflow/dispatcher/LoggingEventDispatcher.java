@@ -1,12 +1,12 @@
 package io.github.vovten.eventflow.dispatcher;
 
 import io.github.vovten.eventflow.event.Event;
-import io.github.vovten.eventflow.transport.AsyncEventConsumer;
-import io.github.vovten.eventflow.logging.EventLogUtils;
+import io.github.vovten.eventflow.logging.AbstractLoggingDecorator;
 import io.github.vovten.eventflow.logging.EventLogUtils.Outcome;
 import io.github.vovten.eventflow.logging.JsonBuilder;
 import io.github.vovten.eventflow.logging.LogEventContext;
-import io.github.vovten.eventflow.logging.LogLevel;
+import io.github.vovten.eventflow.logging.LoggingConfig;
+import io.github.vovten.eventflow.transport.AsyncEventConsumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -38,20 +38,20 @@ import java.util.concurrent.CompletableFuture;
  * <p>
  * Logging is performed after the dispatch operation completes.
  * MDC context is captured before the dispatch to ensure it reflects the caller's context.
+ * <p>
+ * Configuration, the excluded-event shortcut, level resolution and the
+ * logging-failure containment are inherited from {@link AbstractLoggingDecorator}.
  *
  * @author Vladimir Aleshkov
  * @see IdempotentEventDispatcher
  * @since 1.1.0
  */
-public final class LoggingEventDispatcher implements EventDispatcher {
+public final class LoggingEventDispatcher extends AbstractLoggingDecorator<HandlerResults>
+        implements EventDispatcher {
 
     private static final Logger log = LoggerFactory.getLogger(LoggingEventDispatcher.class);
 
     private final EventDispatcher origin;
-    private final int maxPayloadLength;
-    private final Set<String> excludedEvents;
-    private final Map<String, LogLevel> logLevels;
-    private final LogLevel defaultLevel;
 
     /**
      * Create logging decorator with default settings.
@@ -123,13 +123,9 @@ public final class LoggingEventDispatcher implements EventDispatcher {
     public LoggingEventDispatcher(EventDispatcher origin, int maxPayloadLength,
                                   Set<String> excludedEvents, Map<String, String> logLevels,
                                   String defaultLevel) {
+        super(new LoggingConfig(maxPayloadLength, excludedEvents, logLevels, defaultLevel,
+                "dispatcher logging config"));
         this.origin = Objects.requireNonNull(origin, "origin must not be null");
-        this.maxPayloadLength = EventLogUtils.validateMaxPayloadLength(maxPayloadLength,
-                "dispatcher logging config");
-        this.excludedEvents = excludedEvents != null
-                ? Set.copyOf(excludedEvents) : Collections.emptySet();
-        this.logLevels = EventLogUtils.parseLogLevels(logLevels, "dispatcher logging config");
-        this.defaultLevel = EventLogUtils.validateLogLevelValue(defaultLevel, "dispatcher logging config");
     }
 
     @Override
@@ -139,103 +135,45 @@ public final class LoggingEventDispatcher implements EventDispatcher {
 
     @Override
     public CompletableFuture<HandlerResults> dispatch(Event event, DispatchOrigin dispatchOrigin) {
-        if (isExcluded(event)) {
+        if (config.isExcluded(event)) {
             return origin.dispatch(event, dispatchOrigin);
         }
         LogEventContext context = LogEventContext.capture();
-        return origin.dispatch(event, dispatchOrigin)
-                .whenComplete((results, error) -> logSafely(event, results, error, context));
+        return logOnCompletion(origin.dispatch(event, dispatchOrigin), event, context);
     }
 
-    /**
-     * Log the completed dispatch operation without letting a logging failure affect the
-     * caller's future.
-     * <p>
-     * This runs inside a {@link CompletableFuture#whenComplete} callback, where a thrown
-     * exception would complete the returned future exceptionally and turn a successful
-     * dispatch into a failure. Logging is observability only, so any error raised while
-     * building or emitting the entry is caught and reported on stderr instead.
-     *
-     * @param event   the dispatched event
-     * @param results the handler results, may be {@code null} when an error occurred
-     * @param error   the failure, or {@code null} on success
-     * @param context the caller-side logging context
-     */
-    private void logSafely(Event event, HandlerResults results, Throwable error, LogEventContext context) {
-        try {
-            logEvent(event, results, error, context);
-        } catch (RuntimeException e) {
-            logLoggingFailure(e);
-        }
+    @Override
+    protected Logger logger() {
+        return log;
     }
 
-    private static void logLoggingFailure(RuntimeException e) {
+    @Override
+    protected Outcome outcomeOf(HandlerResults result, Throwable error) {
+        return LoggingConfig.classify(error != null || (result != null && result.isAllFailure()),
+                result != null && result.isPartialSuccess());
+    }
+
+    @Override
+    protected void reportLoggingFailure(RuntimeException e) {
         // Deliberately not via SLF4J: the logger itself may be the failing component,
         // and this must never throw out of a completion callback.
         System.err.println("event-flow: failed to log a dispatched event: " + e);
     }
 
-    private boolean isExcluded(Event event) {
-        if (excludedEvents.isEmpty()) {
-            return false;
-        }
-        return EventLogUtils.isExcludedType(excludedEvents, EventLogUtils.extractPayload(event));
-    }
-
-    private void logEvent(Event event, HandlerResults results, Throwable error, LogEventContext context) {
-        LogLevel level = defineLogLevel(event, results, error);
-        if (level == null || !level.isEnabled(log)) {
-            return;
-        }
-        level.emit(log, buildLogEntry(event, results, error, context));
-    }
-
-    /**
-     * Resolve the effective log level for an event outcome: the per-event
-     * {@code log-levels} entry when present, otherwise {@link #defaultLevel}.
-     *
-     * @param event   the dispatched event
-     * @param results the handler results, may be {@code null} when an error occurred
-     * @param error   the failure, or {@code null} on success
-     * @return the level to emit at, or {@code null} when the event must be suppressed
-     */
-    private LogLevel defineLogLevel(Event event, HandlerResults results, Throwable error) {
-        Outcome outcome = resolveOutcome(results, error);
-        LogLevel perEventLevel = EventLogUtils.findLogLevel(logLevels, EventLogUtils.extractPayload(event));
-        return EventLogUtils.resolveEmissionLevel(outcome, perEventLevel != null ? perEventLevel : defaultLevel);
-    }
-
-    private static Outcome resolveOutcome(HandlerResults results, Throwable error) {
-        if (error != null || (results != null && results.isAllFailure())) {
-            return Outcome.FAILURE;
-        }
-        if (results != null && results.isPartialSuccess()) {
-            return Outcome.PARTIAL;
-        }
-        return Outcome.SUCCESS;
-    }
-
-    private String buildLogEntry(Event event, HandlerResults results, Throwable error,
-                                  LogEventContext context) {
-        JsonBuilder jb = new JsonBuilder(256 + maxPayloadLength);
-        jb.beginObject();
-        jb.beginObject("event");
-        appendStatus(jb, results, error);
-        jb.appendString("eventId", EventLogUtils.extractEventId(event));
-        jb.appendString("payload", EventLogUtils.extractPayloadString(event, maxPayloadLength));
-        EventLogUtils.appendEnvelopeMetadata(jb, event);
-        appendHandlerResults(jb, results);
-        EventLogUtils.appendErrorInfo(jb, error);
-        jb.appendNumber("durationMs", context.elapsedMs());
-        jb.endObject();
-        EventLogUtils.appendRootContext(jb, context);
-        jb.endObject();
-        return jb.build();
-    }
-
-    private void appendStatus(JsonBuilder jb, HandlerResults results, Throwable error) {
+    @Override
+    protected void appendStatus(JsonBuilder jb, HandlerResults results, Throwable error) {
         jb.appendString("status", computeStatus(results, error));
         appendStatusDesc(jb, results);
+    }
+
+    @Override
+    protected void appendDetails(JsonBuilder jb, Event event, HandlerResults results) {
+        appendHandlerResults(jb, results);
+    }
+
+    @Override
+    protected void appendTrailing(JsonBuilder jb, HandlerResults results, LogEventContext context) {
+        jb.appendNumber("durationMs", context.elapsedMs());
     }
 
     private static String computeStatus(HandlerResults results, Throwable error) {
@@ -265,7 +203,7 @@ public final class LoggingEventDispatcher implements EventDispatcher {
         }
     }
 
-    private void appendHandlerResults(JsonBuilder jb, HandlerResults results) {
+    private static void appendHandlerResults(JsonBuilder jb, HandlerResults results) {
         if (results == null || results.isEmpty()) {
             return;
         }
